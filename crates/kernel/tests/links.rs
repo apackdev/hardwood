@@ -309,32 +309,6 @@ fn a_linked_value_put_again_is_free_in_its_turn() {
     assert!(within(&free(&mut one), &spill));
 }
 
-/// Before any checkpoint: a value is linked and made durable, then put over in a commit that is not, and the commit
-/// after it takes pages. The power goes, and a crash may keep the put over it or lose it. A recovery replays from the
-/// empty database: the value reads as it was filled, or the put over it was kept. Given out by the commit after the
-/// one that stopped using it, as when no checkpoint held anything, the value's extent held that commit's pages, and
-/// a crash that lost the put over it left the link replayed naming them.
-#[test]
-fn a_value_freed_by_a_commit_not_yet_durable_is_not_written_over_before_any_checkpoint() {
-    for seed in 0..16 {
-        let machine = Machine::new();
-        let mut one = made(&machine);
-        put(&mut one, 0, 1, 10);
-        let (_, spill) = staged(&mut one, 1, 40_000);
-        link(&mut one, b"k", spill).expect("it is linked");
-        one.sync().expect("it is made durable");
-        one.transact(|db| db.put(b"v", b"k", b"short").map(|_| ())).expect("it is committed");
-        put(&mut one, 1, 2, 10);
-        let (_, other) = staged(&mut one, 2, 40_000);
-        assert!(other.page != spill.page, "seed {seed}: the extent is leased again");
-        drop(one);
-        machine.restart(seed);
-        let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it is recovered");
-        let got = opened.tree().get(At::Newest, b"v", b"k").expect("it is read").expect("it is there");
-        assert!(got == value(1, 40_000) || got == b"short", "seed {seed}: {} bytes", got.len());
-    }
-}
-
 /// A value sealed short of what was filled into its last page is refused: its pages would not be filled out with zeros
 /// past it, as a value's are. Sealed at the end of a page, what was filled past it lies in pages that are not the value's,
 /// and it is sealed, linked and read as it was given.

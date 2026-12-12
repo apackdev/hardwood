@@ -590,3 +590,39 @@ fn replay_gives_no_commit_a_staged_extent_and_reads_what_was_linked_there_fallin
     assert!(seen.replayed_links > 100 && seen.recovered_under_fills > 30 && seen.expired_with > 30, "{seen:?}");
     assert!(seen.refused_seals > 30, "{seen:?}");
 }
+
+/// Before any checkpoint: a value is linked and made durable, then put over in a commit that is not, and the commit
+/// after it takes pages. The power goes, and a crash may keep the put over it or lose it. A recovery replays from the
+/// empty database: the value reads as it was filled, or the put over it was kept. With nothing held before the first
+/// checkpoint the commit after the one that stopped using the value was given its extent, and a crash that lost the
+/// put over it left the link replayed naming that commit's pages: every other seed read `NotTheTree(Reserved)`.
+// holds: replay.spares-staged-extents
+#[test]
+fn a_value_freed_by_a_commit_not_yet_durable_is_not_written_over_before_any_checkpoint() {
+    let value = |n: u8| (0..40_000_u32).map(|at| (at % 241) as u8 ^ n.wrapping_mul(29)).collect::<Vec<u8>>();
+    let put = |hold: &mut Hold<Process>, key: &[u8], bytes: &[u8]| {
+        hold.transact(|db| db.put(TREE, key, bytes).map(|_| ())).expect("it is committed");
+    };
+    let staged = |hold: &mut Hold<Process>, n: u8| {
+        let lease = hold.lease(40_000_u64.div_ceil(PAGE)).expect("it is leased");
+        hold.fill(&lease, 0, &value(n)).expect("it is filled");
+        hold.sealed(&lease, 40_000).expect("it is sealed")
+    };
+    for seed in 0..16 {
+        let machine = Machine::new();
+        let mut one = Hold::make(machine.process(), PAGE as u32, WHICH, LEAST, 1).expect("it is made");
+        put(&mut one, b"a", &[1; 10]);
+        let spill = staged(&mut one, 1);
+        one.transact(|db| db.link(TREE, b"k", spill).map(|_| ())).expect("it is linked");
+        one.sync().expect("it is made durable");
+        put(&mut one, b"k", b"short");
+        put(&mut one, b"b", &[2; 10]);
+        let other = staged(&mut one, 2);
+        assert!(other.page != spill.page, "seed {seed}: the extent is leased again");
+        drop(one);
+        machine.restart(seed);
+        let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it is recovered");
+        let got = opened.tree().get(At::Newest, TREE, b"k").expect("it is read").expect("it is there");
+        assert!(got == value(1) || got == b"short", "seed {seed}: {} bytes", got.len());
+    }
+}
