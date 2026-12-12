@@ -647,3 +647,108 @@ fn a_checkpoint_older_than_what_is_held_before_the_newest_is_no_start() {
     let opened = Hold::open(machine.process(), WHICH, LEAST).map(|_| ());
     assert_eq!(opened, Err(Error::NoCheckpoint));
 }
+
+/// A plant holds its pages from being young (young pages): they are stamped before the commit that plants them, and
+/// its record names them while a recovery may replay it. The commit that plants raises the noted word to itself, and a
+/// recovery that replays it does too; a checkpoint at or after it lets it go. Put over before then, the planted pages
+/// wait for the checkpoints, and a recovery replaying the plant after more commits reads it whole.
+#[test]
+fn a_plant_keeps_its_pages_from_being_young_until_a_checkpoint_at_or_after_it() {
+    let machine = Machine::new();
+    let mut one = made(&machine);
+    let key = |seq: Seq| u64::from_le_bytes(seq.to_bytes());
+    let young = |hold: &mut Hold<Process>| {
+        hold.tree().space().queued().filter(|(at, _)| at & hardwood_kernel::space::YOUNG != 0).count()
+    };
+    let under = |hold: &mut Hold<Process>, commit: u64| -> u64 {
+        hold.tree().space().queued().filter(|(at, _)| *at == commit).map(|(_, (_, pages))| pages).sum()
+    };
+    for n in 0..2u8 {
+        one.transact(|db| (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[n; 300]).map(|_| ())))
+            .expect("it is committed");
+        one.checkpoint().expect("it is taken");
+    }
+    let tree_rows = rows(11, 400, 0);
+    let (_loading, planted) = loaded(&mut one, &tree_rows);
+    let at = plant(&mut one, b"t", &planted.expect("it has rows")).expect("it is planted");
+    assert_eq!(one.lock_file().noted_word(), at);
+    one.sync().expect("it is made durable");
+    // Every row put over, and more commits given what is free: what the commit putting over stops using is the
+    // plant's, and none of it is young, where what the commits after it stop using, born after the plant, is.
+    let over: Rows = tree_rows.keys().map(|key| (key.clone(), vec![0xEE; 40])).collect();
+    let (put, ()) = one
+        .transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
+        .expect("it is committed");
+    for n in 0..6u8 {
+        one.transact(|db| (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[n; 300]).map(|_| ())))
+            .expect("it is committed");
+    }
+    assert!(under(&mut one, key(put)) > 4, "the planted pages wait for the checkpoints");
+    assert_eq!(under(&mut one, key(put) | hardwood_kernel::space::YOUNG), 0, "nothing planted is young");
+    let me = one.system().me();
+    drop(one);
+    machine.kill(me);
+    machine.restart(0);
+    // The commits after the plant were not synced: the recovery replays the plant and reads it as it was planted.
+    let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers");
+    assert_eq!(read(&mut again, b"t"), Some(tree_rows.clone()));
+    assert_eq!(again.lock_file().noted_word(), at, "the replay holds the plant it replayed");
+    again.checkpoint().expect("it is taken");
+    assert_eq!(again.lock_file().noted_word(), Seq::NONE, "a checkpoint after the plant lets it go");
+    for n in 0..2u8 {
+        again
+            .transact(|db| (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[n; 300]).map(|_| ())))
+            .expect("it is committed");
+    }
+    assert!(young(&mut again) > 0, "young again once the plant is let go");
+    assert_eq!(read(&mut again, b"t"), Some(tree_rows));
+}
+
+/// A plant replayed is held by what replays it and by the session after: its pages are young to neither, and a second
+/// power loss before any checkpoint at or after it replays the plant again over its own pages. Put over before the
+/// first loss, the replay puts it over and goes on to the commits after, which must not be given its pages; put over
+/// after, the session must not.
+#[test]
+fn a_plant_replayed_is_held_by_the_replay_and_by_the_session_after_it() {
+    for (put_first, seed) in [false, true].into_iter().flat_map(|first| (0..4).map(move |seed| (first, seed))) {
+        let machine = Machine::new();
+        let mut one = made(&machine);
+        let others = |hold: &mut Hold<Process>, round: u8| {
+            for n in 0..6u8 {
+                hold.transact(|db| {
+                    (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[round.wrapping_add(n); 300]).map(|_| ()))
+                })
+                .expect("it is committed");
+            }
+        };
+        others(&mut one, 0);
+        one.checkpoint().expect("it is taken");
+        others(&mut one, 10);
+        one.checkpoint().expect("it is taken");
+        let tree_rows = rows(13, 400, 0);
+        let (_loading, planted) = loaded(&mut one, &tree_rows);
+        plant(&mut one, b"t", &planted.expect("it has rows")).expect("it is planted");
+        let over: Rows = tree_rows.keys().map(|key| (key.clone(), vec![0xEE; 40])).collect();
+        let put_over = |hold: &mut Hold<Process>| {
+            hold.transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
+                .expect("it is committed");
+        };
+        if put_first {
+            put_over(&mut one);
+            others(&mut one, 20);
+        }
+        one.sync().expect("it is made durable");
+        drop(one);
+        machine.restart(seed);
+        let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers");
+        if !put_first {
+            put_over(&mut again);
+        }
+        others(&mut again, 30);
+        again.sync().expect("it is made durable");
+        drop(again);
+        machine.restart(seed + 100);
+        let mut last = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers again");
+        assert_eq!(read(&mut last, b"t"), Some(over.clone()), "put over first {put_first}, seed {seed}");
+    }
+}

@@ -504,9 +504,15 @@ impl<F: File> Db<F> {
             Some(said) if !again => Some(said),
             Some(said) => {
                 // The chain before waits as any page a commit stops using: a checkpoint a recovery may go back to may
-                // name it.
+                // name it. A page of it born after every checkpoint held is in no checkpoint's chain, and is young. A
+                // writer that follows from before this commit reads the chain begun again whole and stops at its first
+                // page, never reaching the chain before.
                 for before in &said.chain {
-                    self.space.queue(number, (before.page.get(), 1));
+                    if self.young_after.is_some_and(|after| before.stamp > after) {
+                        self.space.queue_young(number, (before.page.get(), 1));
+                    } else {
+                        self.space.queue(number, (before.page.get(), 1));
+                    }
                 }
                 None
             }
