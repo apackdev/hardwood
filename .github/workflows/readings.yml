@@ -23,7 +23,7 @@ permissions:
 jobs:
   read:
     # Apple Silicon: the system `os.barrier-fsync-cost.macos` and `page.size` are claims about.
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -32,36 +32,9 @@ jobs:
           fetch-depth: 0
       - name: Build
         run: cargo build --release -p hardwood-measure
-      - name: Wait for the build's load to pass
-        run: |
-          cores=$(sysctl -n hw.ncpu)
-          for minute in $(seq 1 15); do
-            load=$(sysctl -n vm.loadavg | awk '{print $2}')
-            echo "minute $minute: load $load on $cores cores"
-            if awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load <= cores * 0.25) }'; then exit 0; fi
-            sleep 60
-          done
-          echo "the runner did not come quiet: the next step refuses to record unless it was started with loaded"
       - name: Read
         env:
           READING: ${{ inputs.reading }}
           LOADED: ${{ inputs.loaded && '--loaded' || '' }}
         run: |
-          # Scratch: master's placement, the cursor's (scratch/placement-cursor ce3d94f), and master's again.
-          cargo build --release -p hardwood-measure
-          cp target/release/hardwood-measure ./measure-master
-          git fetch origin scratch/placement-cursor
-          git diff 6de28a4 ce3d94f -- crates/kernel/src | git apply
-          cargo build --release -p hardwood-measure
-          cp target/release/hardwood-measure ./measure-cursor
-          for turn in master cursor master; do
-            echo "ROW ==== turn: $turn"
-            "./measure-$turn" "$READING" $LOADED || true
-          done
-      - name: Print the records
-        if: always()
-        run: |
-          git status --short records
-          echo "-----BEGIN RECORDS-----"
-          git ls-files --others --modified --exclude-standard records | tar -czf - -T - | base64 -b 76
-          echo "-----END RECORDS-----"
+          cargo run --release -p hardwood-measure -- "$READING" $LOADED || true

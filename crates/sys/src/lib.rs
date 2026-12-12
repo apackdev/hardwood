@@ -80,6 +80,9 @@ pub struct Handle {
 
 /// Scratch, never merged: the 4 KiB pages written to a file over 64 MiB since its last sync.
 static SCRATCH_WRITTEN: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+/// Scratch, never merged: of each such page as it was written, its number, the first byte of it (a page's kind) and
+/// bytes 8 to 16 (the commit that wrote it), and how many calls wrote them.
+static SCRATCH_KINDS: std::sync::Mutex<(Vec<(u64, u8, u64)>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
 
 impl Handle {
     /// Grow a file whose length is `file` to `len`: never shorter, and nothing done where it is that long already.
@@ -200,6 +203,14 @@ impl system::File for Handle {
             && let Ok(mut written) = SCRATCH_WRITTEN.lock()
         {
             written.extend((at / 4096)..(at + bytes.len() as u64).div_ceil(4096));
+            if let Ok(mut kinds) = SCRATCH_KINDS.lock() {
+                kinds.1 += 1;
+                for (nth, page) in bytes.chunks(4096).enumerate() {
+                    let stamp =
+                        page.get(8..16).map_or(0, |stamp| u64::from_le_bytes(stamp.try_into().unwrap_or([0; 8])));
+                    kinds.0.push((at / 4096 + nth as u64, if at % 4096 == 0 { page[0] } else { 255 }, stamp));
+                }
+            }
         }
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }
@@ -241,6 +252,32 @@ impl system::File for Handle {
             pages = std::mem::take(&mut *written);
         }
         let writes = pages.len();
+        if big && let Ok(mut kinds) = SCRATCH_KINDS.lock() {
+            let (mut each, calls) = std::mem::take(&mut *kinds);
+            // By the commit that wrote it, for the pages that say: how many commits, and the page writes of the
+            // commit that wrote most.
+            let mut by_commit: Vec<u64> =
+                each.iter().filter(|(_, kind, _)| (1..=4).contains(kind)).map(|each| each.2).collect();
+            by_commit.sort_unstable();
+            let commits = by_commit.chunk_by(|a, b| a == b).count();
+            let most = by_commit.chunk_by(|a, b| a == b).map(<[u64]>::len).max().unwrap_or(0);
+            let mut line = format!("ROW kinds: {calls} calls, {commits} commits stamped, the most of one {most};");
+            for (kind, name) in [(1, "leaf"), (2, "branch"), (3, "head"), (4, "space"), (0, "other")] {
+                let mut of: Vec<(u64, u64)> = each
+                    .iter()
+                    .filter(|each| if kind == 0 { !(1..=4).contains(&each.1) } else { each.1 == kind })
+                    .map(|each| (each.0, each.2))
+                    .collect();
+                let written = of.len();
+                of.sort_unstable();
+                of.dedup();
+                let in_commit = of.len();
+                of.dedup_by_key(|each| each.0);
+                line += &format!(" {name} {written} writes, {in_commit} of a page by a commit, {} pages;", of.len());
+            }
+            eprintln!("{line}");
+            each.clear();
+        }
         pages.sort_unstable();
         pages.dedup();
         let runs = pages.windows(2).filter(|pair| pair[0] + 1 != pair[1]).count() + usize::from(!pages.is_empty());
