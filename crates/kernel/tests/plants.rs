@@ -760,11 +760,13 @@ fn a_plant_replayed_is_held_by_the_replay_and_by_the_session_after_it() {
 /// input, in review): one notes a commit before the plant, the other one at or after it and appends its record, and the
 /// first is published after that record, so the second has nothing to publish. The noted word the second raised holds
 /// the plant still, the published checkpoint being before it: the second lets it go only where what is published is at
-/// or past its commit. The plant put over and the commits after it given what is free, a recovery from the published
-/// checkpoint replays the plant over its own pages.
+/// or past its commit. The first takes checkpoints until the plant is made, so that its last may straddle it; the
+/// second takes one once it is made; the writer commits until the second is done, puts the plant over, and the commits
+/// after it are given what is free: a recovery from the published checkpoint replays the plant over its own pages.
 #[test]
 fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_note() {
     use hardwood_sim::schedule::{self, Deaths, Ended, Part};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     let mut reached = 0;
     for seed in 0..300 {
@@ -772,8 +774,7 @@ fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_n
         let mut one = made(&machine);
         let others = |hold: &mut Hold<&mut Process>, round: u8| {
             hold.transact(|db| (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[round; 300]).map(|_| ())))
-                .expect("it is committed")
-                .0
+                .expect("it is committed");
         };
         for round in 0..2u8 {
             one.transact(|db| (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[round; 300]).map(|_| ())))
@@ -783,9 +784,12 @@ fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_n
         drop(one);
         let tree_rows = rows(17, 400, 0);
         let over: Rows = tree_rows.keys().map(|key| (key.clone(), vec![0xEE; 40])).collect();
-        let (planted_at, taken) = (Arc::new(Mutex::new(Seq::NONE)), Arc::new(Mutex::new(Vec::new())));
+        let planted_at = Arc::new(Mutex::new(Seq::NONE));
+        let (planted_flag, second_done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let writer: Part = Box::new({
-            let (planted_at, over, tree_rows) = (Arc::clone(&planted_at), over.clone(), tree_rows.clone());
+            let (planted_at, planted_flag, second_done) =
+                (Arc::clone(&planted_at), Arc::clone(&planted_flag), Arc::clone(&second_done));
+            let (over, tree_rows) = (over.clone(), tree_rows.clone());
             move |process: &mut Process| {
                 let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
                 // Commits before the load, so that it may begin after a commit one of the checkpointers notes: its
@@ -800,10 +804,13 @@ fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_n
                 let planted = hold.loaded(&mut loading).expect("it is sealed").expect("it has rows");
                 let (at, ()) = hold.transact(|db| db.plant(b"t", &planted)).expect("it is planted");
                 *planted_at.lock().expect("one at a time") = at;
-                // Commits between the plant and putting it over, in which the checkpointers may note, record and
-                // publish.
-                for round in 10..16u8 {
-                    others(&mut hold, round);
+                planted_flag.store(true, Ordering::Relaxed);
+                // Commits while the second checkpointer takes its checkpoint, a bounded many.
+                for round in 0..64u8 {
+                    if second_done.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    others(&mut hold, 100 + round);
                 }
                 hold.transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
                     .expect("it is committed");
@@ -813,21 +820,46 @@ fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_n
                 hold.sync().expect("it is synced");
             }
         });
-        let checkpointer = |taken: Arc<Mutex<Vec<Option<Seq>>>>| -> Part {
-            Box::new(move |process: &mut Process| {
+        let first: Part = Box::new({
+            let planted_flag = Arc::clone(&planted_flag);
+            move |process: &mut Process| {
                 let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
-                let seq = hold.checkpoint().expect("no sync failed");
-                taken.lock().expect("one at a time").push(seq);
-            })
-        };
-        let parts = vec![writer, checkpointer(Arc::clone(&taken)), checkpointer(Arc::clone(&taken))];
-        let outcome = schedule::run(&machine, seed, Deaths::None, parts);
+                for _ in 0..64 {
+                    if planted_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    hold.checkpoint().expect("no sync failed");
+                }
+            }
+        });
+        let second: Part = Box::new({
+            let (planted_flag, second_done) = (Arc::clone(&planted_flag), Arc::clone(&second_done));
+            move |process: &mut Process| {
+                let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
+                // Waits for the plant, following the writer: a call of the system each time, so the others run.
+                for _ in 0..100_000 {
+                    if planted_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    hold.catch_up().expect("it follows");
+                }
+                hold.checkpoint().expect("no sync failed");
+                second_done.store(true, Ordering::Relaxed);
+            }
+        });
+        let outcome = schedule::run(&machine, seed, Deaths::None, vec![writer, first, second]);
         assert!(outcome.ended.values().all(|ended| *ended == Ended::Finished), "seed {seed}: {:?}", outcome.ended);
-        // Reached: one published before the plant is the newest, and the other had nothing to publish.
+        // Reached: a checkpoint record at or after the plant, never published, with one before the plant the newest.
         let at = *planted_at.lock().expect("it is done");
         let newest = joined(&machine).lock_file().checkpoints().0;
-        let taken = taken.lock().expect("it is done").clone();
-        reached += u32::from(newest < at && taken.contains(&None) && taken.iter().flatten().any(|seq| *seq < at));
+        let mut process = machine.process();
+        let mut journal = Journal::open(&mut process, WHICH, LEAST).expect("it is found");
+        let (mut reading, mut recorded) = (journal.read(), false);
+        while let Some((_, record)) = reading.next(&mut process).expect("it is read") {
+            recorded |= matches!(record.kind, Kind::Checkpoint { seq, .. } if seq >= at);
+        }
+        drop(process);
+        reached += u32::from(newest < at && recorded);
         machine.restart(seed);
         let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers");
         assert_eq!(read(&mut again, b"t"), Some(over.clone()), "seed {seed}");
