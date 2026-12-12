@@ -719,15 +719,15 @@ fn edge_keys(from: u64, to: u64) -> [Vec<u8>; 2] {
 /// With W25, the pages a write still has pushed and sorted once where each was inserted into a set, 268 to 290
 /// asks where 288 to 310 were asked: under 297 was written.
 ///
-/// With every commit held before the first checkpoint (#428), and no checkpoint taken here: nothing a flush stops
-/// using is given out again, so a flush's pages are laid past the end of the file, in two writes where four to nine
-/// were made into what the flush before had let go. And what waits only grows, which the chain of what a commit says
-/// of the space shows (`tree/chain.rs`): a flush writes one page of it, and once its pages after its whole are as many
-/// as the whole was, writes the whole again. So a flush is ten pages, or nine and the whole, and the whole of `w`
-/// pages is written again `w + 1` flushes after it was: 11 pages at flushes 3, 6 and 9, 12 at 12, 16, 20 and 24, and
-/// 15 by flush 61. A flush that writes the whole asks 282 to 300 times for 364,520 to 501,544 bytes, by how long
-/// the whole is. A build with checks holds what a commit changed of the space to the space compared whole, at every
-/// commit, and what it asks for rises with what waits: 21 asks and about 2,500 bytes more a flush.
+/// With every commit held until a checkpoint is published before the newest (#428), and none taken here: nothing a
+/// flush stops using is given out again, so a flush's pages are laid past the end of the file, in two writes where four
+/// to nine were made into what the flush before had let go. And what waits only grows, which the chain of what a commit
+/// says of the space shows (`tree/chain.rs`): a flush writes one page of it, and once its pages after its whole are as
+/// many as the whole was, writes the whole again. So a flush is ten pages, or nine and the whole, and the whole of `w`
+/// pages is written again `w + 1` flushes after it was: 11 pages at flushes 3, 6 and 9, 12 at 12, 16, 20 and 24, and 15
+/// by flush 61. A flush that writes the whole asks 282 to 300 times for 364,520 to 501,544 bytes, by how long the whole
+/// is. A build with checks holds what a commit changed of the space to the space compared whole, at every commit, and
+/// what it asks for rises with what waits: 21 asks and about 2,500 bytes more a flush.
 #[test]
 fn a_reply_flush_as_the_app_writes_it_asks_for_twelve_times_what_it_writes() {
     const MESSAGE: u64 = 10_000;
