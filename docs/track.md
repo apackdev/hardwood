@@ -1857,10 +1857,26 @@ And by the function the time is in, whatever called it:
     durable rows within a tenth (half), a quarter of the checkpoints still the writer's (none).
   - **Why, by a sample of the writer's thread alone** (run 48969468465): aside, the writer is in `ftruncate`
     for 59%, 54% and 44% of the reply as the app writes one, the reply appended to and the step, under
-    `Store::room_for`, and in `pwrite` for 14 to 22% where it was 6 to 7. A checkpoint cuts the file's free
-    tail and the writer grows it back 64 pages at a time; with one thread a grow is cheap, and beside a sync
-    of the same file it waits the sync out. So f855bc0's unsynced rows say nothing of who should wait until
-    the grows are out of them.
+    `Store::room_for`, and in `pwrite` for 14 to 22% where it was 6 to 7. The file is grown 64 pages at a
+    time, and a grow beside a sync of the same file waits the sync out.
+  - **And with the grows taken away the row does not move: the writer is paced by the sync whatever it waits
+    in** (run 48979594507; four turns: aside, aside with the file grown by a thirty-second of itself at the
+    least, aside with the kernel's writer's `scratch/aside-no-churn` ebde3c3, aside). Counted first: the
+    checkpoint cuts nothing, in any row of any turn, so the grows are the file's own growth and not a tail cut
+    and grown back, which both sessions had supposed; aside the reply appended to grows the file 853 and 830
+    times, and with either change 8 and 15. The reply appended to, nothing synced: 23.38, 25.77, 26.45 and
+    32.75 s at the median, 5.89, 5.48, 5.74 and 6.03 of LMDB's; its wall 201, 194, 199 and 257 s and the
+    thread's syncs in it 155, 148, 156 and 203 s, the wall the syncs and some 45 s more in every turn. The
+    reply as the app writes one: 2.37, 1.84, 1.38 and 2.70 s, both changes under both asides. The step:
+    nothing. Made durable the reply appended to is 0.30, 0.29, 0.42 and 0.36 of LMDB's, where by the writer it
+    read 0.62 and 0.49. The file after the rows is 1.554, 1.755, 1.734 and 1.551 GB: grown ahead it is 13%
+    longer again, and in those two turns the writer took 6 and 5 checkpoints itself at twice the bound.
+    Predictions: the grows a fiftieth, held; the appended row a quarter faster (the measurer) or 5.5 to 9 s
+    (the kernel's writer), missed; the file within a twentieth, missed; pages grown within a tenth of pages
+    cut, wrong, nothing being cut. **So a thread does not take the checkpoint's sync off the path of a writer
+    that asks for none: it changes what the writer waits in.** What a thread buys is the row made durable.
+    For the rows that ask for no sync what is left is what the sync costs, which is W27's reason: fewer pages
+    written between two checkpoints, or the same pages laid in whole stretches.
   - **Master with W25 and W26** (run 48972045459, a slow runner, LMDB's step 2.67 ms): the three rows that ask
     for no sync at 2.28, 8.15 and 5.93 of LMDB's and the three made durable at 0.62, 0.65 and 0.65.
     `speed.step-and-reply` is not held and no record is written; the rows that keep it are those three.
