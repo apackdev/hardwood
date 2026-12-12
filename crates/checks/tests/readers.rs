@@ -43,8 +43,8 @@ fn key(n: u64) -> Vec<u8> {
 }
 
 /// Run one seed: what each read answered, with the commit it was of and the number its slot held, and what each
-/// commit left.
-fn run(seed: u64) -> Ran {
+/// commit left. The writer takes a checkpoint one step in `checkpoints`.
+fn run(seed: u64, checkpoints: u64) -> Ran {
     let machine = Machine::new();
     let mut maker = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
     let mut rows = Rows::new();
@@ -78,7 +78,7 @@ fn run(seed: u64) -> Ran {
         for _ in 0..120 {
             // Checkpoints often: until two have passed it, a snapshot is held back by the checkpoint before
             // the newest anyway, and only the readers' slots keep its pages after that.
-            if drawn.once_in(2) {
+            if drawn.once_in(checkpoints) {
                 let _ = hold.checkpoint();
                 continue;
             }
@@ -160,16 +160,14 @@ fn run(seed: u64) -> Ran {
 }
 
 // holds: reader.expired-reads-nothing-reused
-// holds: reclaim.young-waits-for-readers-alone
 #[test]
 fn every_read_is_of_its_snapshot_or_refused_and_never_of_a_page_reused() {
-    let (mut reads, mut newer, mut expired, mut deaths, mut young) = (0, 0, 0, 0, 0);
+    let (mut reads, mut newer, mut expired, mut deaths) = (0, 0, 0, 0);
     // A read of a root newer than its slot holds needs a whole commit made between the slot's swap and the root's
     // load, a turn or two apart: about one seed in twelve reaches one, and seeds 0 to 39 none once a snapshot maps
     // nothing (R4). Two hundred reach it in sixteen.
     for seed in 0..200 {
-        let (answered, left, ended, given) = run(seed);
-        young += given;
+        let (answered, left, ended, _) = run(seed, 2);
         deaths += ended.iter().filter(|ended| matches!(ended, Ended::Died(_))).count();
         for (held, seq, asked) in answered {
             assert!(held <= seq, "seed {seed}: a slot holding {held:?} read {seq:?}");
@@ -198,6 +196,36 @@ fn every_read_is_of_its_snapshot_or_refused_and_never_of_a_page_reused() {
     assert!(reads > 1000, "{reads} reads");
     assert!(newer > 0 && expired > 0, "{newer} reads of a root newer than the slot held, {expired} expired");
     assert!(deaths > 0, "no process died");
+}
+
+/// The same with a checkpoint one step in twelve, so that what a snapshot reads was born since the newest checkpoint
+/// for many commits after it and waits young (young pages): only the readers' slots keep it, and every read is of its
+/// snapshot or refused.
+// holds: reclaim.young-waits-for-readers-alone
+#[test]
+fn a_page_born_since_the_newest_checkpoint_is_kept_for_the_readers_in_other_processes() {
+    let (mut reads, mut young) = (0, 0);
+    for seed in 0..120 {
+        let (answered, left, _, given) = run(seed, 12);
+        young += given;
+        for (_, seq, asked) in answered {
+            let Some(rows) = left.get(&seq) else { continue };
+            match asked {
+                Asked::Get(_, Err(Error::Expired)) | Asked::Scan(_, Err(Error::Expired)) => {}
+                Asked::Get(k, Ok(value)) => {
+                    assert_eq!(value.as_ref(), rows.get(&k), "seed {seed}: {k:?} at {seq:?}");
+                    reads += 1;
+                }
+                Asked::Scan(from, Ok(found)) => {
+                    let wanted: Vec<_> = rows.range(from..).take(8).map(|(k, v)| (k.clone(), v.clone())).collect();
+                    assert_eq!(found, wanted, "seed {seed}: a scan at {seq:?}");
+                    reads += 1;
+                }
+                Asked::Get(_, Err(other)) | Asked::Scan(_, Err(other)) => panic!("seed {seed}: {other:?}"),
+            }
+        }
+    }
+    assert!(reads > 1000, "{reads} reads");
     assert!(young > 1000, "{young} extents waiting young given out again under the readers");
 }
 
