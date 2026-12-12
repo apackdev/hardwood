@@ -2399,14 +2399,17 @@ bound waits for all of it.
   checkpoint's whole is written and not yet named. What closes it: over a thousand settled one-key commits a
   commit's chain pages are one at the most, counted, checkpoints among them; and the follower's bound, asserted as
   it is now. After C1, since whose thread takes a checkpoint decides who writes the whole.
-- **C4. Every commit held before the first checkpoint** (a defect, fixed 2026-12-12). With no checkpoint nothing
+- **C4. Every commit held until the second checkpoint** (a defect, fixed 2026-12-12, #428). With no checkpoint nothing
   was held, so the commit after one that stopped using a linked value was given its extent; a crash that lost the
   commit stopping using it left the link replayed from the empty database naming the other commit's pages
-  (`staged.rs`, `a_value_freed_by_a_commit_not_yet_durable_is_not_written_over_before_any_checkpoint`). What it
-  costs: a database grows until its first checkpoint, which the pages waiting force at `BACKPRESSURE`, 16 MiB of
-  them, in a new file. The measure's load takes its first checkpoint early, a load commit writing more than 16 MiB, and 52 in
-  all, so the rows, which come after it, do not move by it: predicted, the file after the load within a hundredth of
-  what master leaves and every row within its turns' spread.
+  (`staged.rs`). With one, the newest was held, but the first trims nothing, and a recovery whose one checkpoint did
+  not verify replayed a plant onto pages the commits after it were given (`plants.rs`, found in review). A fall back
+  is said as held before itself, since none before it now means the empty database, which the recovery after it would
+  hold back to past what the session gave out (`staged.rs`). What it
+  costs: a database grows until its second checkpoint, two windows of the pages waiting at `BACKPRESSURE`, 16 MiB
+  each, in a new file. The measure's load takes its first checkpoints early, a load commit writing more than 16 MiB,
+  and 52 in all, so the rows, which come after it, do not move by it: predicted, the file after the load within a
+  hundredth of what master leaves and every row within its turns' spread.
 
 ## Beside the speed work
 
