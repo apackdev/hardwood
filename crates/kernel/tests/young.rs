@@ -3,11 +3,17 @@
 //! the commit that stopped using it with the top bit of that number set, and the noted word holds a commit a
 //! checkpoint is being taken of.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use hardwood_format::seq::Seq;
 use hardwood_kernel::commit::{Error, Hold};
 use hardwood_kernel::journal::LEAST;
 use hardwood_kernel::space::YOUNG;
+use hardwood_kernel::system::{File, System};
+use hardwood_kernel::tree::At;
 use hardwood_sim::machine::{Machine, Process};
+use hardwood_sim::schedule::{self, Deaths, Ended, Part};
 
 const WHICH: [u8; 16] = *b"a database's own";
 const PAGE: u32 = 4096;
@@ -19,7 +25,7 @@ fn made(epoch: u32) -> (Machine, Hold<Process>) {
 }
 
 /// Every row of the tree written again, so that every page of it is: what the commit before wrote it stops using.
-fn rewrite(hold: &mut Hold<Process>, n: u8) -> Seq {
+fn rewrite<S: System>(hold: &mut Hold<S>, n: u8) -> Seq {
     let (seq, ()) = hold
         .transact(|db| (0..60u8).try_for_each(|key| db.put(b"t", &[key], &[n; 300]).map(|_| ())))
         .expect("it is committed");
@@ -138,4 +144,57 @@ fn an_epoch_of_two_to_the_thirty_one_is_refused() {
     let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers");
     let write = again.transact(|db| db.put(b"t", b"k", b"v").map(|_| ())).map(|_| ());
     assert_eq!(write, Err(Error::EpochsSpent));
+}
+
+/// A checkpointer in another process notes its commit and syncs its tree outside the writer lock, while a writer
+/// rewrites every row, commit after commit. The pages of the noted commit, born after the newest checkpoint, are held by
+/// the noted word: none is given out while the checkpointer syncs, and a recovery that can stand on nothing older than
+/// what it published, the one before written over, reads it whole.
+#[test]
+fn a_checkpoint_being_taken_in_another_process_holds_the_tree_it_syncs() {
+    let reached = Arc::new(AtomicU32::new(0));
+    for seed in 0..48 {
+        let (machine, mut hold) = made(1);
+        settled(&mut hold);
+        let before = hold.lock_file().root().expect("a root").0.get();
+        rewrite(&mut hold, 2);
+        drop(hold);
+        let writer: Part = Box::new({
+            let reached = Arc::clone(&reached);
+            move |process: &mut Process| {
+                let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
+                for n in 0..8 {
+                    rewrite(&mut hold, 3 + n);
+                    if hold.lock_file().noted_word() != Seq::NONE {
+                        reached.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                hold.sync().expect("it is synced");
+            }
+        });
+        let checkpointer: Part = Box::new(|process: &mut Process| {
+            let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
+            hold.checkpoint().expect("it is taken");
+        });
+        let outcome = schedule::run(&machine, seed, Deaths::None, vec![writer, checkpointer]);
+        assert!(outcome.ended.values().all(|ended| *ended == Ended::Finished), "seed {seed}: {:?}", outcome.ended);
+        // The checkpoint before the one published is written over, so a recovery stands on what was published or on
+        // nothing.
+        let mut lies = machine.process();
+        let mut data = lies.data().expect("there is data");
+        data.write(before * u64::from(PAGE) + 64, &[0x5A; 32]).expect("it is written");
+        data.sync().expect("it is synced");
+        machine.kill(lies.me());
+        let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it stands on what was published");
+        again.catch_up().expect("it follows");
+        for key in 0..60u8 {
+            let value = again.tree().get(At::Newest, b"t", &[key]).expect("it is read");
+            assert_eq!(value.as_deref(), Some(&[10; 300][..]), "seed {seed}, row {key}");
+        }
+    }
+    assert!(
+        reached.load(Ordering::Relaxed) > 8,
+        "{} commits made while a checkpoint was noted",
+        reached.load(Ordering::Relaxed)
+    );
 }
