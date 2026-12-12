@@ -10,7 +10,7 @@ use std::ops::Bound;
 
 use hardwood_format::journal::{Kind, Op};
 use hardwood_format::seq::Seq;
-use hardwood_kernel::commit::{Error, Hold, Loading};
+use hardwood_kernel::commit::{Error, Hold, Loading, Unlocked};
 use hardwood_kernel::journal::{Journal, LEAST};
 use hardwood_kernel::system::{File, System};
 use hardwood_kernel::tracked::Ranges;
@@ -585,14 +585,19 @@ fn two_checkpoints_that_do_not_verify_leave_no_start_though_the_journal_is_whole
     let number = lies.me();
     drop((data, lies));
     machine.kill(number);
+    // An open that writes nothing takes them as a recovery does, and finds nothing either.
+    let read = Unlocked::open(machine.process(), WHICH, LEAST).map(|_| ());
+    assert_eq!(read, Err(Error::NoCheckpoint), "an open that writes nothing");
     let opened = Hold::open(machine.process(), WHICH, LEAST).map(|_| ());
     assert_eq!(opened, Err(Error::NoCheckpoint));
 }
 
-/// Three checkpoints in the journal's first segment, a plant after the first and put over before the second, and six
-/// commits after the third. The two newest do not verify. The first is older than what is held before the newest, the
-/// second: the session gave out what it let go, the plant's pages among them, and a recovery that stood on it would
-/// replay the plant onto them (hardwood-performance, in review of #428). It is no start, nor is the empty database.
+/// Three checkpoints in the journal's first segment, a plant after the first and put over before the second. Once the
+/// third is published, what is held before the newest is the second, and the session gives out what the plant let go:
+/// the next commit is given the first of its pages, and the rest are free. Here they are written over, as commits given
+/// them would, and nothing of the first checkpoint is. The two newest do not verify. The first is older than what is
+/// held: it verifies whole, and stood on it replays the plant onto pages that are another's, `Damaged` (hardwood-
+/// performance, in review of #428). It is no start, nor is the empty database, and there is nothing to start from.
 #[test]
 fn a_checkpoint_older_than_what_is_held_before_the_newest_is_no_start() {
     let machine = Machine::new();
@@ -612,14 +617,9 @@ fn a_checkpoint_older_than_what_is_held_before_the_newest_is_no_start() {
     one.transact(|db| db.put(b"u", b"between", &[1; 30]).map(|_| ())).expect("it is committed");
     one.checkpoint().expect("it is taken");
     let third = one.lock_file().root().map_or(0, |(page, _)| page.get());
-    for n in 0..6u8 {
-        one.transact(|db| {
-            (0..200u16).try_for_each(|k| db.put(b"u", &[n, (k >> 8) as u8, k as u8], &[n; 30]).map(|_| ()))
-        })
-        .expect("it is committed");
-    }
     one.sync().expect("it is made durable");
     assert_eq!(one.system().segments(), Ok(vec![0]), "the journal is in its first segment");
+    let extents: Vec<(u64, u64)> = planted.extents().collect();
     let me = one.system().me();
     drop(one);
     machine.kill(me);
@@ -628,6 +628,12 @@ fn a_checkpoint_older_than_what_is_held_before_the_newest_is_no_start() {
     }
     let mut lies = machine.process();
     let mut data = lies.data().expect("there is data");
+    // What the next commit given the plant's pages would leave there.
+    for (first, pages) in extents {
+        for page in first..first + pages {
+            data.write(page * PAGE + 64, &[0xA5; 32]).expect("it is written");
+        }
+    }
     for root in [second, third] {
         data.write(root * PAGE + 64, &[0x5A; 32]).expect("it is written");
     }
@@ -635,6 +641,9 @@ fn a_checkpoint_older_than_what_is_held_before_the_newest_is_no_start() {
     let number = lies.me();
     drop((data, lies));
     machine.kill(number);
+    // An open that writes nothing takes them as a recovery does, and finds nothing either.
+    let read = Unlocked::open(machine.process(), WHICH, LEAST).map(|_| ());
+    assert_eq!(read, Err(Error::NoCheckpoint), "an open that writes nothing");
     let opened = Hold::open(machine.process(), WHICH, LEAST).map(|_| ());
     assert_eq!(opened, Err(Error::NoCheckpoint));
 }
