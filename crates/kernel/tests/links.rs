@@ -471,6 +471,19 @@ fn a_lease_given_pages_let_go_young_is_linked_in_the_next_commit_and_replayed() 
         let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it is replayed");
         assert_eq!(read(&mut again, b"k"), Some(value(1, len)), "seed {seed}");
         assert!(!within(&free(&mut again), &spill), "seed {seed}");
+        // Two checkpoints on, what the replay had waiting is free: the extent is not, and the value is read whole
+        // after the commits given what is free.
+        for round in 0..2u8 {
+            for n in 0..20 {
+                put(&mut again, n, 10 + round, 900);
+            }
+            again.checkpoint().expect("it is taken");
+        }
+        for n in 0..20 {
+            put(&mut again, n, 12, 900);
+        }
+        assert!(!within(&free(&mut again), &spill), "seed {seed}: free after two checkpoints");
+        assert_eq!(read(&mut again, b"k"), Some(value(1, len)), "seed {seed}: after two checkpoints");
     }
     assert_eq!(reached, 8, "leases given pages let go young");
 }
