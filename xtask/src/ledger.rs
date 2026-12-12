@@ -604,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_file_is_held_only_where_all_of_its_own_cfgs_hold_however_they_are_laid_out() {
-        let lib = "mod spread;\nmod two;\nmod hidden;\n";
+        let lib = "mod spread;\nmod two;\nmod hidden;\nmod applied;\nmod plain;\n";
         // An inner `cfg` as rustfmt lays out a long one, and two of them (found by better-lmdb on #431). One in a
         // comment or in a string at the head of a file is not one.
         let spread = "#![cfg(all(\n    target_os = \"linux\",\n    target_arch = \"x86_64\"\n))]\n// holds: os.lock\n";
@@ -618,6 +618,8 @@ mod tests {
                 ("crates/probes/src/spread.rs", spread),
                 ("crates/probes/src/two.rs", two),
                 ("crates/probes/src/hidden.rs", hidden),
+                ("crates/probes/src/applied.rs", "#![cfg_attr(unix, cfg(target_os = \"linux\"))]\n// holds: os.lock\n"),
+                ("crates/probes/src/plain.rs", "#![cfg_attr(not(test), no_std)]\n// holds: os.lock\n"),
             ],
         );
         let found = Found::read(&root).expect("the tree is read");
@@ -626,7 +628,9 @@ mod tests {
         assert_eq!(
             only,
             [
+                ("crates/probes/src/applied.rs", Some("cfg_attr(unix, cfg(target_os = \"linux\"))")),
                 ("crates/probes/src/hidden.rs", None),
+                ("crates/probes/src/plain.rs", None),
                 ("crates/probes/src/spread.rs", Some("all( target_os = \"linux\", target_arch = \"x86_64\" )")),
                 ("crates/probes/src/two.rs", Some("all(unix, target_os = \"linux\")")),
             ]
