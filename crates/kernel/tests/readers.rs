@@ -46,6 +46,14 @@ fn rewrite<S: System>(hold: &mut Hold<S>, n: u8) -> Seq {
     seq
 }
 
+/// [`rewrite`], and a checkpoint of it: what nothing else holds is free from the commit after the next, the checkpoint
+/// before the newest being held. Before any checkpoint every commit is held.
+fn checkpointed<S: System>(hold: &mut Hold<S>, n: u8) -> Seq {
+    let seq = rewrite(hold, n);
+    hold.checkpoint().expect("it is taken");
+    seq
+}
+
 fn rows_of(n: u8) -> Rows {
     (0..24u8).map(|key| (vec![key], vec![n; 200])).collect()
 }
@@ -54,7 +62,7 @@ fn rows_of(n: u8) -> Rows {
 fn a_reader_reads_its_snapshot_whole_whatever_is_committed_after_it() {
     let machine = Machine::new();
     let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
-    let first = rewrite(&mut hold, 1);
+    let first = checkpointed(&mut hold, 1);
     let mut reader = hold.read().expect("it starts");
     assert_eq!((reader.held(), reader.seq()), (first, first));
     // The root it follows is the root as its parent would say it, found from the root word and the page alone: its
@@ -67,14 +75,14 @@ fn a_reader_reads_its_snapshot_whole_whatever_is_committed_after_it() {
     assert_eq!(said(&read), said(&root));
     assert_eq!((read.child.count, read.child.hash), (0, [0; 16]));
     for n in 2..12 {
-        rewrite(&mut hold, n);
+        checkpointed(&mut hold, n);
         assert_eq!(reader.read(scan), Ok(rows_of(1)), "after commit {n}");
     }
     let grown = machine.process().data().expect("it is there").len();
     drop(reader);
     // Let go, what it held is reused: the file stops growing.
     for n in 12..24 {
-        rewrite(&mut hold, n);
+        checkpointed(&mut hold, n);
     }
     let mut late = hold.read().expect("it starts");
     assert_eq!(late.read(scan), Ok(rows_of(23)));
@@ -134,14 +142,14 @@ fn a_kept_reader_is_never_expired_and_what_it_holds_is_used_again_once_it_ends()
     let mut leased = hold.read().expect("it starts");
     for n in 2..40 {
         machine.advance(2_000);
-        rewrite(&mut hold, n);
+        checkpointed(&mut hold, n);
     }
     assert_eq!(leased.read(scan), Err(Error::Expired), "one with a lease");
     assert_eq!(kept.read(scan), Ok(rows_of(1)), "the kept one");
     drop((kept, leased));
     let grown = machine.process().data().expect("it is there").len();
     for n in 40..80 {
-        rewrite(&mut hold, n);
+        checkpointed(&mut hold, n);
     }
     assert_eq!(machine.process().data().expect("it is there").len(), grown, "pages it held are used again");
 }

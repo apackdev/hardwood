@@ -44,6 +44,35 @@ fn large(hold: &mut Hold<Process>, tree: &[u8], with: u8) -> Seq {
     seq
 }
 
+/// A checkpoint, a commit to a tree of its own, and another: from the next commit, what was committed before the first
+/// stopped using is free, the first being the one before the newest. Until there is one before the newest every
+/// commit is held.
+fn held_past(hold: &mut Hold<Process>) {
+    hold.checkpoint().expect("it is taken");
+    hold.transact(|db| db.put(b"s", &[0xFF], &[0xFF; 10]).map(|_| ())).expect("it is committed");
+    hold.checkpoint().expect("it is taken");
+}
+
+/// Checkpoints, each with a commit after it to a tree of its own, until what was committed before, and what the first
+/// of those commits stops using, is free: until there is a checkpoint before the newest every commit is held, and from
+/// then the one before the newest is.
+fn settled(hold: &mut Hold<Process>) {
+    for round in 0..3_u8 {
+        hold.checkpoint().expect("it is taken");
+        hold.transact(|db| db.put(b"s", &[round], &[round; 10]).map(|_| ())).expect("it is committed");
+    }
+}
+
+/// What `then` commits stops using, held by a reader through the checkpoints that settle it and free from the commit
+/// after the reader ends: so no checkpoint gives it back first, as each gives back what is free once it is published.
+fn freed_after_checkpoints(hold: &mut Hold<Process>, then: impl FnOnce(&mut Hold<Process>)) {
+    let reader = hold.read().expect("it starts");
+    then(hold);
+    settled(hold);
+    drop(reader);
+    hold.transact(|db| db.put(b"s", &[9], &[9; 10]).map(|_| ())).expect("it is committed");
+}
+
 fn drop_tree(hold: &mut Hold<Process>, tree: &[u8]) -> Seq {
     hold.transact(|db| db.drop_tree(tree).map(|_| ())).expect("it is committed").0
 }
@@ -76,7 +105,8 @@ fn zeros(bytes: &[u8], (first, pages): (u64, u64)) -> bool {
 }
 
 /// A database with two large values and rows around them, the first value then deleted: its pages are free once the
-/// commit after the delete is made, since nothing holds the commits before.
+/// commit after a checkpoint of the delete and the one after it is made, since nothing holds the commits before. Until
+/// there is a checkpoint before the newest every commit is held.
 fn with_a_large_value_freed(machine: &Machine) -> Hold<Process> {
     let mut hold = made(machine);
     for key in 0..20 {
@@ -86,6 +116,7 @@ fn with_a_large_value_freed(machine: &Machine) -> Hold<Process> {
     large(&mut hold, b"b", 0xA2);
     put(&mut hold, 20, 1, 600);
     drop_tree(&mut hold, b"a");
+    held_past(&mut hold);
     put(&mut hold, 21, 1, 600);
     hold
 }
@@ -148,6 +179,8 @@ fn what_waits_is_not_given_back_until_nothing_holds_it() {
     large(&mut hold, b"a", 0xA1);
     let mut reader = hold.read().expect("it starts");
     drop_tree(&mut hold, b"a");
+    // A checkpoint of the drop and one after it: what nothing else holds is free from the next commit.
+    held_past(&mut hold);
     for key in 0..4 {
         put(&mut hold, key, 1, 600);
     }
@@ -210,6 +243,7 @@ fn a_commit_made_as_a_hole_is_punched_is_given_none_of_it() {
         put(&mut hold, 20, 1, 600);
         drop_tree(&mut hold, b"a");
         drop_tree(&mut hold, b"d");
+        held_past(&mut hold);
         put(&mut hold, 21, 1, 600);
         holes = as_long(&mut hold, &machine, GIVES_BACK).len();
         assert!(holes >= 2, "two holes are punched");
@@ -310,16 +344,25 @@ fn the_largest_free_extents_are_punched_through_half_the_lease_entries_at_most()
     use hardwood_kernel::lockfile::LEASES;
     let machine = Machine::new();
     let mut hold = made(&machine);
-    // Rows of a page each, and every other one deleted: many free extents, of a page or a few.
+    // Rows of a page each, and every other one deleted: many free extents, of a page or a few. A large tree after them,
+    // dropped with the deletes, is the free pages that end what was given out; a smaller one before it, dropped first,
+    // is where the commits after write, fewer pages than a checkpoint gives back.
     hold.transact(|db| (0..400u16).try_for_each(|key| db.put(b"t", &key.to_be_bytes(), &[1; 1800]).map(|_| ())))
         .expect("it is committed");
-    hold.transact(|db| (0..400u16).step_by(2).try_for_each(|key| db.delete(b"t", &key.to_be_bytes()).map(|_| ())))
+    hold.transact(|db| (0..200u16).try_for_each(|key| db.put(b"h", &key.to_be_bytes(), &[2; 1800]).map(|_| ())))
         .expect("it is committed");
-    put(&mut hold, 1, 1, 600);
-    put(&mut hold, 2, 1, 600);
-    // A commit that begins the chain of what the space is said in again leaves the chain before waiting under it, and
-    // what nothing was free for lies at the end: the next commit frees it.
-    put(&mut hold, 3, 1, 600);
+    large(&mut hold, b"a", 0xA1);
+    drop_tree(&mut hold, b"h");
+    // Held from here, what the commits after the tree write past it is free with it in the end: let go earlier, a
+    // commit's few pages would be put there again.
+    freed_after_checkpoints(&mut hold, |hold| {
+        settled(hold);
+        hold.transact(|db| {
+            (0..400u16).step_by(2).try_for_each(|key| db.delete(b"t", &key.to_be_bytes()).map(|_| ()))?;
+            db.drop_tree(b"a").map(|_| ())
+        })
+        .expect("it is committed");
+    });
     let leased = hold.lease(1).expect("it is leased");
     let before = data(&machine);
     // The free extent that ends what was given out is cut off the file, and what the file had past it with it.
@@ -349,8 +392,18 @@ fn with_free_pages_at_the_end(machine: &Machine) -> Hold<Process> {
     for key in 0..20 {
         put(&mut hold, key, 1, 600);
     }
+    // What the rows' commits stopped using is free before the tree is written, and leased while it is, so that the
+    // tree's commit, which takes every free extent its pages need, leaves it for what the commits after write: there,
+    // and not past the tree.
+    settled(&mut hold);
+    let room = [hold.lease(24).expect("it is leased"), hold.lease(24).expect("it is leased")];
     large(&mut hold, b"a", 0xA1);
-    drop_tree(&mut hold, b"a");
+    for lease in room {
+        hold.end_lease(lease).expect("it ends");
+    }
+    freed_after_checkpoints(&mut hold, |hold| {
+        drop_tree(hold, b"a");
+    });
     put(&mut hold, 20, 1, 600);
     put(&mut hold, 21, 1, 600);
     // A commit that begins the chain of what the space is said in again leaves the chain before waiting under it, and

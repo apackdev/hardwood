@@ -352,11 +352,13 @@ struct Replayed<S: System> {
 type Parts<S> = (LockFile<<S as System>::Shared>, Journal<<S as System>::File>, Db<<S as System>::File>, u32, Seq);
 
 /// The checkpoint whose tree is held: the one before the newest, which a recovery whose newest does not verify
-/// starts from. With no checkpoint before the newest, the newest itself, which becomes the one before when the next
-/// is taken, and by then the journal is trimmed up to its commit: so it is kept from when it is taken. With no
-/// checkpoint at all, none, since a recovery then replays from the empty database, which reads no page.
-fn held_checkpoint((newest, previous): (Seq, Seq)) -> Option<Seq> {
-    [previous, newest].into_iter().find(|seq| *seq != Seq::NONE)
+/// starts from. With none before the newest, the empty database, which holds every commit: the first checkpoint trims
+/// nothing, so the journal is whole, and a recovery whose one checkpoint does not verify replays from the empty
+/// database every record the journal has, as one with no checkpoint does. A link or a plant among them names extents
+/// that a commit since may have stopped using, and given out again they would be written over under a record still
+/// to be replayed (`staging.rs`). From the second, the journal is trimmed up to the commit of the one before.
+fn held_checkpoint((_newest, previous): (Seq, Seq)) -> Seq {
+    previous
 }
 
 /// The most bytes of a staged value read back at once to be hashed as it is sealed.
@@ -1072,10 +1074,17 @@ impl<S: System> Hold<S> {
             found(system, database, segment, stands_on)?;
         let ends = |seq: Seq| commits.iter().find(|(at, _)| *at == seq).map(|(_, end)| *end);
         journal.at(tail, chain);
-        // Each, newest first, and then the empty database if the journal is whole. One whose process died before it
-        // published it counts, and may be held by nothing: so all but the newest are verified whole.
+        // Each, newest first, as far back as what is held before the newest, and then the empty database if that is
+        // none and the journal is whole. One whose process died before it published it counts; all but the newest are
+        // verified whole, the newest's walk being of what was written since what is before it. One older than what is
+        // held before the newest is no
+        // start, nor is the empty database once anything is: the session gave out what those let go, and a plant or a
+        // link replayed after them names it, whether or not the pages they read are written over yet (`plants.rs`).
         let mut taken = None;
         for (at, (seq, kind)) in checkpoints.iter().enumerate() {
+            if *seq < before {
+                break;
+            }
             let Kind::Checkpoint { root, space, .. } = *kind else { unreachable!("it is a checkpoint's record") };
             let since = if at == 0 { before } else { Seq::NONE };
             let mut tree = Db::open(system.data()?)?;
@@ -1087,7 +1096,7 @@ impl<S: System> Hold<S> {
         let (mut tree, from) = match taken {
             Some(taken) => taken,
             // Nothing in the file is anybody's: it is all given out again.
-            None if begins == Place::head(0) => {
+            None if begins == Place::head(0) && before == Seq::NONE => {
                 let mut tree = Db::open(system.data()?)?;
                 tree.abandon();
                 tree.follow(Seq::NONE, None, None)?;
@@ -1095,10 +1104,16 @@ impl<S: System> Hold<S> {
             }
             None => return Err(Error::NoCheckpoint),
         };
-        // Pages are reusable up to the checkpoint before the newest. One that did not verify is neither: what is fallen
-        // back to stands alone.
-        let previous = if checkpoints.first().is_some_and(|(newest, _)| *newest == from) { before } else { Seq::NONE };
-        tree.hold_back(held_checkpoint((from, previous)));
+        // Pages are reusable up to what is held before the newest: the checkpoint before it, or with none the empty
+        // database, as the session held them. One that did not verify is neither: what is fallen back to stands alone,
+        // and is what is held before itself, as the session held it, the one before the newest being what is fallen
+        // back to, and gave out what is older. Said so in the epoch record, the next recovery holds it too: held further
+        // back than the session held, a link replayed after it claims an extent the session gave out again, and the
+        // replay has waiting (`staged.rs`). It holds no further back than the empty database is held: that is held
+        // until a checkpoint is published before the newest, and a fall back to it holds all.
+        let fell_back = !checkpoints.first().is_some_and(|(newest, _)| *newest == from);
+        let previous = if fell_back { from } else { before };
+        tree.hold_back(Some(held_checkpoint((from, previous))));
         // A commit replayed is given nothing a link still ahead names: an ordinary record names no pages, and its pages
         // are chosen again, where the value's bytes may lie (`staging.rs`). Each is claimed as its link is replayed.
         let size = tree.store().page_size() as u64;
@@ -1756,9 +1771,9 @@ impl<S: System> Hold<S> {
         let readers = readers::look_through(others.iter().chain(own), newest, now, self.lease);
         self.listed = Some((members, others));
         self.oldest_reader = readers;
-        let checkpoint = held_checkpoint(self.lock.checkpoints())
-            .or_else(|| Some(self.lock.first_noted()).filter(|first| *first != Seq::NONE));
-        let floor = [checkpoint, readers].into_iter().flatten().min();
+        // Before a second checkpoint every commit is held, the one the first is being taken of among them.
+        let checkpoint = held_checkpoint(self.lock.checkpoints());
+        let floor = [Some(checkpoint), readers].into_iter().flatten().min();
         self.tree.hold_back(floor);
         Ok(())
     }
@@ -2221,10 +2236,6 @@ impl<S: System> Hold<S> {
             let copy = hold.ready()?;
             hold.end_the_gone_s_leases()?;
             hold.write_again(&copy)?;
-            // Before there is a checkpoint nothing is held, and what commits are given meanwhile could be its pages.
-            if hold.lock.first_noted() == Seq::NONE {
-                hold.lock.store_first_noted(copy.committed);
-            }
             Ok(copy)
         })?;
         let Some(noted) = noted else { return Ok(None) };
@@ -3093,8 +3104,8 @@ impl<S: System> Unlocked<S> {
     ///
     /// # Errors
     ///
-    /// [`Error::NoCheckpoint`] if no checkpoint the journal records verifies and the journal does not begin at its
-    /// first record; [`Error::Replayed`] if a commit replayed does not come to its record's content hash; and what
+    /// [`Error::NoCheckpoint`] if no checkpoint the journal records verifies, back to what is held before the newest,
+    /// and the journal does not begin at its first record or something is held before the newest; [`Error::Replayed`] if a commit replayed does not come to its record's content hash; and what
     /// the system or the file refuses.
     pub fn open(mut system: S, database: Database, segment: u64) -> Result<Unlocked<S>, Error> {
         let Found { journal, begins, read, tail, checkpoints, before, .. } =
@@ -3107,9 +3118,13 @@ impl<S: System> Unlocked<S> {
             "the records folded one at a time say what the whole reading does"
         );
         let store = Rc::new(Store::reading(system.data()?).map_err(tree::Error::Store)?);
-        // Each, newest first, as a recovery takes them: all but the newest verified whole.
+        // Each, newest first, as a recovery takes them: back to what is held before the newest and no further, all but
+        // the newest verified whole, and the empty database only where nothing is held before the newest.
         let mut taken = None;
         for (at, (seq, kind)) in checkpoints.iter().enumerate() {
+            if *seq < before {
+                break;
+            }
             let Kind::Checkpoint { root, .. } = *kind else { unreachable!("it is a checkpoint's record") };
             let since = if at == 0 { before } else { Seq::NONE };
             let mut tree = Db::shared(Rc::clone(&store));
@@ -3122,7 +3137,7 @@ impl<S: System> Unlocked<S> {
         }
         let (mut tree, on) = match taken {
             Some(taken) => taken,
-            None if begins == Place::head(0) => {
+            None if begins == Place::head(0) && before == Seq::NONE => {
                 let mut tree = Db::shared(store);
                 tree.follow_root(Seq::NONE, None)?;
                 (tree, Seq::NONE)

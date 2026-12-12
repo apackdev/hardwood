@@ -24,8 +24,12 @@
 //! - One is published only over the one its record says is before it: another published since is what is held.
 //! - Of the records of one commit, the last counts: an open that fell back from one may take a checkpoint of the commit
 //!   again, laid out again.
-//! - With none published, the commit the first is being taken of is held from when it is noted. Every other is newer than
-//!   the floor as it is taken; before there is any there is no floor, and commits made meanwhile would be given its pages.
+//! - With none before the newest, every commit is held: a recovery then may replay from the empty database, the first
+//!   checkpoint trimming nothing of the journal, and a link or a plant it replays names pages a commit since may have
+//!   stopped using (`staging.rs`). So the commit the first is being taken of is held as it is taken, where commits
+//!   made meanwhile would be given its pages; every other is newer than the floor as it is taken. Here a replay reads
+//!   no page, so what holding the empty database past the first checkpoint keeps is seen by `young.rs` and the
+//!   kernel's `plants.rs`, not here.
 //! - Every one that counts is tried, newest first, and then the empty database if the journal is whole. One whose
 //!   checkpointer died before it published it counts, and held by nothing is one more that does not verify. All but the
 //!   newest are verified whole: of one nothing holds, what was stamped since the one before it can be there and the rest
@@ -61,8 +65,12 @@ pub struct Protocol {
     pub the_empty_database_is_tried_if_the_journal_is_whole: bool,
     /// Of the records of one commit, the last counts and no other.
     pub the_last_of_a_commit_counts: bool,
-    /// With none published, the commit a checkpoint is being taken of is held.
-    pub the_first_is_held_as_it_is_taken: bool,
+    /// With none published, every commit is held, and so the one a checkpoint is being taken of.
+    pub every_commit_is_held_before_the_first: bool,
+    /// With none before the newest, the empty database is held, and every commit with it, and not the newest: the
+    /// journal is whole. A replay here reads no page, so nothing here shows it is needed: `young.rs` and the kernel's
+    /// `plants.rs` do. It makes three rules no run here can tell from their absence, as their tests say.
+    pub the_empty_database_is_held_until_the_second: bool,
     /// All but the newest are verified whole.
     pub the_others_are_verified_whole: bool,
 }
@@ -78,7 +86,8 @@ impl Protocol {
         a_fall_back_stands_on_what_it_took: true,
         the_empty_database_is_tried_if_the_journal_is_whole: true,
         the_last_of_a_commit_counts: true,
-        the_first_is_held_as_it_is_taken: true,
+        every_commit_is_held_before_the_first: true,
+        the_empty_database_is_held_until_the_second: true,
         the_others_are_verified_whole: true,
     };
 }
@@ -157,8 +166,6 @@ pub struct System {
     committed: u8,
     newest: u8,
     previous: u8,
-    /// With none published, the first commit one was taken of.
-    first: u8,
     /// The newest that was ever published.
     newest_published: u8,
     /// Whether records of the journal have been trimmed: the empty database is no place to start then.
@@ -309,10 +316,13 @@ impl Stands {
         let from = took.taken.map_or(0, |(of, _)| of);
         // What was published is there to fall back from, and was the newest.
         system.fell_back |= from != took.newest && took.newest == system.newest_published;
+        // A fall back stands alone: with the empty database held until the second, as held before itself, since none
+        // before it would hold the empty database, which is all the run before it did not give out.
+        let alone = if self.protocol.the_empty_database_is_held_until_the_second { from } else { 0 };
         (system.newest, system.previous) =
             match from == took.newest || !self.protocol.a_fall_back_stands_on_what_it_took {
                 true => (took.newest, took.before),
-                false => (from, 0),
+                false => (from, alone),
             };
         if attached && from == stood.0 && self.protocol.a_recovery_with_the_attached_leaves_what_is_before {
             system.previous = stood.1;
@@ -324,16 +334,20 @@ impl Stands {
         }
     }
 
-    /// What nothing from may be reused: the checkpoint before the newest, the newest with none before it, or with none
-    /// at all the first commit one was taken of.
-    fn floor(system: &System) -> u8 {
-        [system.previous, system.newest, system.first].into_iter().find(|of| *of != 0).unwrap_or(0)
+    /// What nothing from may be reused: the checkpoint before the newest, or with none the empty database, which holds
+    /// every commit. Without the rule, the newest with none before it, and nothing with none at all.
+    fn floor(&self, system: &System) -> u8 {
+        if self.protocol.the_empty_database_is_held_until_the_second {
+            system.previous
+        } else {
+            [system.previous, system.newest].into_iter().find(|of| *of != 0).unwrap_or(0)
+        }
     }
 
     /// Whether nothing holds a checkpoint's pages.
     fn unheld(&self, system: &System, of: u8, passed_over: bool) -> bool {
-        let nothing_is_held = system.newest == 0 && !self.protocol.the_first_is_held_as_it_is_taken;
-        passed_over || of < Stands::floor(system) || nothing_is_held
+        let nothing_is_held = system.newest == 0 && !self.protocol.every_commit_is_held_before_the_first;
+        passed_over || of < self.floor(system) || nothing_is_held
     }
 
     fn may_publish(&self, system: &System, taking: Taking) -> bool {
@@ -357,7 +371,6 @@ impl Parted for Stands {
             committed: 0,
             newest: 0,
             previous: 0,
-            first: 0,
             newest_published: 0,
             trimmed: false,
             poisoned: false,
@@ -456,9 +469,6 @@ impl Parted for Stands {
             Action::Append { who, commits, lies } => {
                 system.committed += u8::from(commits);
                 let of = system.committed;
-                if system.first == 0 {
-                    system.first = of;
-                }
                 system.journal.push(Record::Checkpoint {
                     of,
                     before: system.newest,
@@ -532,7 +542,7 @@ impl Parted for Stands {
             }
             Action::Open => {
                 (system.down, system.poisoned, system.begun) = (false, false, false);
-                (system.generation, system.first) = (0, 0);
+                system.generation = 0;
                 self.recovered(&mut system, false);
             }
         }
@@ -779,17 +789,23 @@ mod tests {
 
     /// A checkpointer dies between its record and publishing it. The next is the first published, and nothing holds the
     /// other: where its sync lied, both fail, and the empty database, whose journal is all there, is not tried.
+    /// With the empty database held until the second is published, the other is held and verifies: the rule is
+    /// shown under the floor as it was.
     #[test]
     fn one_never_published_hides_the_empty_database_where_two_are_enough() {
-        let found = refused_or_wrong(|rules| rules.the_empty_database_is_tried_if_the_journal_is_whole = false, RUN);
+        let without = |rules: &mut Protocol| {
+            rules.the_empty_database_is_tried_if_the_journal_is_whole = false;
+            rules.the_empty_database_is_held_until_the_second = false;
+        };
+        let found = refused_or_wrong(without, RUN);
         assert_eq!(found, "a recovery finds a checkpoint");
     }
 
-    /// Before there is a checkpoint nothing is held: commits made as the first is taken write over its pages, and it is
-    /// published, and the next has it before it.
+    /// With nothing held before there is a checkpoint, commits made as the first is taken write over its pages, and it
+    /// is published, and the next has it before it.
     #[test]
     fn the_first_checkpoint_not_held_as_it_is_taken_is_published_written_over() {
-        let found = refused_or_wrong(|rules| rules.the_first_is_held_as_it_is_taken = false, RUN);
+        let found = refused_or_wrong(|rules| rules.every_commit_is_held_before_the_first = false, RUN);
         assert_ne!(found, "holds");
         assert!(
             ["a recovery finds a checkpoint", "no recovery starts from what is written over"].contains(&found.as_str())
@@ -797,9 +813,16 @@ mod tests {
     }
 
     /// A checkpointer dies before publishing, and what of it is read to verify it as the newest would be is there yet.
+    /// With the empty database held until the second is published, what the dead one took is held until a published
+    /// one lies between it and the newest, and is reached only past two that lied: the rule is shown under the floor
+    /// as it was.
     #[test]
     fn one_never_published_and_not_verified_whole_is_believed() {
-        let found = refused_or_wrong(|rules| rules.the_others_are_verified_whole = false, RUN);
+        let without = |rules: &mut Protocol| {
+            rules.the_others_are_verified_whole = false;
+            rules.the_empty_database_is_held_until_the_second = false;
+        };
+        let found = refused_or_wrong(without, RUN);
         assert_eq!(found, "no recovery starts from what is written over");
     }
 }
