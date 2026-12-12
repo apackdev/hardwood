@@ -285,8 +285,7 @@ mod tests {
 
     #[test]
     fn with_autotests_off_only_what_a_target_names_is_compiled() {
-        let all =
-            "#[path = \"cases/one.rs\"]\n\n#[allow(unused)]\nmod one;\nmod two;\nmod block {\n    mod three;\n}\n";
+        let all = "#[path = \"cases/one.rs\"]\n// The first.\n\n#[allow(unused)]\nmod one;\nmod two;\nmod block {\n    mod three;\n}\n";
         let root = repository(
             "off",
             &[
