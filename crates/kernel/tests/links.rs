@@ -290,7 +290,9 @@ fn a_recovery_with_the_attached_keeps_what_was_linked() {
     assert_eq!(read(&mut one, b"k"), Some(value(1, 30_000)));
 }
 
-/// A linked value put again, or taken away, is free once nothing holds the commit that stopped using it.
+/// A linked value put again, or taken away, is free once nothing holds the commit that stopped using it: before any
+/// checkpoint every commit is held, the empty database a recovery replays from, and once one is taken of that commit
+/// or a later one, the next commit frees it.
 #[test]
 fn a_linked_value_put_again_is_free_in_its_turn() {
     let machine = Machine::new();
@@ -301,7 +303,36 @@ fn a_linked_value_put_again_is_free_in_its_turn() {
     one.transact(|db| db.put(b"v", b"k", b"short").map(|_| ())).expect("it is committed");
     assert!(!within(&free(&mut one), &spill));
     put(&mut one, 1, 2, 10);
+    assert!(!within(&free(&mut one), &spill), "held with no checkpoint");
+    one.checkpoint().expect("it is taken");
+    put(&mut one, 2, 3, 10);
     assert!(within(&free(&mut one), &spill));
+}
+
+/// Before any checkpoint: a value is linked and made durable, then put over in a commit that is not, and the commit
+/// after it takes pages. The power goes, and a crash may keep the put over it or lose it. A recovery replays from the
+/// empty database: the value reads as it was filled, or the put over it was kept. Given out by the commit after the
+/// one that stopped using it, as when no checkpoint held anything, the value's extent held that commit's pages, and
+/// a crash that lost the put over it left the link replayed naming them.
+#[test]
+fn a_value_freed_by_a_commit_not_yet_durable_is_not_written_over_before_any_checkpoint() {
+    for seed in 0..16 {
+        let machine = Machine::new();
+        let mut one = made(&machine);
+        put(&mut one, 0, 1, 10);
+        let (_, spill) = staged(&mut one, 1, 40_000);
+        link(&mut one, b"k", spill).expect("it is linked");
+        one.sync().expect("it is made durable");
+        one.transact(|db| db.put(b"v", b"k", b"short").map(|_| ())).expect("it is committed");
+        put(&mut one, 1, 2, 10);
+        let (_, other) = staged(&mut one, 2, 40_000);
+        assert!(other.page != spill.page, "seed {seed}: the extent is leased again");
+        drop(one);
+        machine.restart(seed);
+        let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it is recovered");
+        let got = opened.tree().get(At::Newest, b"v", b"k").expect("it is read").expect("it is there");
+        assert!(got == value(1, 40_000) || got == b"short", "seed {seed}: {} bytes", got.len());
+    }
 }
 
 /// A value sealed short of what was filled into its last page is refused: its pages would not be filled out with zeros
@@ -338,12 +369,12 @@ fn what_is_leased_past_a_value_is_free_and_a_field_is_asked_of_it() {
     one.fill(&lease, 0, &value(1, 9_000)).expect("it is filled");
     let spill = one.sealed(&lease, 9_000).expect("it is sealed");
     link(&mut one, b"k", spill).expect("it is linked");
-    put(&mut one, 1, 2, 10);
-    // The commit after takes a page of it, at most.
+    // The link's commit takes a page of it for its space's chain, at most.
     let rest = lease.first().get() + 3..lease.first().get() + 8;
     let free = free(&mut one);
     let freed = rest.clone().filter(|page| free.iter().any(|(at, pages)| (*at..at + pages).contains(page))).count();
     assert!(freed >= 4, "{rest:?} of {free:?}");
+    put(&mut one, 1, 2, 10);
     assert_eq!(read(&mut one, b"k"), Some(value(1, 9_000)));
     // A field past what the value holds.
     let layout = hardwood_format::catalog::Layout {
@@ -357,8 +388,9 @@ fn what_is_leased_past_a_value_is_free_and_a_field_is_asked_of_it() {
 }
 
 /// A write links a value and then takes it away, puts over it, drops its tree or links another under its key: what it
-/// claimed and its commit does not reach is free at once, as nothing ever read it, and done over and over the file does not
-/// grow. Kept, or gone back to from a savepoint before the link, it is as it should be.
+/// claimed and its commit does not reach is free at once, as nothing ever read it, and done over and over, with a
+/// checkpoint taken each round, the file does not grow. Kept, or gone back to from a savepoint before the link, it is
+/// as it should be.
 #[test]
 fn what_a_write_links_and_does_not_keep_is_free() {
     for how in 0..6 {
@@ -391,6 +423,8 @@ fn what_a_write_links_and_does_not_keep_is_free() {
             assert_eq!(one.lock_file().leases().count(), 1, "{how}, {round}");
             one.end_lease(other).expect("it ends");
             put(&mut one, 1, round, 10);
+            // Before any checkpoint every commit is held: the empty database is what a recovery replays from.
+            one.checkpoint().expect("it is taken");
             match how {
                 3 => assert_eq!(read(&mut one, b"k"), Some(value(round ^ 0x80, 9_000)), "{how}, {round}"),
                 5 => assert_eq!(read(&mut one, b"k"), Some(value(round, 9_000)), "{how}, {round}"),

@@ -354,9 +354,11 @@ type Parts<S> = (LockFile<<S as System>::Shared>, Journal<<S as System>::File>, 
 /// The checkpoint whose tree is held: the one before the newest, which a recovery whose newest does not verify
 /// starts from. With no checkpoint before the newest, the newest itself, which becomes the one before when the next
 /// is taken, and by then the journal is trimmed up to its commit: so it is kept from when it is taken. With no
-/// checkpoint at all, none, since a recovery then replays from the empty database, which reads no page.
-fn held_checkpoint((newest, previous): (Seq, Seq)) -> Option<Seq> {
-    [previous, newest].into_iter().find(|seq| *seq != Seq::NONE)
+/// checkpoint at all, the empty database, which holds every commit: a recovery then replays from it every record the
+/// journal has, and a link or a plant among them names extents that a commit since may have stopped using. Given out
+/// again, they would be written over under a record still to be replayed (`staging.rs`).
+fn held_checkpoint((newest, previous): (Seq, Seq)) -> Seq {
+    [previous, newest].into_iter().find(|seq| *seq != Seq::NONE).unwrap_or(Seq::NONE)
 }
 
 /// The most bytes of a staged value read back at once to be hashed as it is sealed.
@@ -1098,7 +1100,7 @@ impl<S: System> Hold<S> {
         // Pages are reusable up to the checkpoint before the newest. One that did not verify is neither: what is fallen
         // back to stands alone.
         let previous = if checkpoints.first().is_some_and(|(newest, _)| *newest == from) { before } else { Seq::NONE };
-        tree.hold_back(held_checkpoint((from, previous)));
+        tree.hold_back(Some(held_checkpoint((from, previous))));
         // A commit replayed is given nothing a link still ahead names: an ordinary record names no pages, and its pages
         // are chosen again, where the value's bytes may lie (`staging.rs`). Each is claimed as its link is replayed.
         let size = tree.store().page_size() as u64;
@@ -1756,9 +1758,9 @@ impl<S: System> Hold<S> {
         let readers = readers::look_through(others.iter().chain(own), newest, now, self.lease);
         self.listed = Some((members, others));
         self.oldest_reader = readers;
-        let checkpoint = held_checkpoint(self.lock.checkpoints())
-            .or_else(|| Some(self.lock.first_noted()).filter(|first| *first != Seq::NONE));
-        let floor = [checkpoint, readers].into_iter().flatten().min();
+        // Before any checkpoint every commit is held, the one the first is being taken of among them.
+        let checkpoint = held_checkpoint(self.lock.checkpoints());
+        let floor = [Some(checkpoint), readers].into_iter().flatten().min();
         self.tree.hold_back(floor);
         Ok(())
     }
