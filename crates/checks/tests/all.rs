@@ -11,6 +11,8 @@ mod appends;
 mod attached;
 #[path = "bytes.rs"]
 mod bytes;
+// It reads the costs only a checked build counts.
+#[cfg(debug_assertions)]
 #[path = "changed.rs"]
 mod changed;
 #[path = "counted/mod.rs"]
