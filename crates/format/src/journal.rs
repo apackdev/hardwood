@@ -173,7 +173,8 @@ pub enum Kind {
         /// The commit of the checkpoint the session stands on: none newer, whose record is before this one, is one. Of
         /// an epoch before the one that starts.
         stands_on: Seq,
-        /// The commit of the checkpoint held before that one: an older one, or none.
+        /// The commit of the checkpoint held before that one: an older one, that one itself where it was fallen back to
+        /// and stands alone, or none, the empty database, while it is the first.
         before: Seq,
     },
     /// The journal goes on in the segment of this number.
@@ -722,12 +723,15 @@ impl<'r> Record<'r> {
             return Err(Malformed::Reserved);
         }
         // A commit is numbered in the session that appends it. A checkpoint's commit may be of any epoch before, and an
-        // epoch starts on one of an epoch before it. What is before a checkpoint is older.
+        // epoch starts on one of an epoch before it. What is before a checkpoint is older, but that what an epoch
+        // stands on may be held before itself, fallen back to and standing alone.
         let older = |before: Seq, seq: Seq| before == Seq::NONE || before < seq;
         let numbered = match kind {
             Kind::Commit { seq, .. } => seq.epoch() == u32_at(bytes, 12),
             Kind::Checkpoint { seq, before, .. } => older(before, seq),
-            Kind::Epoch { stands_on, before } => stands_on.epoch() < u32_at(bytes, 12) && older(before, stands_on),
+            Kind::Epoch { stands_on, before } => {
+                stands_on.epoch() < u32_at(bytes, 12) && (older(before, stands_on) || before == stands_on)
+            }
             Kind::Part | Kind::Seal { .. } | Kind::Vouch => true,
         };
         if !numbered {
@@ -1334,14 +1338,17 @@ mod tests {
         for epoch in [3, 4, 9] {
             assert_eq!(record(checkpoint, epoch), Ok(checkpoint), "epoch {epoch}");
         }
-        // What is before a checkpoint is older than it.
-        for (before, is) in
-            [(Seq::NONE, true), (Seq::new(2, 9), true), (Seq::new(3, 1), false), (Seq::new(3, 2), false)]
-        {
+        // What is before a checkpoint is older than it, and what is before what an epoch stands on is older or itself.
+        for (before, is, stands) in [
+            (Seq::NONE, true, true),
+            (Seq::new(2, 9), true, true),
+            (Seq::new(3, 1), false, true),
+            (Seq::new(3, 2), false, false),
+        ] {
             let of = Kind::Checkpoint { seq: Seq::new(3, 1), content: CONTENT, root: None, space: None, before };
             assert_eq!(record(of, 3).is_ok(), is, "{before:?}");
             let starts = Kind::Epoch { stands_on: Seq::new(3, 1), before };
-            assert_eq!(record(starts, 4).is_ok(), is, "{before:?}");
+            assert_eq!(record(starts, 4).is_ok(), stands, "{before:?}");
         }
         let starts = Kind::Epoch { stands_on: Seq::new(3, 1), before: Seq::new(1, 1) };
         for epoch in [4, 9, u32::MAX] {
