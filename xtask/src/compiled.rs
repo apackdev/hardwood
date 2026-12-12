@@ -139,47 +139,189 @@ struct Module {
 
 /// The modules `module` names: where Rust reads each, and the `cfg`s it is reached under. A `#[path]` is from the
 /// file's own directory, whoever owns it.
+///
+/// The file is read as the compiler reads it, by `lexed`: a comment is not there and a string is one string, so
+/// neither can hold a `mod` line, and an attribute goes on to its closing bracket over however many lines.
 fn modules(module: &Module, text: &str) -> Vec<Module> {
     let (parent, name) = module.path.rsplit_once('/').unwrap_or(("", &module.path));
     let base = match module.owns {
         true => parent.to_string(),
         false => format!("{parent}/{}", name.strip_suffix(".rs").unwrap_or(name)),
     };
+    let (code, strings) = lexed(text);
+    let string = |at: &str| at.trim().strip_prefix('"')?.strip_suffix('"')?.parse::<usize>().ok().map(|n| &strings[n]);
+    // A `cfg` as it was written, each string in it said again.
+    let written = |cfg: &str| {
+        let mut parts = cfg.split('"');
+        let mut out = parts.next().unwrap_or("").to_string();
+        while let (Some(number), Some(rest)) = (parts.next(), parts.next()) {
+            let said = number.parse::<usize>().ok().and_then(|n| strings.get(n)).map_or(number, String::as_str);
+            out.push_str(&format!("\"{said}\"{rest}"));
+        }
+        out
+    };
     let mut modules = Vec::new();
-    let (mut at, mut only) = (None, Vec::new());
-    // An attribute is the item's however many blank lines or comments come between, so neither ends one.
-    for line in text.lines().filter(|line| !line.trim().is_empty() && !line.starts_with("//")) {
-        if let Some(path) = quoted_after(line, "#[path") {
-            at = Some(path);
-            continue;
-        }
-        if let Some(cfg) = line.strip_prefix("#[cfg(").and_then(|cfg| cfg.strip_suffix(")]")) {
-            if !checked(cfg) {
-                only.push(cfg.trim().to_string());
+    let mut lines = code.lines().filter(|line| !line.trim().is_empty());
+    // What the attributes before a `mod` line say: its `#[path]`, if any, and each `cfg` and `cfg_attr` it is under.
+    let (mut at, mut only, mut otherwise): (Option<String>, Vec<String>, Option<(String, String)>) =
+        (None, Vec::new(), None);
+    while let Some(line) = lines.next() {
+        if line.starts_with("#[") || line.starts_with("#![") {
+            let mut attribute = line.to_string();
+            while depth(&attribute) > 0 {
+                let Some(more) = lines.next() else { break };
+                attribute.push(' ');
+                attribute.push_str(more.trim());
             }
-            continue;
-        }
-        if line.starts_with("#[") {
+            let Some(inner) = attribute.strip_prefix("#[").and_then(|rest| rest.trim_end().strip_suffix(']')) else {
+                (at, only, otherwise) = (None, Vec::new(), None);
+                continue;
+            };
+            let inner = inner.trim();
+            if let Some(path) = after_key(inner, "path").and_then(string) {
+                at = Some(path.clone());
+            } else if let Some(cfg) = called(inner, "cfg") {
+                if !checked(cfg) {
+                    only.push(written(cfg));
+                }
+            } else if let Some(args) = called(inner, "cfg_attr") {
+                // `cfg_attr(when, what)`: a `path` there reads the module at it where `when` holds and where Rust
+                // looks for it elsewhere; anything else is said as it is, a `cfg` the ledger cannot tell of a system.
+                let (when, what) = args.split_once(',').map_or((args, ""), |(when, what)| (when.trim(), what.trim()));
+                match after_key(what, "path").and_then(string) {
+                    Some(path) => otherwise = Some((written(when), path.clone())),
+                    None => only.push(format!("cfg_attr({})", written(args))),
+                }
+            }
             continue;
         }
         if let Some(declared) = declared(line) {
-            let mut cfgs = module.cfgs.clone();
-            cfgs.extend(only.iter().filter(|cfg| !module.cfgs.contains(cfg)).cloned());
-            match &at {
-                Some(at) => {
-                    let path = normal(&format!("{parent}/{}", at.replace('\\', "/")));
-                    modules.push(Module { path, cfgs, owns: true });
+            let under = |more: &[String]| {
+                let mut cfgs = module.cfgs.clone();
+                cfgs.extend(only.iter().chain(more).filter(|cfg| !checked(cfg)).cloned());
+                cfgs.dedup();
+                cfgs
+            };
+            let found = |cfgs: Vec<String>| {
+                [
+                    Module { path: format!("{base}/{declared}.rs"), cfgs: cfgs.clone(), owns: false },
+                    Module { path: format!("{base}/{declared}/mod.rs"), cfgs, owns: true },
+                ]
+            };
+            let placed =
+                |at: &str, cfgs: Vec<String>| Module { path: normal(&format!("{parent}/{at}")), cfgs, owns: true };
+            match (&at, &otherwise) {
+                (Some(at), _) => modules.push(placed(&at.replace('\\', "/"), under(&[]))),
+                (None, Some((when, at))) => {
+                    modules.push(placed(&at.replace('\\', "/"), under(std::slice::from_ref(when))));
+                    modules.extend(found(under(&[format!("not({when})")])));
                 }
-                None => {
-                    let path = format!("{base}/{declared}.rs");
-                    modules.push(Module { path, cfgs: cfgs.clone(), owns: false });
-                    modules.push(Module { path: format!("{base}/{declared}/mod.rs"), cfgs, owns: true });
-                }
+                (None, None) => modules.extend(found(under(&[]))),
             }
         }
-        (at, only) = (None, Vec::new());
+        (at, only, otherwise) = (None, Vec::new(), None);
     }
     modules
+}
+
+/// How many brackets of `text` are open at its end.
+fn depth(text: &str) -> i32 {
+    text.chars()
+        .map(|char| match char {
+            '[' | '(' | '{' => 1,
+            ']' | ')' | '}' => -1,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// What `key = ` is given at the start of an attribute's inside: `path = "0"`.
+fn after_key<'a>(inner: &'a str, key: &str) -> Option<&'a str> {
+    Some(inner.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim())
+}
+
+/// What is between the brackets of a call `name(..)` that is the whole of an attribute's inside.
+fn called<'a>(inner: &'a str, name: &str) -> Option<&'a str> {
+    Some(inner.strip_prefix(name)?.trim_start().strip_prefix('(')?.strip_suffix(')')?.trim())
+}
+
+/// A file as the compiler reads it: each comment a space, kept over the lines it takes, and each string, character
+/// and byte literal its number in the list of strings returned with it, `"0"`, or for a character a space. What a
+/// string says is kept as it is written, its escapes not read.
+fn lexed(text: &str) -> (String, Vec<String>) {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut code, mut strings) = (String::new(), Vec::new());
+    let mut at = 0;
+    let ident = |char: char| char.is_alphanumeric() || char == '_';
+    while at < chars.len() {
+        let (char, next) = (chars[at], chars.get(at + 1).copied());
+        if char == '/' && next == Some('/') {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+            code.push(' ');
+        } else if char == '/' && next == Some('*') {
+            let mut depth = 0;
+            while at < chars.len() {
+                match (chars[at], chars.get(at + 1).copied()) {
+                    ('/', Some('*')) => (depth, at) = (depth + 1, at + 2),
+                    ('*', Some('/')) => (depth, at) = (depth - 1, at + 2),
+                    ('\n', _) => (code.push('\n'), at += 1).1,
+                    _ => at += 1,
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            code.push(' ');
+        } else if let Some((hashes, from)) = string_start(&chars, at).filter(|_| !code.ends_with(ident)) {
+            // A string, plain or raw, of bytes or not: from the quote that opens it to the one that closes it.
+            let mut end = from;
+            loop {
+                match chars.get(end) {
+                    None => break,
+                    Some('\\') if hashes.is_none() => end += 2,
+                    Some('"')
+                        if chars[end + 1..].iter().take(hashes.unwrap_or(0)).filter(|char| **char == '#').count()
+                            == hashes.unwrap_or(0) =>
+                    {
+                        break;
+                    }
+                    Some(_) => end += 1,
+                }
+            }
+            let end = end.min(chars.len());
+            strings.push(chars[from..end].iter().collect());
+            code.push_str(&format!("\"{}\"", strings.len() - 1));
+            at = end + 1 + hashes.unwrap_or(0);
+        } else if char == '\'' && (next == Some('\\') || chars.get(at + 2) == Some(&'\'')) {
+            // A character, not a lifetime: `'x'`, `'\''`, `'\u{1F600}'`.
+            at += if next == Some('\\') { 3 } else { 1 };
+            while at < chars.len() && chars[at] != '\'' {
+                at += 1;
+            }
+            at += 1;
+            code.push(' ');
+        } else {
+            code.push(char);
+            at += 1;
+        }
+    }
+    (code, strings)
+}
+
+/// Whether a string literal starts at `at`: `"`, `b"`, `c"`, `r"`, `r#"`, `br##"` and so on. If so, how many `#`
+/// a raw one has, none for a plain one, and where what it says starts.
+fn string_start(chars: &[char], at: usize) -> Option<(Option<usize>, usize)> {
+    let mut i = at;
+    if matches!(chars.get(i), Some('b' | 'c')) {
+        i += 1;
+    }
+    if chars.get(i) == Some(&'r') {
+        let hashes = chars[i + 1..].iter().take_while(|char| **char == '#').count();
+        return (chars.get(i + 1 + hashes) == Some(&'"')).then_some((Some(hashes), i + 2 + hashes));
+    }
+    (chars.get(i) == Some(&'"')).then_some((None, i + 1))
 }
 
 /// The module a line declares from another file: `mod name;`, `pub mod name;`, `pub(crate) mod name;`, at the
@@ -342,5 +484,77 @@ mod tests {
         assert_eq!(cfgs("crates/s/src/tested.rs").as_deref(), Some(""));
         assert_eq!(cfgs("crates/s/src/checked.rs").as_deref(), Some(""));
         assert_eq!(cfgs("crates/s/src/shared.rs").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_module_is_read_as_the_compiler_reads_it_past_comments_strings_and_attributes_over_lines() {
+        let lib = r##"#[cfg(all(
+    unix,
+    target_os = "linux"
+))]
+mod multi;
+/*
+mod in_comment;
+/* nested */
+mod still_comment;
+*/
+const S: &str = "
+mod in_string; \" still
+";
+const R: &str = r#"
+mod in_raw; "
+"#;
+const B: &[u8] = br"
+mod in_bytes;
+";
+const Q: char = '"';
+mod after_char;
+const E: char = '\'';
+mod after_escape;
+fn f<'a>(_: &'a str) {}
+mod after_lifetime;
+// a "quote in a comment
+mod after_quote;
+#[cfg_attr(windows, path = "win.rs")]
+mod either;
+#[cfg_attr(unix, allow(dead_code))]
+mod attributed;
+"##;
+        let mut files = vec![("crates/z/Cargo.toml", "[package]\n"), ("crates/z/src/lib.rs", lib)];
+        for name in [
+            "multi",
+            "in_comment",
+            "still_comment",
+            "in_string",
+            "in_raw",
+            "in_bytes",
+            "after_char",
+            "after_escape",
+            "after_lifetime",
+            "win",
+            "either",
+            "attributed",
+        ] {
+            files.push((Box::leak(format!("crates/z/src/{name}.rs").into_boxed_str()), ""));
+        }
+        let compiled = compiled(&repository("lexed", &files));
+        let cfgs: Vec<(&str, String)> = compiled
+            .iter()
+            .map(|(path, cfgs)| (path.strip_prefix("crates/z/src/").unwrap_or(path), cfgs.join(" ")))
+            .collect();
+        assert_eq!(
+            cfgs,
+            [
+                ("after_char.rs", String::new()),
+                ("after_escape.rs", String::new()),
+                ("after_lifetime.rs", String::new()),
+                ("after_quote.rs", String::new()),
+                ("attributed.rs", "cfg_attr(unix, allow(dead_code))".to_string()),
+                ("either.rs", "not(windows)".to_string()),
+                ("lib.rs", String::new()),
+                ("multi.rs", "all( unix, target_os = \"linux\" )".to_string()),
+                ("win.rs", "windows".to_string()),
+            ]
+        );
     }
 }
