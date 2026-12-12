@@ -1111,7 +1111,9 @@ fn a_checkpointer_that_dies_after_its_record_keeps_its_note_and_a_link_replayed_
             put(&mut hold, n, 3);
         }
         let newest = hold.lock_file().checkpoints().0;
+        hold.sync().expect("it is synced");
         dies_checkpointing(&machine, &hold);
+        hold.catch_up().expect("it follows");
         let noted = hold.lock_file().noted_word();
         assert!(noted > newest, "seed {seed}: the dead checkpointer's note stays, {noted:?} over {newest:?}");
         for round in 4..6 {
