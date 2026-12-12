@@ -1866,7 +1866,10 @@ And by the function the time is in, whatever called it:
     `speed.step-and-reply` is not held and no record is written; the rows that keep it are those three.
   - **Found and unowned, the load's:** a load commit writes its own pages many times over as it builds. In one
     window between two checkpoints of the load (run 48990654608), values 2,284,331 page writes on 65,484
-    pages, 35 each; leaves 496,212 on 52,362; branches 305,017 on 49,405. No row is a load.
+    pages, 35 each; leaves 496,212 on 52,362; branches 305,017 on 49,405. No row is a load. The window that
+    covers the step rows shows 13.5 writes a page and is the load's too: the measure syncs the journal after the
+    load and not the data file, so the load's last three commits fall in it, 1,065,450 of its 1,086,154 page
+    writes (run 48994522563). The steps' own commits write 17,599 pages, each once, as the replies' do.
 - **The other 2.1% of syncs is a journal segment made** (`journal::make` under `Journal::ready`): the new
   segment synced, and its directory. A reply appended to fills segments quickly, its text and its index values
   being journaled at every flush. It has no piece yet: how large a segment is decides how often.
