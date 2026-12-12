@@ -91,6 +91,9 @@ pub enum Error {
     },
     /// Neither the newest checkpoint the journal records nor the one before it verifies: the database is refused.
     NoCheckpoint,
+    /// An epoch of `1 << 31` or after was asked to begin: a commit's number never has the top bit of its epoch, which
+    /// says that a page waiting under it is young (`space::YOUNG`).
+    EpochsSpent,
     /// A reader's snapshot was marked expired, or the generation its process attached under is over: what it read
     /// may not have been its snapshot's, and is not answered; a process whose generation is over neither reads nor
     /// writes, and attaches again.
@@ -137,6 +140,7 @@ impl fmt::Display for Error {
             Error::NotLaidOut => write!(f, "the lock file is not laid out for this database"),
             Error::Replayed { seq } => write!(f, "commit {seq:?} replayed is not what its record says"),
             Error::NoCheckpoint => write!(f, "neither the newest checkpoint nor the one before it verifies"),
+            Error::EpochsSpent => write!(f, "every epoch a database may have is begun"),
             Error::Expired => write!(f, "the snapshot expired"),
             Error::NoLease => write!(f, "every lease is taken"),
             Error::NotLeased => write!(f, "a value linked is not within a lease of this process's"),
@@ -346,6 +350,8 @@ struct Replayed<S: System> {
     places: (Place, Place),
     /// One more than any epoch the journal holds.
     epoch: u32,
+    /// The newest commit replayed that planted a tree, none for none: held by the noted word (young pages).
+    planted: Seq,
 }
 
 /// What opening makes of a system: the lock file, the journal and the tree, and the session's epoch.
@@ -360,6 +366,10 @@ type Parts<S> = (LockFile<<S as System>::Shared>, Journal<<S as System>::File>, 
 fn held_checkpoint((_newest, previous): (Seq, Seq)) -> Seq {
     previous
 }
+
+/// How many epochs a database may have: a commit's number never has the top bit of its epoch, which says that a page
+/// waiting under it is young (`space::YOUNG`).
+const EPOCHS: u32 = 1 << 31;
 
 /// The most bytes of a staged value read back at once to be hashed as it is sealed.
 const SEALED_PIECE: u64 = 1 << 20;
@@ -574,6 +584,9 @@ impl<S: System> Hold<S> {
 
     /// The files of a new database, and its lock file laid out with nothing committed.
     fn made(system: &mut S, page_size: u32, database: Database, segment: u64, epoch: u32) -> Result<Parts<S>, Error> {
+        if epoch >= EPOCHS {
+            return Err(Error::EpochsSpent);
+        }
         // The journal first, synced with the directory, and the data file's header last: a database is made once
         // its data file has a header, and a maker that dies before that leaves a file of zeros or none, which the
         // next maker writes over, with a segment it makes again. Nothing is committed before the header is on the
@@ -651,6 +664,9 @@ impl<S: System> Hold<S> {
     /// [`Hold::epoch_begun`] from the copy in use, which the caller has made ready: a recovery with processes
     /// attached, which the poison flag covers, does so itself.
     fn epoch_begun_from(&mut self, copy: Words, epoch: u32, ended: Option<(u32, u32)>) -> Result<Seq, Error> {
+        if epoch >= EPOCHS {
+            return Err(Error::EpochsSpent);
+        }
         let hold = self;
         // The record is on the medium only once every record before it is, since a reading stops at the first that
         // is not: what this process cannot vouch for it appends again first, as a sync does.
@@ -956,8 +972,8 @@ impl<S: System> Hold<S> {
     ///    A read past where reading stopped that the system refuses says nothing, as a trace that is not there does:
     ///    the open goes by evidence, and replay has read what it needs; and a zeroing it refuses is let go likewise.
     fn recovered(system: &mut S, database: Database, segment: u64) -> Result<(Parts<S>, Option<Seq>), Error> {
-        let Replayed { mut journal, tree, words, durable, durable_at, checkpoints, places, epoch } =
-            Self::replayed(system, database, segment, None, &[])?;
+        let Replayed { mut journal, tree, words, durable, durable_at, checkpoints, places, epoch, planted } =
+            Self::replayed(system, database, segment, None, &[], Seq::NONE)?;
         let restored = journal.cut_past(system, words.tail).unwrap_or(false).then_some(words.committed);
         if restored.is_some() {
             // Zeroed as well as the system lets: what it refuses, the session's first write zeros again.
@@ -975,6 +991,9 @@ impl<S: System> Hold<S> {
         lock.store_checkpoints(checkpoints.0, checkpoints.1);
         lock.store_checkpoint_places(places.0, places.1);
         lock.store_pending_epoch(epoch);
+        // A plant replayed past where it started is named by a record a recovery may replay again (young pages): held
+        // from here on, and not before, which the replay found young as the session did.
+        lock.raise_noted(planted);
         lock.recovered(lock.generation());
         // Every record read was written before this process opened the journal.
         journal.since(words.committed);
@@ -1026,8 +1045,8 @@ impl<S: System> Hold<S> {
         self.end_the_gone_s_leases()?;
         let leased: Vec<Extent> = self.lock.leases().map(|(_, _, extent)| extent).collect();
         let (database, size) = (self.journal.database(), self.journal.size());
-        let Replayed { journal, tree, words, checkpoints, places, epoch, .. } =
-            Self::replayed(&mut self.system, database, size, Some(stands_on), &leased)?;
+        let Replayed { journal, tree, words, checkpoints, places, epoch, planted, .. } =
+            Self::replayed(&mut self.system, database, size, Some(stands_on), &leased, self.lock.noted_word())?;
         (self.journal, self.tree, self.opened_after) = (journal, tree, Seq::NONE);
         let lock = &self.lock;
         lock.write_words(1 - lock.state().in_use, &words);
@@ -1036,6 +1055,7 @@ impl<S: System> Hold<S> {
         lock.store_committed(words.committed);
         lock.store_checkpoints(checkpoints.0, checkpoints.1);
         lock.store_checkpoint_places(places.0, places.1);
+        lock.raise_noted(planted);
         lock.clear();
         // Every record read was written before this process read it, by processes whose syncs are not believed.
         self.journal.since(words.committed);
@@ -1069,6 +1089,7 @@ impl<S: System> Hold<S> {
         segment: u64,
         stands_on: Option<(Seq, Seq)>,
         leased: &[Extent],
+        noted: Seq,
     ) -> Result<Replayed<S>, Error> {
         let Found { mut journal, begins, read, tail: (tail, chain), commits, checkpoints, before, .. } =
             found(system, database, segment, stands_on)?;
@@ -1120,7 +1141,13 @@ impl<S: System> Hold<S> {
         let named = read.iter().flat_map(|record| &record.ops).flat_map(|done| tree::named(done, size));
         let kept: Vec<Extent> = leased.iter().copied().chain(named).collect();
         tree.hold_out(&kept)?;
-        let mut committed = from;
+        let (mut committed, mut planted) = (from, Seq::NONE);
+        // What is young to each commit replayed: born after the checkpoint started from, every checkpoint record and
+        // every plant before it, and the noted word a session still there has. The session's bound was never below
+        // this, its noted word raised by each note and plant before their records and cleared only once a checkpoint
+        // at or past it was published: so the replay finds young everything the session did, and a link it replays
+        // finds free the extent the session gave it (young pages).
+        let mut young = from.max(noted);
         // A transaction's parts, read before its commit record: its operations are theirs and then the commit's.
         let mut parts: Vec<tree::Done> = Vec::new();
         for record in &read {
@@ -1132,6 +1159,11 @@ impl<S: System> Hold<S> {
                 Kind::Commit { seq, content } => (seq, content),
                 // A transaction's records may lie in more than one segment, with a seal between them.
                 Kind::Seal { .. } => continue,
+                Kind::Checkpoint { seq, .. } => {
+                    young = young.max(seq);
+                    parts.clear();
+                    continue;
+                }
                 _ => {
                     parts.clear();
                     continue;
@@ -1139,8 +1171,12 @@ impl<S: System> Hold<S> {
             };
             let before = core::mem::take(&mut parts);
             if seq <= from {
+                if before.iter().chain(&record.ops).any(|done| matches!(done, tree::Done::Plant { .. })) {
+                    young = young.max(seq);
+                }
                 continue;
             }
+            tree.hold_young((young != Seq::NONE).then_some(young), None);
             tree.begin_as(seq)?;
             for done in before.iter().chain(&record.ops) {
                 if let Err(refused) = tree.apply(&done.op()) {
@@ -1151,6 +1187,10 @@ impl<S: System> Hold<S> {
             tree.commit()?;
             if tree.content(At::Newest)? != content {
                 return Err(Error::Replayed { seq });
+            }
+            if before.iter().chain(&record.ops).any(|done| matches!(done, tree::Done::Plant { .. })) {
+                planted = seq;
+                young = young.max(seq);
             }
             committed = seq;
         }
@@ -1175,6 +1215,7 @@ impl<S: System> Hold<S> {
             checkpoints: (from, previous),
             places: (place(from), place(previous)),
             epoch: read.iter().map(|record| record.epoch).max().unwrap_or(0) + 1,
+            planted,
         })
     }
 
@@ -1775,6 +1816,11 @@ impl<S: System> Hold<S> {
         let checkpoint = held_checkpoint(self.lock.checkpoints());
         let floor = [Some(checkpoint), readers].into_iter().flatten().min();
         self.tree.hold_back(floor);
+        // A page born after the newest checkpoint, and after the commit one is being taken of or a plant was made at,
+        // is in no checkpoint's tree a recovery may start from: it waits for the readers alone (young pages).
+        let (newest_checkpoint, _) = self.lock.checkpoints();
+        let after = newest_checkpoint.max(self.lock.noted_word());
+        self.tree.hold_young((after != Seq::NONE).then_some(after), readers);
         Ok(())
     }
 
@@ -2232,10 +2278,13 @@ impl<S: System> Hold<S> {
 
     fn checkpoint_if(&mut self, wait: bool) -> Result<Option<Seq>, Error> {
         self.refused = None;
+        // The commit is noted in the lock file as it is in this process: until it is published, no page of its tree is
+        // young to a writer in another process that commits while it syncs (young pages).
         let noted = self.locked_if(wait, |hold| {
             let copy = hold.ready()?;
             hold.end_the_gone_s_leases()?;
             hold.write_again(&copy)?;
+            hold.lock.raise_noted(copy.committed);
             Ok(copy)
         })?;
         let Some(noted) = noted else { return Ok(None) };
@@ -2262,6 +2311,7 @@ impl<S: System> Hold<S> {
             let copy = hold.ready()?;
             let (before, _) = hold.lock.checkpoints();
             if before >= seq {
+                hold.lock.clear_noted(seq);
                 return Ok(None);
             }
             hold.lock.begin();
@@ -2302,10 +2352,16 @@ impl<S: System> Hold<S> {
             // Another published since its record was appended is what is held before it, which it does not say; and an
             // epoch begun since stands on an older one, and it is none.
             if newest != before || hold.lock.epoch().map(|(epoch, _)| epoch) != appended_in {
+                // Its note is let go only where what is published holds its commit: another published since may be
+                // older, and the word may hold a plant made after the one it is of (hardwood-performance, in review).
+                if newest >= seq {
+                    hold.lock.clear_noted(seq);
+                }
                 return Ok(None);
             }
             hold.lock.store_checkpoints(seq, newest);
             hold.lock.store_checkpoint_places(noted.tail, newest_at);
+            hold.lock.clear_noted(seq);
             // The journal is kept from the record of the commit of the checkpoint before the newest.
             Ok(Some((newest != Seq::NONE).then_some(newest_at.segment)))
         })?;
@@ -2811,6 +2867,13 @@ impl<S: System> Hold<S> {
             let _ = self.journal.give_up(&mut self.system, began.0, began.1);
             self.tree.abort()?;
             return Err(Error::Tree(refused));
+        }
+        // A plant's record names its pages until a checkpoint at or after it is published, and they are stamped before
+        // it: held by the noted word until then, none of them is young (young pages). Raised before the commit is
+        // published, so that no writer that dies between the two leaves a plant published and not held; one refused
+        // after leaves the word raised, which holds a little longer and nothing else.
+        if done.iter().any(|done| matches!(done, tree::Done::Plant { .. })) {
+            self.lock.raise_noted(seq);
         }
         self.append_commit(seq, &ops[from..])?;
         // A lease ends once its link is published, in the same turn (`linking.rs`).

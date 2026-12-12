@@ -17,7 +17,7 @@
 //! | 42..54 | how many entries each list has, two bytes each, in the order the lists follow |
 //! | 54.. | the free extents that are free no longer: the first page (8) and how many pages (8) of each |
 //! | | the free extents that are free now, the same |
-//! | | the waiting extents that wait no longer: the commit that stopped using it (8), its first page (8) and how many pages (8) |
+//! | | the waiting extents that wait no longer: the commit that stopped using it (8), its top bit set where the extent waits young, for the readers alone (no epoch has that bit), its first page (8) and how many pages (8) |
 //! | | the waiting extents that wait now, the same |
 //! | | the dropped subtrees that are dropped no longer: the commit that dropped it (8), its root as a branch entry holds a child (50), and its level (1) |
 //! | | the dropped subtrees that are dropped now, the same |
