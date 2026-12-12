@@ -596,8 +596,9 @@ fn two_checkpoints_that_do_not_verify_leave_no_start_though_the_journal_is_whole
 /// third is published, what is held before the newest is the second, and the session gives out what the plant let go:
 /// the next commit is given the first of its pages, and the rest are free. Here they are written over, as commits given
 /// them would, and nothing of the first checkpoint is. The two newest do not verify. The first is older than what is
-/// held: it verifies whole, and stood on it replays the plant onto pages that are another's, `Damaged` (hardwood-
-/// performance, in review of #428). It is no start, nor is the empty database, and there is nothing to start from.
+/// held: it verifies whole, and stood on it replays the plant onto pages that are another's, `Damaged`
+/// (hardwood-performance, in review of #428). It is no start, nor is the empty database, and there is nothing to
+/// start from.
 #[test]
 fn a_checkpoint_older_than_what_is_held_before_the_newest_is_no_start() {
     let machine = Machine::new();

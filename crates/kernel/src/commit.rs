@@ -1098,9 +1098,9 @@ impl<S: System> Hold<S> {
         // Each, newest first, as far back as what is held before the newest, and then the empty database if that is
         // none and the journal is whole. One whose process died before it published it counts; all but the newest are
         // verified whole, the newest's walk being of what was written since what is before it. One older than what is
-        // held before the newest is no
-        // start, nor is the empty database once anything is: the session gave out what those let go, and a plant or a
-        // link replayed after them names it, whether or not the pages they read are written over yet (`plants.rs`).
+        // held before the newest is no start, nor is the empty database once anything is: the session gave out what
+        // those let go, and a plant or a link replayed after them names it, whether or not the pages they read are
+        // written over yet (`plants.rs`).
         let mut taken = None;
         for (at, (seq, kind)) in checkpoints.iter().enumerate() {
             if *seq < before {

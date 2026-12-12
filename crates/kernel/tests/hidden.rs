@@ -1089,8 +1089,8 @@ fn a_checkpoint_is_published_over_what_its_record_says_is_before_it() {
     assert!(published > 300 && twice > 50, "{published} published, {twice} of more than two");
 }
 
-/// A checkpointer dies after its record is appended and before it is published, and commits go on (hardwood-
-/// performance, in review of young pages). Its noted word stays: the record is a start a recovery counts, so what the
+/// A checkpointer dies after its record is appended and before it is published, and commits go on
+/// (hardwood-performance, in review of young pages). Its noted word stays: the record is a start a recovery counts, so what the
 /// commits after stop using of the commit it is of waits for the checkpoints and is not young. A value is linked, the
 /// power goes, both published checkpoints lie, and the recovery stands on the record: its tree is whole, the link
 /// replayed finds its extent free, and the value reads as it was filled.
