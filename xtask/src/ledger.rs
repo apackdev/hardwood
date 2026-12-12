@@ -144,10 +144,11 @@ fn only(cfgs: &[String], own: Option<String>) -> Option<String> {
     }
 }
 
-/// What a file's own `#![cfg(..)]` has between its brackets, if the file has one.
+/// What a file's own `#![cfg(..)]` has between its brackets, if the file has one and it is not of the checked test
+/// build, which every system runs.
 fn compiled_only(text: &str) -> Option<String> {
     let inner = text.lines().find_map(|line| line.trim().strip_prefix("#![cfg("))?;
-    Some(inner.strip_suffix(")]")?.trim().to_string())
+    Some(inner.strip_suffix(")]")?.trim().to_string()).filter(|cfg| !crate::compiled::checked(cfg))
 }
 
 /// Whether a `cfg` holds on the system this is running on: of the ones a ledger may name.
@@ -592,7 +593,7 @@ mod tests {
                 ("crates/probes/Cargo.toml", "[package]\n"),
                 ("crates/probes/src/lib.rs", lib),
                 ("crates/probes/src/unix.rs", "#![cfg(target_os = \"linux\")]\n// holds: os.lock\n"),
-                ("crates/probes/src/tested.rs", "// holds: os.lock\n"),
+                ("crates/probes/src/tested.rs", "#![cfg(debug_assertions)]\n// holds: os.lock\n"),
             ],
         );
         let found = Found::read(&root).expect("the tree is read");

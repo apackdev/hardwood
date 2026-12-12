@@ -11,9 +11,15 @@ use std::fs;
 use std::path::Path;
 
 /// Every compiled file, as a path from the repository's root with `/` between its parts, and the `cfg`s of the
-/// `mod` lines on the way to it: none when some way reaches it on every system. `#[cfg(test)]` is not one, since a
-/// test build is the one that runs what a mark is over.
+/// `mod` lines on the way to it: none when some way reaches it on every system. One that `checked` says is of the
+/// checked test build is not among them.
 pub type Compiled = BTreeMap<String, Vec<String>>;
+
+/// Whether a `cfg` holds in the checked test build, which every system's tests are run in: `test`, and
+/// `debug_assertions`. What is compiled only under it is compiled wherever a mark is read as holding.
+pub fn checked(cfg: &str) -> bool {
+    matches!(cfg.trim(), "test" | "debug_assertions")
+}
 
 /// The crates whose files are compiled: each directory of `crates/` with a manifest, and `fuzz/`.
 pub fn compiled(root: &Path) -> Compiled {
@@ -148,7 +154,7 @@ fn modules(module: &Module, text: &str) -> Vec<Module> {
             continue;
         }
         if let Some(cfg) = line.strip_prefix("#[cfg(").and_then(|cfg| cfg.strip_suffix(")]")) {
-            if cfg.trim() != "test" {
+            if !checked(cfg) {
                 only.push(cfg.trim().to_string());
             }
             continue;
@@ -316,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_module_is_compiled_where_the_cfgs_on_its_way_hold_and_everywhere_if_any_way_is_open() {
-        let lib = "#[cfg(unix)]\nmod unix;\n#[cfg(test)]\nmod tested;\n#[path = \"shared.rs\"]\nmod two;\n#[cfg(windows)]\n#[path = \"shared.rs\"]\nmod one;\n";
+        let lib = "#[cfg(unix)]\nmod unix;\n#[cfg(test)]\nmod tested;\n#[cfg(debug_assertions)]\nmod checked;\n#[path = \"shared.rs\"]\nmod two;\n#[cfg(windows)]\n#[path = \"shared.rs\"]\nmod one;\n";
         let root = repository(
             "cfg",
             &[
@@ -325,6 +331,7 @@ mod tests {
                 ("crates/s/src/unix.rs", "#[cfg(target_os = \"linux\")]\nmod linux;\n"),
                 ("crates/s/src/unix/linux.rs", ""),
                 ("crates/s/src/tested.rs", ""),
+                ("crates/s/src/checked.rs", ""),
                 ("crates/s/src/shared.rs", ""),
             ],
         );
@@ -333,6 +340,7 @@ mod tests {
         assert_eq!(cfgs("crates/s/src/unix.rs").as_deref(), Some("unix"));
         assert_eq!(cfgs("crates/s/src/unix/linux.rs").as_deref(), Some("unix target_os = \"linux\""));
         assert_eq!(cfgs("crates/s/src/tested.rs").as_deref(), Some(""));
+        assert_eq!(cfgs("crates/s/src/checked.rs").as_deref(), Some(""));
         assert_eq!(cfgs("crates/s/src/shared.rs").as_deref(), Some(""));
     }
 }
