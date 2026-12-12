@@ -466,10 +466,30 @@ mod unix {
         elmdb: ElmdbV2<'env>,
         seal: Seal,
         db: Db,
+        /// SCRATCH: the door's directory, and which store is timed apart from what the other left unwritten.
+        door_dir: PathBuf,
+        apart: Option<String>,
+    }
+
+    /// SCRATCH: sync every file under `dir`, so that nothing of it is left for the system to write back.
+    fn synced_whole(dir: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                synced_whole(&path)?;
+            } else {
+                fs::File::open(&path)?.sync_all()?;
+            }
+        }
+        Ok(())
     }
 
     impl Both<'_> {
         fn lmdb(&mut self, plan: &Plan, sealed: bool) -> io::Result<Duration> {
+            // SCRATCH: what the door left unwritten is written before LMDB is timed, and is no part of its time.
+            if self.apart.as_deref() == Some("lmdb") {
+                synced_whole(&self.door_dir)?;
+            }
             let began = Instant::now();
             self.elmdb.run(plan)?;
             if sealed {
@@ -479,6 +499,10 @@ mod unix {
         }
 
         fn door(&mut self, plan: &Plan, sealed: bool) -> io::Result<Duration> {
+            // SCRATCH: what LMDB left unwritten is written before the door is timed, and is no part of its time.
+            if self.apart.as_deref() == Some("door") {
+                self.seal.seal(self.env)?;
+            }
             let began = Instant::now();
             let commit = door::run(&self.db, plan)?;
             if sealed {
@@ -566,7 +590,10 @@ mod unix {
             elmdb: ElmdbV2::open(&env, shape.text_indexed).map_err(failed)?,
             seal: Seal::open(&lmdb_dir).map_err(failed)?,
             db: Db::open(&door_dir).map_err(door_failed)?,
+            door_dir: door_dir.clone(),
+            apart: std::env::var("SCRATCH_APART").ok(),
         };
+        eprintln!("ROW apart: {:?}", both.apart);
 
         // The file as it stands before a step is taken, on both, made durable once.
         let mut trace = Trace::new(shape);
