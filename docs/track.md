@@ -1890,6 +1890,58 @@ And by the function the time is in, whatever called it:
     covers the step rows shows 13.5 writes a page and is the load's too: the measure syncs the journal after the
     load and not the data file, so the load's last three commits fall in it, 1,065,450 of its 1,086,154 page
     writes (run 48994522563). The steps' own commits write 17,599 pages, each once, as the replies' do.
+  - **Young pages, a trial, by turns on one runner** (run 49003964676, 2026-12-12: master, master with
+    `scratch/young-pages` 566c7e0 applied, master; a trial with known holes, #427, never to merge). A page born and
+    let go since the newest checkpoint waits for the readers alone. The door's time and, in brackets, of LMDB's, in
+    the order the turns ran:
+
+    | row | master | young | master |
+    | --- | --- | --- | --- |
+    | step, nothing synced | 3.12 ms (1.87) | 1.91 ms (0.99) | 3.90 ms (2.06) |
+    | step, made durable | 2.61 ms (0.56) | 3.17 ms (0.68) | 2.75 ms (0.44) |
+    | the app's reply, nothing synced | 1.59 s (7.31) | 632 ms (3.05) | 2.27 s (10.65) |
+    | the app's reply, made durable | 4.32 s (0.69) | 956 ms (0.27) | 3.20 s (0.55) |
+    | the reply appended to, nothing synced | 24.99 s (6.17) | 10.12 s (3.66) | 37.13 s (6.77) |
+    | the reply appended to, made durable | 43.61 s (0.55) | 9.48 s (0.48) | 48.86 s (0.60) |
+
+    In the reply appended to with nothing synced, the data file's checkpoints were 82, 2 and 82 and their sync time
+    91.5 s, 3.5 s and 138.2 s. In the one window that lies whole in that row on the young turn, 901 commits wrote
+    1,188,288 pages, 1,319 a commit as on master, onto 46,109 pages, 51 a commit where master writes each page once.
+    The file was 1.417 GB against 1.338 to 1.346. What took the two checkpoints was not printed: a quarter of the
+    file is 354 MB, which at 901 commits is 393 KB of journal a commit, so the journal's bound, inferred.
+    **Predicted against read**, for the reply appended to with nothing synced. Checkpoints under 10: 2. Sync time
+    under a fifth: a twenty-sixth to a thirty-ninth. The median 8 to 15 s (the kernel's writer): 10.12 s. The median
+    11 to 16 s and 2.5 to 3.5 of LMDB's (the measurer): under by time and over by ratio, LMDB having run 2.76 s on
+    that turn against 4.05 and 5.48. **Missed by both:** pages a window under 5,000, read 46,109 and 61,065; the
+    pages a commit fell as meant and the window came to thirty times as long, which neither prediction carried.
+    **Missed by the measurer:** the app's reply with nothing synced at 0.7 to 0.9 of LMDB's, read 3.05: its
+    checkpoints were about two thirds of what it had over LMDB, not all, and the rest has one checkpoint in the
+    whole row. **Missed by the measurer:** the rows made durable within a tenth, read a quarter to a fifth of
+    master's time: they paid the same checkpoints of the data file, 83 to 4 in the reply appended to, and were
+    predicted as if they paid the journal's syncs alone. **Not predicted:** the step with nothing synced, at LMDB's.
+    The step made durable read slower on the young turn, 3.17 ms against 2.61 and 2.75, which one turn does not
+    settle.
+    **LMDB's own rows made durable ran faster on the young turn**: 19.55 s against 79.07 and 80.78 in the reply
+    appended to, 3.53 s against 6.22 and 5.81 in the app's, on one runner. The measure times the two commit by
+    commit in one process on one disk, and turns the order about at each flush (`Both::timed`: LMDB first at an even
+    flush, the door first at an odd one). So LMDB's sync at an odd flush comes after two commits of the door's, and
+    at an even one after none, and it may carry what the door left for the system to write back. If it does, LMDB's
+    flushes made durable are slower at the odd than at the even, on master more than on the young turn; a ratio of a
+    row made durable is not to be compared across these turns, the door's times are; and the ratios taken on master
+    flatter the door. Not read yet: the measure keeps a reply's time and not a flush's, so no run taken says it by
+    odd and even. A probe by turns is taken (run 49020490462: each store timed with every file of the other synced
+    first, untimed), its predictions written before it.
+  - **A reply's flush before a checkpoint, counted** (`crates/sys/tests/counted.rs`, with #428). The count test of
+    the app's flush takes no checkpoint, so until #428 it held a state no database is in for long, every page given
+    out again the commit after it was let go. With every commit held until a checkpoint is published before the
+    newest, a flush lays its pages past the end in two writes where it made four to nine, and what waits only grows:
+    a flush is ten pages, or nine and the chain's whole, written again `w + 1` flushes after a whole of `w` pages
+    (C3's rule, read here flush by flush: 11 pages at flushes 3, 6 and 9, 15 by flush 61). The test holds that law,
+    and three mutants of the rule fail it: the whole written a commit late, a commit early, and never. In a build
+    with checks what a flush asks for rises by 21 asks and about 2,500 bytes a flush, the checks comparing the space
+    whole at every commit. **Owed, the measurer's:** the flush with checkpoints behind it has no count test. Two
+    checkpoints taken after the load give counts that follow what the load let go for twenty flushes and then lay
+    fresh, so it wants a cadence chosen, and it is written against young pages, which change both.
 - **The other 2.1% of syncs is a journal segment made** (`journal::make` under `Journal::ready`): the new
   segment synced, and its directory. A reply appended to fills segments quickly, its text and its index values
   being journaled at every flush. It has no piece yet: how large a segment is decides how often.
