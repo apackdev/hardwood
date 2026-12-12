@@ -1174,7 +1174,7 @@ impl<S: System> Hold<S> {
                 }
                 continue;
             }
-            tree.hold_young((young != Seq::NONE).then_some(young), None);
+            tree.hold_young(Some(young), None);
             tree.begin_as(seq)?;
             for done in before.iter().chain(&record.ops) {
                 if let Err(refused) = tree.apply(&done.op()) {
@@ -1817,8 +1817,10 @@ impl<S: System> Hold<S> {
         // A page born after the newest checkpoint, and after the commit one is being taken of or a plant was made at,
         // is in no checkpoint's tree a recovery may start from: it waits for the readers alone (young pages).
         let (newest_checkpoint, _) = self.lock.checkpoints();
+        // With no checkpoint and nothing noted, the empty database is what a recovery starts from, and every page is
+        // born after it.
         let after = newest_checkpoint.max(self.lock.noted_word());
-        self.tree.hold_young((after != Seq::NONE).then_some(after), readers);
+        self.tree.hold_young(Some(after), readers);
         Ok(())
     }
 
