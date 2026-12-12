@@ -252,7 +252,6 @@ fn lexed(text: &str) -> (String, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let (mut code, mut strings) = (String::new(), Vec::new());
     let mut at = 0;
-    let ident = |char: char| char.is_alphanumeric() || char == '_';
     while at < chars.len() {
         let (char, next) = (chars[at], chars.get(at + 1).copied());
         if char == '/' && next == Some('/') {
@@ -274,7 +273,7 @@ fn lexed(text: &str) -> (String, Vec<String>) {
                 }
             }
             code.push(' ');
-        } else if let Some((hashes, from)) = string_start(&chars, at).filter(|_| !code.ends_with(ident)) {
+        } else if let Some((hashes, from)) = string_start(&chars, at) {
             // A string, plain or raw, of bytes or not: from the quote that opens it to the one that closes it.
             let mut end = from;
             loop {
@@ -511,6 +510,13 @@ const Q: char = '"';
 mod after_char;
 const E: char = '\'';
 mod after_escape;
+const P: [char; 2] = ['\'','"'];
+mod after_pair;
+const D: &str = "\"";
+mod after_escaped_quote;
+fn h<'a>() {}
+const A: &str = "'";
+mod after_single;
 fn f<'a>(_: &'a str) {}
 mod after_lifetime;
 // a "quote in a comment
@@ -530,6 +536,9 @@ mod attributed;
             "in_bytes",
             "after_char",
             "after_escape",
+            "after_pair",
+            "after_escaped_quote",
+            "after_single",
             "after_lifetime",
             "after_quote",
             "win",
@@ -548,8 +557,11 @@ mod attributed;
             [
                 ("after_char.rs", String::new()),
                 ("after_escape.rs", String::new()),
+                ("after_escaped_quote.rs", String::new()),
                 ("after_lifetime.rs", String::new()),
+                ("after_pair.rs", String::new()),
                 ("after_quote.rs", String::new()),
+                ("after_single.rs", String::new()),
                 ("attributed.rs", "cfg_attr(unix, allow(dead_code))".to_string()),
                 ("either.rs", "not(windows)".to_string()),
                 ("lib.rs", String::new()),
