@@ -276,6 +276,32 @@ impl system::File for Handle {
                 line += &format!(" {name} {written} writes, {in_commit} of a page by a commit, {} pages;", of.len());
             }
             eprintln!("{line}");
+            // The commits that wrote over a thousand pages, and the rest: page writes against page-and-commit pairs.
+            let mut stamped: Vec<(u64, u64)> =
+                each.iter().filter(|(_, kind, _)| (1..=4).contains(kind)).map(|each| (each.2, each.0)).collect();
+            stamped.sort_unstable();
+            let (mut large, mut large_writes, mut large_pairs, mut rest_writes, mut rest_pairs) = (0, 0, 0, 0, 0);
+            let mut largest = Vec::new();
+            for commit in stamped.chunk_by(|a, b| a.0 == b.0) {
+                let pairs = 1 + commit.windows(2).filter(|pair| pair[0].1 != pair[1].1).count();
+                if commit.len() > 1000 {
+                    large += 1;
+                    large_writes += commit.len();
+                    large_pairs += pairs;
+                    largest.push((commit.len(), commit[0].0));
+                } else {
+                    rest_writes += commit.len();
+                    rest_pairs += pairs;
+                }
+            }
+            largest.sort_unstable();
+            largest.reverse();
+            largest.truncate(4);
+            eprintln!(
+                "ROW commits: over 1,000 page writes {large}, their writes {large_writes} on {large_pairs} pairs, the largest (writes, stamp) {largest:?}; the rest's writes {rest_writes} on {rest_pairs} pairs; stamps from {:?} to {:?}",
+                stamped.first().map(|first| first.0),
+                stamped.last().map(|last| last.0)
+            );
             each.clear();
         }
         pages.sort_unstable();
