@@ -6,7 +6,7 @@ stretch, the stretches scattered; as N/4 writes of 16 KiB; and in one run, a pag
 """
 import fcntl, os, random, sys, time
 
-FILE = 1300 << 20
+FILE = 4000 << 20
 PAGE, STRETCH = 4096, 16384
 F_FULLFSYNC = 51
 
@@ -27,11 +27,14 @@ def main():
     sync(fd)
     stretches = FILE // STRETCH
     rng = random.Random(7)
-    for pages in (12, 400, 2000, 10000, 40000):
+    for pages in (2000, 10000, 40000):
         took = {"scattered": [], "pairs": [], "threes": [], "packed": [], "packed astride": [], "whole": [], "one run": []}
         for _ in range(7):
-            drawn = rng.sample(range(stretches), pages)
-            for shape in tuple(took):
+            order = list(took)
+            rng.shuffle(order)
+            for shape in order:
+                # Each arm on stretches of its own, drawn afresh, so none finds what another brought in.
+                drawn = rng.sample(range(stretches), pages)
                 data = os.urandom(PAGE)
                 began = time.perf_counter()
                 if shape == "scattered":
