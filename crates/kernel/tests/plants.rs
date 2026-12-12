@@ -788,7 +788,11 @@ fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_n
             let (planted_at, over, tree_rows) = (Arc::clone(&planted_at), over.clone(), tree_rows.clone());
             move |process: &mut Process| {
                 let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
-                others(&mut hold, 2);
+                // Commits before the load, so that it may begin after a commit one of the checkpointers notes: its
+                // pages are stamped after that checkpoint, young by their stamp once it is the newest.
+                for round in 20..23u8 {
+                    others(&mut hold, round);
+                }
                 let mut loading = hold.begin_load(Layout::default()).expect("the layout is sound");
                 for (key, value) in &tree_rows {
                     hold.load(&mut loading, key, value).expect("it is loaded");
@@ -796,6 +800,11 @@ fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_n
                 let planted = hold.loaded(&mut loading).expect("it is sealed").expect("it has rows");
                 let (at, ()) = hold.transact(|db| db.plant(b"t", &planted)).expect("it is planted");
                 *planted_at.lock().expect("one at a time") = at;
+                // Commits between the plant and putting it over, in which the checkpointers may note, record and
+                // publish.
+                for round in 10..16u8 {
+                    others(&mut hold, round);
+                }
                 hold.transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
                     .expect("it is committed");
                 for round in 3..9u8 {
