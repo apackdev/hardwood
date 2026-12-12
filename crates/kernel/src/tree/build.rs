@@ -212,6 +212,8 @@ impl<F: File> Db<F> {
             let Some((first, held)) = self.space.take_largest() else { break };
             let took = held.min(rest);
             self.space.give((first + took, held - took));
+            // SCRATCH (W27), never to merge: the next take follows on from these.
+            self.space.follow_on(first + took);
             runs.push((first, took));
             rest -= took;
         }

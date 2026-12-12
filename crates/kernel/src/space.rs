@@ -50,7 +50,21 @@ pub struct Space {
     looked: Looked,
     /// Of those, how many it looked at to make free what waited: [`Space::released`].
     released: Looked,
+    /// SCRATCH (W27), never to merge: the page past the last taken, where the next take begins if it is free.
+    cursor: Cursor,
 }
+
+/// SCRATCH (W27): where the next take begins, a hint and not what the space is.
+#[derive(Clone, Default, Debug)]
+struct Cursor(core::cell::Cell<u64>);
+
+impl PartialEq for Cursor {
+    fn eq(&self, _: &Cursor) -> bool {
+        true
+    }
+}
+
+impl Eq for Cursor {}
 
 /// A count of the extents a space has looked at: each one an operation reads of its free extents, of those held out,
 /// of those a commit says are free, or of those waiting, whether it then changes it or not. It is not what the space
@@ -270,13 +284,25 @@ impl Space {
     /// that are as small, and say which is the first: or nothing, if no extent holds them.
     pub fn take(&mut self, pages: u64) -> Option<u64> {
         self.look(1);
-        let &(held, first) = self.sizes.range((pages, 0)..).next()?;
+        // SCRATCH (W27), never to merge: from the cursor if a free extent there holds the run, else from the largest
+        // extent, so that the next take follows on.
+        let at = self.cursor.0.get();
+        let (held, first) = match self.free.get(&at) {
+            Some(&held) if held >= pages => (held, at),
+            _ => *self.sizes.iter().next_back().filter(|(held, _)| *held >= pages)?,
+        };
+        self.cursor.0.set(first + pages);
         self.remove(first, held);
         if held > pages {
             self.insert(first + pages, held - pages);
         }
         self.tell_taken((first, pages));
         Some(first)
+    }
+
+    /// SCRATCH (W27), never to merge: the next take begins at `page` if it is free there.
+    pub fn follow_on(&self, page: u64) {
+        self.cursor.0.set(page);
     }
 
     /// Take the one page `page` if a free extent begins there, and say whether one did: the page past the last a
@@ -289,6 +315,8 @@ impl Space {
             self.insert(page + 1, held - 1);
         }
         self.tell_taken((page, 1));
+        // SCRATCH (W27), never to merge: the next take follows on.
+        self.cursor.0.set(page + 1);
         true
     }
 
@@ -307,6 +335,13 @@ impl Space {
     /// Take the largest free extent, whole, the lowest of those that are as large: or nothing, if nothing is free.
     pub fn take_largest(&mut self) -> Option<Extent> {
         self.look(2);
+        // SCRATCH (W27), never to merge: the extent at the cursor first.
+        let at = self.cursor.0.get();
+        if let Some(&held) = self.free.get(&at) {
+            self.remove(at, held);
+            self.tell_taken((at, held));
+            return Some((at, held));
+        }
         let &(pages, _) = self.sizes.iter().next_back()?;
         let &(_, first) = self.sizes.range((pages, 0)..).next()?;
         self.remove(first, pages);
