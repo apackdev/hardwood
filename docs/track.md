@@ -1923,11 +1923,14 @@ And by the function the time is in, whatever called it:
     settle.
     **LMDB's own rows made durable ran faster on the young turn**: 19.55 s against 79.07 and 80.78 in the reply
     appended to, 3.53 s against 6.22 and 5.81 in the app's, on one runner. The measure times the two commit by
-    commit in one process on one disk (`Both::timed`), so LMDB's sync at a flush comes straight after the door's
-    commit of that flush, and may carry what the door left for the system to write back. If so, a ratio of a row
-    made durable is not to be compared across these turns, the door's times are, and the ratios taken on master
-    flatter the door. Not read yet: a probe by turns is taken (run 49020490462: each store timed with every file of
-    the other synced first, untimed), its predictions written before it.
+    commit in one process on one disk, and turns the order about at each flush (`Both::timed`: LMDB first at an even
+    flush, the door first at an odd one). So LMDB's sync at an odd flush comes after two commits of the door's, and
+    at an even one after none, and it may carry what the door left for the system to write back. If it does, LMDB's
+    flushes made durable are slower at the odd than at the even, on master more than on the young turn; a ratio of a
+    row made durable is not to be compared across these turns, the door's times are; and the ratios taken on master
+    flatter the door. Not read yet: the measure keeps a reply's time and not a flush's, so no run taken says it by
+    odd and even. A probe by turns is taken (run 49020490462: each store timed with every file of the other synced
+    first, untimed), its predictions written before it.
   - **A reply's flush before a checkpoint, counted** (`crates/sys/tests/counted.rs`, with #428). The count test of
     the app's flush takes no checkpoint, so until #428 it held a state no database is in for long, every page given
     out again the commit after it was let go. With every commit held until a checkpoint is published before the
