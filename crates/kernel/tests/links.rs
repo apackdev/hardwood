@@ -174,7 +174,7 @@ fn a_replay_gives_no_commit_what_a_link_ahead_names() {
             let end = one.tree().store().end();
             // Growing faster than what the puts free, so that the first are leased where pages are free and the last
             // past the end: what is free comes of young pages as well as of what the checkpoints let go.
-            let (_, spill) = staged(&mut one, round, 1025 + usize::from(round).pow(3) * 3000);
+            let (_, spill) = staged(&mut one, round, 1025 + usize::from(round).pow(3) * 20000);
             low += usize::from(spill.page.get() < end);
             for n in 0..20 {
                 put(&mut one, n, 3 + round, 900);

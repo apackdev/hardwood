@@ -1142,11 +1142,14 @@ impl<S: System> Hold<S> {
         let kept: Vec<Extent> = leased.iter().copied().chain(named).collect();
         tree.hold_out(&kept)?;
         let (mut committed, mut planted) = (from, Seq::NONE);
-        // What is young to each commit replayed: born after the checkpoint started from, every checkpoint record and
-        // every plant before it, and the noted word a session still there has. The session's bound was never below
-        // this, its noted word raised by each note and plant before their records and cleared only once a checkpoint
-        // at or past it was published: so the replay finds young everything the session did, and a link it replays
-        // finds free the extent the session gave it (young pages).
+        // What is young to each commit replayed: born after the checkpoint started from, every plant before it, and the
+        // noted word a session still there has. The session's bound was never below this, its noted word raised by each
+        // note and plant before their records and cleared only once a checkpoint at or past it was published: so the
+        // replay finds young everything the session did, and a link it replays finds free the extent the session gave
+        // it (young pages). A checkpoint's record replayed past does not raise it: a recovery with no process there
+        // replays past one only where it fell back past it, which is never tried again (`hidden.rs`), and one with
+        // processes there stops at the session's checkpoint, whose noted word, which it is given, holds every record
+        // after it. A plant does: its record names its pages, and a recovery may replay it again.
         let mut young = from.max(noted);
         // A transaction's parts, read before its commit record: its operations are theirs and then the commit's.
         let mut parts: Vec<tree::Done> = Vec::new();
@@ -1159,11 +1162,6 @@ impl<S: System> Hold<S> {
                 Kind::Commit { seq, content } => (seq, content),
                 // A transaction's records may lie in more than one segment, with a seal between them.
                 Kind::Seal { .. } => continue,
-                Kind::Checkpoint { seq, .. } => {
-                    young = young.max(seq);
-                    parts.clear();
-                    continue;
-                }
                 _ => {
                     parts.clear();
                     continue;
