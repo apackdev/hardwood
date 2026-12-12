@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use hardwood_format::file::Header;
 use hardwood_format::seq::Seq;
 use hardwood_kernel::commit::{Durability, Error, Hold};
-use hardwood_kernel::journal::{self, LEAST, Place};
+use hardwood_kernel::journal::{self, LEAST};
 use hardwood_kernel::store;
 use hardwood_kernel::system::{File, System};
 use hardwood_kernel::tree::{self, At};
