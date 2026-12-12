@@ -1801,6 +1801,72 @@ And by the function the time is in, whatever called it:
   merge). What W16 decides is then whether pages waiting should force a
   checkpoint at a quarter of the file where the file is small, and the journal's second sync. On a virtual machine whose disk is its host's to flush the share is not this
   one, and the runner's rows carry it.
+  **Read on runners, each by turns on one machine (2026-12-12).** Two runners are two machines: every figure
+  here that compares is from one run, the thing compared between two turns of what it is compared with, and
+  what was read across two runs before is taken back where it differs. Each is a scratch branch, never to merge.
+  - **The bound is no lever** (run 48960963401; the page bound as it is, at one and a half, as it is). In the
+    reply appended to, nothing synced: 82, 46 and 82 syncs of the data file, the door's syncs 175.3, 163.2 and
+    161.4 s, the door's medians 42.33, 41.34 and 38.73 s; the file 18% longer at one and a half. Half the
+    checkpoints, the same time in them. What two runs had said, a larger bound worse (6.52 to 8.8 of LMDB's),
+    was the machines. At twice and three times the bound each sync read seven times the cost, on one run each
+    and no machine of its own to compare with: unread by turns. The arithmetic of where the bound stops
+    forcing a checkpoint at all is the kernel's writer's: with the bound k quarters of the file, pages wait to
+    kL/(4 − k) and the file comes to 4L/(4 − k), so k of 4 or more never checkpoints by pages and the hold on
+    the file's length allows about 1.6.
+  - **A page of 16 KiB does not move the replies** (run 48957790022; 4, 16 and 4 KiB; #422 has it whole). With
+    the door's syncs taken out, six replies appended to take 81, 89 and 68 s, and the reply as the app writes
+    one 5.1, 5.7 and 7.7 s: inside the spread of the two turns at 4 KiB. The step is under both, 2.87 ms against
+    5.40 and 3.48. The same row's syncs of the data file are 156 in 109.6 s against 82 in 128.6 and 106.3: twice
+    the checkpoints, the same time. The file is 21% longer. What one run against another had said, 16 KiB
+    cheaper with the syncs out, was the machines.
+  - **What a sync of the data file costs is how the pages written lie, on macOS and on Linux** (runs
+    48978044115, 48981569402 and 48985545874; a probe and no kernel: N pages of 4 KiB written to a file of 1.3
+    or 4 GB and the file synced, seven rounds). After 10,000 pages lying one to a piece, two, three, and four
+    to an aligned 16 KiB stretch, the sync's median is 964, 427, 309 and 214 ms on macOS and 386, 223, 206 and
+    181 on Linux: on macOS it goes as the count of pieces, on Linux most of it is had at two. A run of
+    thousands is no better than pieces of four by more than a tenth, writes and sync together. Where each arm
+    writes to stretches of its own that nothing has brought in (48985545874), the writes pay as well: on macOS
+    2,221 ms scattered, 579 four to a stretch, 1,049 four lying over two stretches, and 18 where the same bytes
+    go as one write of a whole stretch, which brings nothing in. In the first two runs every arm wrote to the
+    same stretches in one order, so the first arm paid to bring them in and the writes of those runs are not to
+    be read across arms; the syncs are. Three predictions of the measurer's missed here: that the gain was
+    Apple silicon's alone, that a placement need only gather and not align, and that the writes cold would lie
+    within a fifth of each other.
+  - **The door's pages between two checkpoints lie 3.7 to 3.9 to a run already** (run 48981515148; master, the
+    kernel's writer's cursor `scratch/placement-cursor` ce3d94f, master; the count taken at the system's write
+    and read out at each sync of the data file). A checkpoint in the reply appended to covers about 41,500
+    pages, each written once: a page freed waits for the checkpoint before the newest, so none is taken
+    again between two. Master 3.87 pages a run and 1.70 times the fewest 16 KiB stretches that would hold
+    them; the cursor 5.17 and 1.52, the file 1.3% longer. The syncs of the data file in that row: 43.8, 38.0
+    and 51.4 s; the medians 13.91, 14.44 and 15.01 s. So the cursor takes a fifth off the syncs and no row
+    moves past the turns' spread. A harness on a desk had read 2.4 a run and 36 pages written round and round
+    over 64 flushes (`counted.rs`'s reply, a `Hold` alone): there nothing holds a freed page back, and it is
+    not the door. **W27, the placement, is a written reason and not yet a piece:** runs of whole aligned
+    stretches laid by one commit in one call would take the sync toward the fourth arm's figure, about six
+    tenths of today's, a fifth or less of a row, under the turns' spread while the sync is on the writer's
+    path.
+  - **The checkpoint taken by a thread aside is not faster with nothing synced, and is twice as fast made
+    durable in the reply appended to** (run 48969449352; by the writer, aside as `scratch/checkpoint-aside`
+    f855bc0 has it, by the writer). The door's medians, nothing synced: the step 4.27, 4.87 and 4.57 ms; the
+    reply as the app writes one 2.51, 2.80 and 2.28 s; the reply appended to 33.41, 40.36 and 25.83 s. Made
+    durable: 4.54, 6.25 and 5.82 ms; 3.71, 4.24 and 2.68 s; 61.71, 26.87 and 51.62 s. Aside, the thread's syncs
+    in the appended row took 233.5 s where the writer's took 106.1 and 100.6; the writer took no checkpoint
+    of 153; and the file grew 16%, to 1.547 GB, and stood there. A run before it on a machine of its own
+    (48960418301) had read every unsynced row a third better, and that was the machines: reported as a gain,
+    and taken back. Three predictions missed: the appended row faster by a fifth (slower than both), the
+    durable rows within a tenth (half), a quarter of the checkpoints still the writer's (none).
+  - **Why, by a sample of the writer's thread alone** (run 48969468465): aside, the writer is in `ftruncate`
+    for 59%, 54% and 44% of the reply as the app writes one, the reply appended to and the step, under
+    `Store::room_for`, and in `pwrite` for 14 to 22% where it was 6 to 7. A checkpoint cuts the file's free
+    tail and the writer grows it back 64 pages at a time; with one thread a grow is cheap, and beside a sync
+    of the same file it waits the sync out. So f855bc0's unsynced rows say nothing of who should wait until
+    the grows are out of them.
+  - **Master with W25 and W26** (run 48972045459, a slow runner, LMDB's step 2.67 ms): the three rows that ask
+    for no sync at 2.28, 8.15 and 5.93 of LMDB's and the three made durable at 0.62, 0.65 and 0.65.
+    `speed.step-and-reply` is not held and no record is written; the rows that keep it are those three.
+  - **Found and unowned, the load's:** a load commit writes its own pages many times over as it builds. In one
+    window between two checkpoints of the load (run 48990654608), values 2,284,331 page writes on 65,484
+    pages, 35 each; leaves 496,212 on 52,362; branches 305,017 on 49,405. No row is a load.
 - **The other 2.1% of syncs is a journal segment made** (`journal::make` under `Journal::ready`): the new
   segment synced, and its directory. A reply appended to fills segments quickly, its text and its index values
   being journaled at every flush. It has no piece yet: how large a segment is decides how often.
