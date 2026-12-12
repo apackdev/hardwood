@@ -1074,10 +1074,17 @@ impl<S: System> Hold<S> {
             found(system, database, segment, stands_on)?;
         let ends = |seq: Seq| commits.iter().find(|(at, _)| *at == seq).map(|(_, end)| *end);
         journal.at(tail, chain);
-        // Each, newest first, and then the empty database if the journal is whole. One whose process died before it
-        // published it counts, and may be held by nothing: so all but the newest are verified whole.
+        // Each, newest first, as far back as what is held before the newest, and then the empty database if that is
+        // none and the journal is whole. One whose process died before it published it counts; all but the newest are
+        // verified whole, the newest's walk being of what was written since what is before it. One older than what is
+        // held before the newest is no
+        // start, nor is the empty database once anything is: the session gave out what those let go, and a plant or a
+        // link replayed after them names it, whether or not the pages they read are written over yet (`plants.rs`).
         let mut taken = None;
         for (at, (seq, kind)) in checkpoints.iter().enumerate() {
+            if *seq < before {
+                break;
+            }
             let Kind::Checkpoint { root, space, .. } = *kind else { unreachable!("it is a checkpoint's record") };
             let since = if at == 0 { before } else { Seq::NONE };
             let mut tree = Db::open(system.data()?)?;
@@ -1089,7 +1096,7 @@ impl<S: System> Hold<S> {
         let (mut tree, from) = match taken {
             Some(taken) => taken,
             // Nothing in the file is anybody's: it is all given out again.
-            None if begins == Place::head(0) => {
+            None if begins == Place::head(0) && before == Seq::NONE => {
                 let mut tree = Db::open(system.data()?)?;
                 tree.abandon();
                 tree.follow(Seq::NONE, None, None)?;
@@ -3097,8 +3104,8 @@ impl<S: System> Unlocked<S> {
     ///
     /// # Errors
     ///
-    /// [`Error::NoCheckpoint`] if no checkpoint the journal records verifies and the journal does not begin at its
-    /// first record; [`Error::Replayed`] if a commit replayed does not come to its record's content hash; and what
+    /// [`Error::NoCheckpoint`] if no checkpoint the journal records verifies, back to what is held before the newest,
+    /// and the journal does not begin at its first record or something is held before the newest; [`Error::Replayed`] if a commit replayed does not come to its record's content hash; and what
     /// the system or the file refuses.
     pub fn open(mut system: S, database: Database, segment: u64) -> Result<Unlocked<S>, Error> {
         let Found { journal, begins, read, tail, checkpoints, before, .. } =
@@ -3111,9 +3118,13 @@ impl<S: System> Unlocked<S> {
             "the records folded one at a time say what the whole reading does"
         );
         let store = Rc::new(Store::reading(system.data()?).map_err(tree::Error::Store)?);
-        // Each, newest first, as a recovery takes them: all but the newest verified whole.
+        // Each, newest first, as a recovery takes them: back to what is held before the newest and no further, all but
+        // the newest verified whole, and the empty database only where nothing is held before the newest.
         let mut taken = None;
         for (at, (seq, kind)) in checkpoints.iter().enumerate() {
+            if *seq < before {
+                break;
+            }
             let Kind::Checkpoint { root, .. } = *kind else { unreachable!("it is a checkpoint's record") };
             let since = if at == 0 { before } else { Seq::NONE };
             let mut tree = Db::shared(Rc::clone(&store));
@@ -3126,7 +3137,7 @@ impl<S: System> Unlocked<S> {
         }
         let (mut tree, on) = match taken {
             Some(taken) => taken,
-            None if begins == Place::head(0) => {
+            None if begins == Place::head(0) && before == Seq::NONE => {
                 let mut tree = Db::shared(store);
                 tree.follow_root(Seq::NONE, None)?;
                 (tree, Seq::NONE)

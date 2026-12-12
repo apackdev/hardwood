@@ -539,3 +539,102 @@ fn a_planted_tree_put_over_before_the_first_checkpoint_is_replayed_from_the_empt
     let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it is recovered");
     assert_eq!(read(&mut opened, b"t"), Some(over), "the tree as it was put over");
 }
+
+/// A plant, the tree put over, and two checkpoints after it, all in the journal's first segment, so that no trim has
+/// deleted a record; then six commits, given what the plant let go. Neither checkpoint verifies. The empty database is no
+/// start once a checkpoint is published before the newest, the journal whole or not: replayed from it, the plant names
+/// pages given out since, and the open read `NotTheChild` (hardwood-performance, in review of #428). It finds nothing
+/// to start from.
+#[test]
+fn two_checkpoints_that_do_not_verify_leave_no_start_though_the_journal_is_whole() {
+    let machine = Machine::new();
+    let mut one = made(&machine);
+    let tree_rows = rows(7, 400, 0);
+    let (_loading, planted) = loaded(&mut one, &tree_rows);
+    let planted = planted.expect("it has rows");
+    plant(&mut one, b"t", &planted).expect("it is planted");
+    one.sync().expect("it is made durable");
+    let over: Rows = tree_rows.keys().map(|key| (key.clone(), vec![0xEE; 40])).collect();
+    one.transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
+        .expect("it is committed");
+    one.checkpoint().expect("it is taken");
+    let first = one.lock_file().root().map_or(0, |(page, _)| page.get());
+    one.transact(|db| db.put(b"u", b"between", &[1; 30]).map(|_| ())).expect("it is committed");
+    one.checkpoint().expect("it is taken");
+    let second = one.lock_file().root().map_or(0, |(page, _)| page.get());
+    for n in 0..6u8 {
+        one.transact(|db| {
+            (0..200u16).try_for_each(|k| db.put(b"u", &[n, (k >> 8) as u8, k as u8], &[n; 30]).map(|_| ()))
+        })
+        .expect("it is committed");
+    }
+    one.sync().expect("it is made durable");
+    assert_eq!(one.system().segments(), Ok(vec![0]), "the journal is in its first segment");
+    let me = one.system().me();
+    drop(one);
+    machine.kill(me);
+    for (lock, of) in machine.held_by_the_dead() {
+        machine.let_go(lock, of);
+    }
+    let mut lies = machine.process();
+    let mut data = lies.data().expect("there is data");
+    for root in [first, second] {
+        data.write(root * PAGE + 64, &[0x5A; 32]).expect("it is written");
+    }
+    data.sync().expect("it is synced");
+    let number = lies.me();
+    drop((data, lies));
+    machine.kill(number);
+    let opened = Hold::open(machine.process(), WHICH, LEAST).map(|_| ());
+    assert_eq!(opened, Err(Error::NoCheckpoint));
+}
+
+/// Three checkpoints in the journal's first segment, a plant after the first and put over before the second, and six
+/// commits after the third. The two newest do not verify. The first is older than what is held before the newest, the
+/// second: the session gave out what it let go, the plant's pages among them, and a recovery that stood on it would
+/// replay the plant onto them (hardwood-performance, in review of #428). It is no start, nor is the empty database.
+#[test]
+fn a_checkpoint_older_than_what_is_held_before_the_newest_is_no_start() {
+    let machine = Machine::new();
+    let mut one = made(&machine);
+    one.transact(|db| db.put(b"a", b"first", &[1; 30]).map(|_| ())).expect("it is committed");
+    one.checkpoint().expect("it is taken");
+    let tree_rows = rows(7, 400, 0);
+    let (_loading, planted) = loaded(&mut one, &tree_rows);
+    let planted = planted.expect("it has rows");
+    plant(&mut one, b"t", &planted).expect("it is planted");
+    one.sync().expect("it is made durable");
+    let over: Rows = tree_rows.keys().map(|key| (key.clone(), vec![0xEE; 40])).collect();
+    one.transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
+        .expect("it is committed");
+    one.checkpoint().expect("it is taken");
+    let second = one.lock_file().root().map_or(0, |(page, _)| page.get());
+    one.transact(|db| db.put(b"u", b"between", &[1; 30]).map(|_| ())).expect("it is committed");
+    one.checkpoint().expect("it is taken");
+    let third = one.lock_file().root().map_or(0, |(page, _)| page.get());
+    for n in 0..6u8 {
+        one.transact(|db| {
+            (0..200u16).try_for_each(|k| db.put(b"u", &[n, (k >> 8) as u8, k as u8], &[n; 30]).map(|_| ()))
+        })
+        .expect("it is committed");
+    }
+    one.sync().expect("it is made durable");
+    assert_eq!(one.system().segments(), Ok(vec![0]), "the journal is in its first segment");
+    let me = one.system().me();
+    drop(one);
+    machine.kill(me);
+    for (lock, of) in machine.held_by_the_dead() {
+        machine.let_go(lock, of);
+    }
+    let mut lies = machine.process();
+    let mut data = lies.data().expect("there is data");
+    for root in [second, third] {
+        data.write(root * PAGE + 64, &[0x5A; 32]).expect("it is written");
+    }
+    data.sync().expect("it is synced");
+    let number = lies.me();
+    drop((data, lies));
+    machine.kill(number);
+    let opened = Hold::open(machine.process(), WHICH, LEAST).map(|_| ());
+    assert_eq!(opened, Err(Error::NoCheckpoint));
+}

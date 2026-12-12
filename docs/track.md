@@ -2405,7 +2405,9 @@ bound waits for all of it.
   (`staged.rs`). With one, the newest was held, but the first trims nothing, and a recovery whose one checkpoint did
   not verify replayed a plant onto pages the commits after it were given (`plants.rs`, found in review). A fall back
   is said as held before itself, since none before it now means the empty database, which the recovery after it would
-  hold back to past what the session gave out (`staged.rs`). What it
+  hold back to past what the session gave out (`staged.rs`). And a recovery starts nowhere older than what is held
+  before the newest, nor from the empty database once anything is, which a journal whole in its first segment let
+  it (`plants.rs`, found in review). What it
   costs: a database grows until its second checkpoint, two windows of the pages waiting at `BACKPRESSURE`, 16 MiB
   each, in a new file. The measure's load takes its first checkpoints early, a load commit writing more than 16 MiB,
   and 52 in all, so the rows, which come after it, do not move by it: predicted, the file after the load within a

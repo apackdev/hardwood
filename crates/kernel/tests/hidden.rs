@@ -331,11 +331,10 @@ fn dies_checkpointing(machine: &Machine, hold: &Hold<Process>) {
     panic!("no checkpointer reached its record in {ROUNDS} rounds: each death costs the next more than the step");
 }
 
-/// Checkpointers die between their records and publishing them, and what they hold is written over once a second is
-/// published; the two that are published lied. None of the others is believed for what is left of it, and the journal
-/// is whole.
+/// Checkpointers die between their records and publishing them, and one is published after them that lied. With one
+/// published every commit is held, so what the last to die recorded is there as it was written: it is taken, whole.
 #[test]
-fn records_never_published_are_passed_over_and_the_empty_database_is_reached() {
+fn a_record_never_published_is_a_start_while_every_commit_is_held() {
     for deaths in [1, 2, 3] {
         let machine = Machine::new();
         let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
@@ -355,18 +354,10 @@ fn records_never_published_are_passed_over_and_the_empty_database_is_reached() {
         }
         let newest = hold.checkpoint().expect("a checkpoint").expect("there is something newer");
         assert_eq!(hold.lock_file().checkpoints(), (newest, Seq::NONE));
-        // With one published every commit is held, so a second is: what the first does not hold is given out, the
-        // pages of every one before it.
-        let first = root(&hold);
-        for n in 0..80 {
-            put(&mut hold, n, 4);
-        }
-        let second = hold.checkpoint().expect("a checkpoint").expect("there is something newer");
-        assert_eq!(hold.lock_file().checkpoints(), (second, newest));
         let at = root(&hold);
         for round in 0..3 {
             for n in 0..80 {
-                put(&mut hold, n, 5 + round);
+                put(&mut hold, n, 4 + round);
             }
         }
         hold.sync().expect("it is synced");
@@ -374,11 +365,49 @@ fn records_never_published_are_passed_over_and_the_empty_database_is_reached() {
         closed(&machine, hold);
         machine.restart(u64::from(deaths));
         lied(&machine, at);
-        lied(&machine, first);
-        let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("the journal is whole");
+        let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("a record never published is a start");
         assert!(wanted(&mut again) == rows, "{deaths} died: not what was durable");
-        assert_eq!(again.lock_file().checkpoints(), (Seq::NONE, Seq::NONE));
+        let (from, before) = again.lock_file().checkpoints();
+        assert!(from != Seq::NONE && from < newest && before == from, "{deaths} died: {from:?}, {before:?}");
     }
+}
+
+/// Once a checkpoint is published before the newest, the session gives out what it does not hold: a record older than
+/// it is no start, never published or published, nor is the empty database, the journal whole or not. Both published
+/// lie, and an open finds nothing to start from, where a checkpointer died before either.
+#[test]
+fn nothing_older_than_what_is_held_before_the_newest_is_a_start() {
+    let machine = Machine::new();
+    let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    for n in 0..80 {
+        put(&mut hold, n, 1);
+    }
+    hold.sync().expect("it is synced");
+    dies_checkpointing(&machine, &hold);
+    hold.catch_up().expect("it follows");
+    for n in 0..80 {
+        put(&mut hold, n, 2);
+    }
+    let newest = hold.checkpoint().expect("a checkpoint").expect("there is something newer");
+    let first = root(&hold);
+    for n in 0..80 {
+        put(&mut hold, n, 3);
+    }
+    let second = hold.checkpoint().expect("a checkpoint").expect("there is something newer");
+    assert_eq!(hold.lock_file().checkpoints(), (second, newest));
+    let at = root(&hold);
+    for round in 0..3 {
+        for n in 0..80 {
+            put(&mut hold, n, 4 + round);
+        }
+    }
+    hold.sync().expect("it is synced");
+    closed(&machine, hold);
+    machine.restart(1);
+    lied(&machine, at);
+    lied(&machine, first);
+    let opened = Hold::open(machine.process(), WHICH, LEAST).map(|_| ());
+    assert_eq!(opened, Err(Error::NoCheckpoint));
 }
 
 /// An open falls back from a checkpoint that lied. What its session stands on is before its first checkpoint, whatever it
@@ -559,7 +588,7 @@ fn one_never_published_is_not_believed_for_what_was_stamped_since_the_one_before
 }
 
 /// Of the newest, an open walks what was stamped since the one before it, and not the file: a page from before that is
-/// not what it was is not met there. Of one fallen back to it walks all.
+/// not what it was is not met there. Of one fallen back to it walks all, and meets it.
 #[test]
 fn an_open_walks_of_the_newest_what_was_stamped_since_the_one_before() {
     let machine = Machine::new();
@@ -579,12 +608,13 @@ fn an_open_walks_of_the_newest_what_was_stamped_since_the_one_before() {
     let again = Hold::open(machine.process(), WHICH, LEAST).expect("it opens");
     assert_eq!(again.lock_file().checkpoints(), (newest, previous));
     closed(&machine, again);
-    // One that is fallen back to is walked whole, and is met there: the journal is whole, and is replayed from empty.
+    // One that is fallen back to is walked whole, and is met there; and it is what is held before the newest, so
+    // nothing older is a start, the empty database neither, though the journal is whole.
     machine.restart(0);
     lied(&machine, at);
-    let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("the journal is whole");
-    assert_eq!(again.lock_file().checkpoints(), (Seq::NONE, Seq::NONE));
-    assert!(wanted(&mut again) == rows);
+    let opened = Hold::open(machine.process(), WHICH, LEAST).map(|_| ());
+    assert_eq!(opened, Err(Error::NoCheckpoint));
+    let _ = rows;
 }
 
 /// Rows big enough that the journal goes on into another segment, and the one the database was made in is trimmed for

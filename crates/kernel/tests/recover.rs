@@ -223,14 +223,15 @@ fn what_recovery_publishes_durable_is_what_the_last_record_carries() {
     assert_eq!((lock.committed(), lock.durable(), lock.durable_at()), (second, first, at));
 }
 
-/// No checkpoint verifies: with the journal whole the database is replayed from empty, and with it trimmed there is
-/// nothing to start from.
+/// No checkpoint verifies. With one published and the journal whole the database is replayed from empty, every commit
+/// being held; once a checkpoint is published before the newest the empty database is no start, the journal whole or
+/// trimmed, and there is nothing to start from.
 #[test]
 fn a_database_whose_checkpoints_do_not_verify_is_replayed_whole_or_refused() {
-    for trimmed in [false, true] {
+    for (checkpoints, trimmed) in [(1, false), (3, false), (3, true)] {
         let machine = Machine::new();
         let (mut hold, mut each) = committed(&machine, 2, 0, 300);
-        for round in 0..2u8 {
+        for round in 0..checkpoints {
             hold.checkpoint().expect("it is taken");
             for n in 0..4u8 {
                 let size = if trimmed { 300 << 10 } else { 300 };
@@ -239,7 +240,7 @@ fn a_database_whose_checkpoints_do_not_verify_is_replayed_whole_or_refused() {
                 each.insert(seq, rows(&mut hold));
             }
         }
-        hold.checkpoint().expect("it is taken");
+        hold.sync().expect("it is synced");
         assert_eq!(machine.names().contains(&Name::Segment(0)), !trimmed);
         // Every page a commit wrote, written over: no checkpoint's tree is what it says.
         let mut data = machine.process().data().expect("it is there");
@@ -252,8 +253,8 @@ fn a_database_whose_checkpoints_do_not_verify_is_replayed_whole_or_refused() {
         drop(hold);
         machine.restart(0);
         let opened = Hold::open(machine.process(), WHICH, LEAST);
-        if trimmed {
-            assert_eq!(opened.map(|_| ()), Err(Error::NoCheckpoint));
+        if checkpoints > 1 {
+            assert_eq!(opened.map(|_| ()), Err(Error::NoCheckpoint), "trimmed: {trimmed}");
             continue;
         }
         let mut opened = opened.expect("it is replayed");
