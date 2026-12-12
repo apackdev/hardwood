@@ -11,6 +11,8 @@ mod appends;
 mod attached;
 #[path = "bytes.rs"]
 mod bytes;
+#[path = "changed.rs"]
+mod changed;
 #[path = "counted/mod.rs"]
 mod counted;
 #[path = "crash.rs"]
