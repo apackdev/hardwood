@@ -28,15 +28,29 @@ def main():
     stretches = FILE // STRETCH
     rng = random.Random(7)
     for pages in (12, 400, 2000, 10000, 40000):
-        took = {"scattered": [], "packed": [], "whole": [], "one run": []}
+        took = {"scattered": [], "pairs": [], "threes": [], "packed": [], "packed astride": [], "whole": [], "one run": []}
         for _ in range(7):
             drawn = rng.sample(range(stretches), pages)
-            for shape in ("scattered", "packed", "whole", "one run"):
+            for shape in tuple(took):
                 data = os.urandom(PAGE)
                 began = time.perf_counter()
                 if shape == "scattered":
                     for stretch in drawn:
                         os.pwrite(fd, data, stretch * STRETCH)
+                elif shape == "pairs":
+                    # Two pages to a piece, a piece to a stretch, from the stretch's start.
+                    for stretch in drawn[: pages // 2]:
+                        for nth in range(2):
+                            os.pwrite(fd, data, stretch * STRETCH + nth * PAGE)
+                elif shape == "threes":
+                    for stretch in drawn[: pages // 3]:
+                        for nth in range(3):
+                            os.pwrite(fd, data, stretch * STRETCH + nth * PAGE)
+                elif shape == "packed astride":
+                    # Four pages to a piece, begun half way into a stretch, so a piece lies over two.
+                    for stretch in drawn[: pages // 4]:
+                        for nth in range(4):
+                            os.pwrite(fd, data, min(stretch, stretches - 2) * STRETCH + (2 + nth) * PAGE)
                 elif shape == "packed":
                     for stretch in drawn[: pages // 4]:
                         for nth in range(4):
