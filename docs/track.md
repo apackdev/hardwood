@@ -2464,6 +2464,23 @@ bound waits for all of it.
   each, in a new file. The measure's load takes its first checkpoints early, a load commit writing more than 16 MiB,
   and 52 in all, so the rows, which come after it, do not move by it: predicted, the file after the load within a
   hundredth of what master leaves and every row within its turns' spread.
+- **C5. Young pages** (design.md, Reclamation; `models/young.rs`, #429; the code, the kernel's writer's). A page born
+  after the newest checkpoint, the commit a checkpoint is being taken of and every plant no checkpoint at or past it
+  is published since, is in no checkpoint's tree: it is given out again once no reader, root kept or newest commit
+  holds it, and is not counted among the pages that force a checkpoint. Every page written between two checkpoints
+  waited for the second: in the reply appended to about 41,500 a checkpoint, each written back by its sync and each
+  among the pages that forced the next. Read on the trial (#427, with known holes, run 49003964676, by turns): the
+  data file's checkpoints in the reply appended to with nothing synced 82, 2 and 82; the row 24.99 s, 10.12 s and
+  37.13 s, 6.17, 3.66 and 6.77 of LMDB's. What the code has that the trial did not: youngness said in the space's
+  chain by the top bit of the number a page waits under, so a recovery and a follower have it; a noted word that
+  holds a checkpoint being taken in another process and a plant; and a recovery that decides youngness commit by
+  commit as the session did. **Written before the run**, against master's turns on one runner: the reply appended to
+  with nothing synced under 3 checkpoints of the data file and within the trial's 8 to 12 s; the app's reply with
+  nothing synced under a second, about a third of master's; the step with nothing synced at LMDB's or under,
+  1.7 to 2.2 ms; the rows made durable a quarter to a fifth of master's time, having paid the same checkpoints; the
+  file within a tenth of master's after the replies. A miss on the reply appended to would be the noted word or a
+  plant holding what the trial gave out: the measure's load plants nothing, so it is the word, a checkpointer that
+  died, which the measure has none of.
 
 ## Beside the speed work
 
