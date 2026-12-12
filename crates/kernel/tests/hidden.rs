@@ -1092,18 +1092,20 @@ fn a_checkpoint_is_published_over_what_its_record_says_is_before_it() {
 /// A checkpointer dies after its record is appended and before it is published, and commits go on (hardwood-
 /// performance, in review of young pages). Its noted word stays: the record is a start a recovery counts, so what the
 /// commits after stop using of the commit it is of waits for the checkpoints and is not young. A value is linked, the
-/// power goes, and the recovery stands on the record: the link replayed finds its extent free, and the value reads as
-/// it was filled.
+/// power goes, both published checkpoints lie, and the recovery stands on the record: its tree is whole, the link
+/// replayed finds its extent free, and the value reads as it was filled.
 #[test]
 fn a_checkpointer_that_dies_after_its_record_keeps_its_note_and_a_link_replayed_after_it_finds_its_extent() {
     for seed in 0..8 {
         let machine = Machine::new();
         let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+        let mut published = Vec::new();
         for round in 1..3 {
             for n in 0..10 {
                 put(&mut hold, n, round);
             }
             hold.checkpoint().expect("a checkpoint").expect("there is something newer");
+            published.push(root(&hold));
         }
         for n in 0..10 {
             put(&mut hold, n, 3);
@@ -1128,6 +1130,10 @@ fn a_checkpointer_that_dies_after_its_record_keeps_its_note_and_a_link_replayed_
         drop(hold);
         machine.kill(me);
         machine.restart(seed);
+        // Both published checkpoints lie, so a recovery stands on the dead checkpointer's record or on nothing.
+        for root in published {
+            lied(&machine, root);
+        }
         let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it stands on the record");
         again.catch_up().expect("it follows");
         assert_eq!(again.tree().get(At::Newest, b"v", b"k").expect("it is read"), Some(bytes), "seed {seed}");
