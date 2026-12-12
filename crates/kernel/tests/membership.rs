@@ -161,6 +161,14 @@ fn rewrite<S: System>(hold: &mut Hold<S>, n: u8) -> Seq {
     seq
 }
 
+/// [`rewrite`], and a checkpoint of it: what nothing else holds is free from the commit after the next, the checkpoint
+/// before the newest being held. Before any checkpoint every commit is held.
+fn checkpointed<S: System>(hold: &mut Hold<S>, n: u8) -> Seq {
+    let seq = rewrite(hold, n);
+    hold.checkpoint().expect("it is taken");
+    seq
+}
+
 fn rows_of(n: u8) -> Rows {
     (0..24u8).map(|key| (vec![key], vec![n; 200])).collect()
 }
@@ -296,22 +304,22 @@ fn a_forgotten_process_s_kept_slot_holds_nothing_back_once_it_is_forgotten() {
     let machine = Machine::new();
     let (system, calls, _) = Counted::new(machine.process());
     let mut writer = Hold::make(system, PAGE, WHICH, LEAST, 1).expect("it is made");
-    rewrite(&mut writer, 1);
+    checkpointed(&mut writer, 1);
     let mut gone = Hold::join(machine.process(), WHICH, LEAST, 1).expect("it is laid out");
     let number = gone.system().me();
     let kept = gone.read_kept().expect("it starts");
-    rewrite(&mut writer, 2);
+    checkpointed(&mut writer, 2);
     machine.kill(number);
     for (lock, process) in machine.held_by_the_dead() {
         machine.let_go(lock, process);
     }
     // Its slot still holds, and holds back what it holds.
     for n in 3..20 {
-        rewrite(&mut writer, n);
+        checkpointed(&mut writer, n);
     }
     let held = machine.process().data().expect("it is there").len();
     for n in 20..40 {
-        rewrite(&mut writer, n);
+        checkpointed(&mut writer, n);
     }
     assert!(machine.process().data().expect("it is there").len() > held, "held back while it is kept");
     // An opener forgets it, and is refused everything from then on: its open goes no further.
@@ -320,11 +328,11 @@ fn a_forgotten_process_s_kept_slot_holds_nothing_back_once_it_is_forgotten() {
     assert!(Hold::open(opener, WHICH, LEAST).is_err(), "the open fails after the forget");
     let listed = asked(&calls, "others");
     for n in 40..60 {
-        rewrite(&mut writer, n);
+        checkpointed(&mut writer, n);
     }
     let grown = machine.process().data().expect("it is there").len();
     for n in 60..100 {
-        rewrite(&mut writer, n);
+        checkpointed(&mut writer, n);
     }
     assert_eq!(machine.process().data().expect("it is there").len(), grown, "what the gone slot held is used again");
     assert_eq!(asked(&calls, "others"), listed + 1, "listed again once");

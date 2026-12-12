@@ -24,8 +24,10 @@
 //! - One is published only over the one its record says is before it: another published since is what is held.
 //! - Of the records of one commit, the last counts: an open that fell back from one may take a checkpoint of the commit
 //!   again, laid out again.
-//! - With none published, the commit the first is being taken of is held from when it is noted. Every other is newer than
-//!   the floor as it is taken; before there is any there is no floor, and commits made meanwhile would be given its pages.
+//! - With none published, every commit is held: a recovery then replays from the empty database, and a link it replays
+//!   names pages a commit since may have stopped using (`staging.rs`). So the commit the first is being taken of is
+//!   held as it is taken, where commits made meanwhile would be given its pages; every other is newer than the floor
+//!   as it is taken.
 //! - Every one that counts is tried, newest first, and then the empty database if the journal is whole. One whose
 //!   checkpointer died before it published it counts, and held by nothing is one more that does not verify. All but the
 //!   newest are verified whole: of one nothing holds, what was stamped since the one before it can be there and the rest
@@ -61,8 +63,8 @@ pub struct Protocol {
     pub the_empty_database_is_tried_if_the_journal_is_whole: bool,
     /// Of the records of one commit, the last counts and no other.
     pub the_last_of_a_commit_counts: bool,
-    /// With none published, the commit a checkpoint is being taken of is held.
-    pub the_first_is_held_as_it_is_taken: bool,
+    /// With none published, every commit is held, and so the one a checkpoint is being taken of.
+    pub every_commit_is_held_before_the_first: bool,
     /// All but the newest are verified whole.
     pub the_others_are_verified_whole: bool,
 }
@@ -78,7 +80,7 @@ impl Protocol {
         a_fall_back_stands_on_what_it_took: true,
         the_empty_database_is_tried_if_the_journal_is_whole: true,
         the_last_of_a_commit_counts: true,
-        the_first_is_held_as_it_is_taken: true,
+        every_commit_is_held_before_the_first: true,
         the_others_are_verified_whole: true,
     };
 }
@@ -157,8 +159,6 @@ pub struct System {
     committed: u8,
     newest: u8,
     previous: u8,
-    /// With none published, the first commit one was taken of.
-    first: u8,
     /// The newest that was ever published.
     newest_published: u8,
     /// Whether records of the journal have been trimmed: the empty database is no place to start then.
@@ -325,14 +325,14 @@ impl Stands {
     }
 
     /// What nothing from may be reused: the checkpoint before the newest, the newest with none before it, or with none
-    /// at all the first commit one was taken of.
+    /// at all the empty database, which holds every commit.
     fn floor(system: &System) -> u8 {
-        [system.previous, system.newest, system.first].into_iter().find(|of| *of != 0).unwrap_or(0)
+        [system.previous, system.newest].into_iter().find(|of| *of != 0).unwrap_or(0)
     }
 
     /// Whether nothing holds a checkpoint's pages.
     fn unheld(&self, system: &System, of: u8, passed_over: bool) -> bool {
-        let nothing_is_held = system.newest == 0 && !self.protocol.the_first_is_held_as_it_is_taken;
+        let nothing_is_held = system.newest == 0 && !self.protocol.every_commit_is_held_before_the_first;
         passed_over || of < Stands::floor(system) || nothing_is_held
     }
 
@@ -357,7 +357,6 @@ impl Parted for Stands {
             committed: 0,
             newest: 0,
             previous: 0,
-            first: 0,
             newest_published: 0,
             trimmed: false,
             poisoned: false,
@@ -456,9 +455,6 @@ impl Parted for Stands {
             Action::Append { who, commits, lies } => {
                 system.committed += u8::from(commits);
                 let of = system.committed;
-                if system.first == 0 {
-                    system.first = of;
-                }
                 system.journal.push(Record::Checkpoint {
                     of,
                     before: system.newest,
@@ -532,7 +528,7 @@ impl Parted for Stands {
             }
             Action::Open => {
                 (system.down, system.poisoned, system.begun) = (false, false, false);
-                (system.generation, system.first) = (0, 0);
+                system.generation = 0;
                 self.recovered(&mut system, false);
             }
         }
@@ -785,11 +781,11 @@ mod tests {
         assert_eq!(found, "a recovery finds a checkpoint");
     }
 
-    /// Before there is a checkpoint nothing is held: commits made as the first is taken write over its pages, and it is
-    /// published, and the next has it before it.
+    /// With nothing held before there is a checkpoint, commits made as the first is taken write over its pages, and it
+    /// is published, and the next has it before it.
     #[test]
     fn the_first_checkpoint_not_held_as_it_is_taken_is_published_written_over() {
-        let found = refused_or_wrong(|rules| rules.the_first_is_held_as_it_is_taken = false, RUN);
+        let found = refused_or_wrong(|rules| rules.every_commit_is_held_before_the_first = false, RUN);
         assert_ne!(found, "holds");
         assert!(
             ["a recovery finds a checkpoint", "no recovery starts from what is written over"].contains(&found.as_str())

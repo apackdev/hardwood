@@ -2223,10 +2223,6 @@ impl<S: System> Hold<S> {
             let copy = hold.ready()?;
             hold.end_the_gone_s_leases()?;
             hold.write_again(&copy)?;
-            // Before there is a checkpoint nothing is held, and what commits are given meanwhile could be its pages.
-            if hold.lock.first_noted() == Seq::NONE {
-                hold.lock.store_first_noted(copy.committed);
-            }
             Ok(copy)
         })?;
         let Some(noted) = noted else { return Ok(None) };

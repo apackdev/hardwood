@@ -22,7 +22,7 @@
 //! | 48 | where the durable number's record ends, as the journal's tail was when that number was noted: the segment in the top 24 bits and how far into it in the low 40; zero for the head of segment 0 |
 //! | 49 | where the newest checkpoint's commit's record ends, as word 48 is laid out |
 //! | 50 | where the record of the commit of the checkpoint before it ends |
-//! | 51 | the first commit a checkpoint was noted to be taken of, or zero for none |
+//! | 51 | no one's: it noted the first commit a checkpoint was taken of, before every commit was held until one is published |
 //! | 52 | which of the 64 entries are leased, a bit each |
 //! | 53 ..= 244 | the entries, three words each: whose, its extent's first page, and how many pages |
 //! | 245 | the membership word: added to by one by a process that makes a block of reader slots, before any slot in it is marked, and by one that forgets another's own lock file; set nowhere else, so it only grows |
@@ -82,8 +82,8 @@ pub const WAKE: usize = 47;
 const DURABLE_AT: usize = 48;
 const CHECKPOINT_AT: usize = 49;
 const PREVIOUS_AT: usize = 50;
-/// The first commit a checkpoint was noted to be taken of.
-const FIRST: usize = 51;
+// Word 51 is no one's: it noted the first commit a checkpoint was taken of, held while nothing else was, and every
+// commit is held until one is published now.
 const LEASED: usize = 52;
 const ENTRIES: usize = 53;
 /// How many extents may be leased at once.
@@ -454,17 +454,6 @@ impl<S: Shared> LockFile<S> {
     pub fn store_checkpoints(&self, newest: Seq, previous: Seq) {
         self.shared.store(PREVIOUS, u64::from_le_bytes(previous.to_bytes()));
         self.shared.store(CHECKPOINT, u64::from_le_bytes(newest.to_bytes()));
-    }
-
-    /// The first commit a checkpoint was noted to be taken of since the lock file was laid out: what is held until one
-    /// is published.
-    pub fn first_noted(&self) -> Seq {
-        Seq::from_bytes(self.shared.load(FIRST).to_le_bytes())
-    }
-
-    /// Store the first commit a checkpoint is to be taken of.
-    pub fn store_first_noted(&self, seq: Seq) {
-        self.shared.store(FIRST, u64::from_le_bytes(seq.to_bytes()));
     }
 
     /// The entries that are leased: each entry's place, whose it is, and its extent.
