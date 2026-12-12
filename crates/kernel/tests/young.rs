@@ -3,8 +3,7 @@
 //! the commit that stopped using it with the top bit of that number set, and the noted word holds a commit a
 //! checkpoint is being taken of.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use hardwood_format::seq::Seq;
 use hardwood_kernel::commit::{Error, Hold};
@@ -148,36 +147,52 @@ fn an_epoch_of_two_to_the_thirty_one_is_refused() {
 
 /// A checkpointer in another process notes its commit and syncs its tree outside the writer lock, while a writer
 /// rewrites every row, commit after commit. The pages of the noted commit, born after the newest checkpoint, are held by
-/// the noted word: none is given out while the checkpointer syncs, and a recovery that can stand on nothing older than
-/// what it published, the one before written over, reads it whole.
+/// the noted word: none is given out while the checkpointer syncs, and a recovery after a power loss that can stand on
+/// nothing older than what it published, the one before written over, reads it whole.
 #[test]
 fn a_checkpoint_being_taken_in_another_process_holds_the_tree_it_syncs() {
-    let reached = Arc::new(AtomicU32::new(0));
+    let mut reached = 0;
     for seed in 0..48 {
         let (machine, mut hold) = made(1);
         settled(&mut hold);
         let before = hold.lock_file().root().expect("a root").0.get();
         rewrite(&mut hold, 2);
         drop(hold);
+        let commits = Arc::new(Mutex::new(Vec::new()));
+        let taken = Arc::new(Mutex::new(None));
         let writer: Part = Box::new({
-            let reached = Arc::clone(&reached);
+            let commits = Arc::clone(&commits);
             move |process: &mut Process| {
                 let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
                 for n in 0..8 {
-                    rewrite(&mut hold, 3 + n);
-                    if hold.lock_file().noted_word() != Seq::NONE {
-                        reached.fetch_add(1, Ordering::Relaxed);
-                    }
+                    let seq = rewrite(&mut hold, 3 + n);
+                    commits.lock().expect("one at a time").push((seq, hold.lock_file().checkpoints().0));
                 }
                 hold.sync().expect("it is synced");
             }
         });
-        let checkpointer: Part = Box::new(|process: &mut Process| {
-            let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
-            hold.checkpoint().expect("it is taken");
+        let checkpointer: Part = Box::new({
+            let taken = Arc::clone(&taken);
+            move |process: &mut Process| {
+                let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
+                *taken.lock().expect("one at a time") = hold.checkpoint().expect("it is taken");
+            }
         });
         let outcome = schedule::run(&machine, seed, Deaths::None, vec![writer, checkpointer]);
         assert!(outcome.ended.values().all(|ended| *ended == Ended::Finished), "seed {seed}: {:?}", outcome.ended);
+        // Two commits or more after the one taken, made before it was published: the first stops using its pages,
+        // the second is given what the first let go.
+        if let Some(taken) = *taken.lock().expect("it is done") {
+            reached += u32::from(
+                commits
+                    .lock()
+                    .expect("it is done")
+                    .iter()
+                    .filter(|(seq, newest)| *seq > taken && *newest < taken)
+                    .count()
+                    >= 2,
+            );
+        }
         // The checkpoint before the one published is written over, so a recovery stands on what was published or on
         // nothing.
         let mut lies = machine.process();
@@ -185,6 +200,7 @@ fn a_checkpoint_being_taken_in_another_process_holds_the_tree_it_syncs() {
         data.write(before * u64::from(PAGE) + 64, &[0x5A; 32]).expect("it is written");
         data.sync().expect("it is synced");
         machine.kill(lies.me());
+        machine.restart(seed);
         let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it stands on what was published");
         again.catch_up().expect("it follows");
         for key in 0..60u8 {
@@ -192,9 +208,5 @@ fn a_checkpoint_being_taken_in_another_process_holds_the_tree_it_syncs() {
             assert_eq!(value.as_deref(), Some(&[10; 300][..]), "seed {seed}, row {key}");
         }
     }
-    assert!(
-        reached.load(Ordering::Relaxed) > 8,
-        "{} commits made while a checkpoint was noted",
-        reached.load(Ordering::Relaxed)
-    );
+    assert!(reached > 8, "{reached} seeds of two commits or more while a checkpoint was being taken");
 }
