@@ -415,7 +415,11 @@ impl<F: File> Db<F> {
                 self.parts(child, level)?
             }
         };
-        left.freed.push((page, 1));
+        if self.young_after.is_some_and(|after| child.stamp > after) {
+            left.young.push((page, 1));
+        } else {
+            left.freed.push((page, 1));
+        }
         for spill in spills.iter().filter(|spill| !had.carried.contains(&spill.page.get())) {
             // Of a value appended to, the runs it keeps stay, and of the last of them, all but the page it copied.
             for (first, pages) in self.extents(spill)? {
@@ -1430,7 +1434,7 @@ impl<F: File> Db<F> {
                 }
             }
         }
-        let Left { freed, dropped, live } = self.left(write, &catalog, &rests)?;
+        let Left { freed, young, dropped, live } = self.left(write, &catalog, &rests)?;
         // What it linked and then took away, put over or dropped is free at once: nothing ever read it.
         let size = self.store.page_size() as u64;
         for done in &write.done {
@@ -1472,6 +1476,7 @@ impl<F: File> Db<F> {
             .chain(plan.passed)
             .chain(write.passed.iter().copied())
             .for_each(|run| self.space.queue(number, run));
+        young.into_iter().for_each(|run| self.space.queue_young(number, run));
         // What the write spilled and no longer reaches was never known to anyone else: it is free now. So is what it
         // took of its own and names in no plant or link; what a plant names is had as a tree of the commit before is,
         // and what a link names and no longer reaches was given back above.

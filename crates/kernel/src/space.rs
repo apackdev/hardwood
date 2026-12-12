@@ -50,7 +50,22 @@ pub struct Space {
     looked: Looked,
     /// Of those, how many it looked at to make free what waited: [`Space::released`].
     released: Looked,
+    /// Of what waits, what was born after every checkpoint held, by the commit that stopped using it: free once no
+    /// reader holds that commit (scratch).
+    young: Young,
 }
+
+/// What waits that no checkpoint's tree names. Not what the space is, as a commit says it.
+#[derive(Clone, Default, Debug)]
+struct Young(BTreeMap<u64, Vec<Extent>>);
+
+impl PartialEq for Young {
+    fn eq(&self, _: &Young) -> bool {
+        true
+    }
+}
+
+impl Eq for Young {}
 
 /// A count of the extents a space has looked at: each one an operation reads of its free extents, of those held out,
 /// of those a commit says are free, or of those waiting, whether it then changes it or not. It is not what the space
@@ -95,6 +110,8 @@ enum Step {
     Queued(u64),
     /// Everything that waited under a commit stopped waiting.
     Released(u64, Vec<Extent>),
+    /// Some of what waited under a commit stopped waiting.
+    ReleasedSome(u64, Vec<Extent>),
     /// The space was said: what changed before.
     Said(Changed),
 }
@@ -446,8 +463,57 @@ impl Space {
         }
     }
 
+    /// Have pages wait that `commit` stopped using and that no checkpoint's tree names.
+    pub fn queue_young(&mut self, commit: u64, extent: Extent) {
+        if extent.1 > 0 {
+            self.queue(commit, extent);
+            self.young.0.entry(commit).or_default().push(extent);
+        }
+    }
+
+    /// Make free what waits that no checkpoint's tree names, of every commit up to `oldest`, the oldest a reader holds.
+    pub fn release_young(&mut self, oldest: u64) {
+        let commits: Vec<u64> = self.young.0.range(..=oldest).map(|(commit, _)| *commit).collect();
+        for commit in commits {
+            let young: BTreeSet<Extent> = self.young.0.remove(&commit).unwrap_or_default().into_iter().collect();
+            let Some(under) = self.queued.get_mut(&commit) else { continue };
+            let mut gone = Vec::new();
+            under.retain(|extent| {
+                let young = young.contains(extent);
+                if young {
+                    gone.push(*extent);
+                }
+                !young
+            });
+            if under.is_empty() {
+                self.queued.remove(&commit);
+            }
+            if gone.is_empty() {
+                continue;
+            }
+            self.look(gone.len() as u64);
+            let pages: u64 = gone.iter().map(|(_, pages)| pages).sum();
+            let left = self.queued_pages.get_mut(&commit).expect("what waits is counted");
+            *left -= pages;
+            if *left == 0 {
+                self.queued_pages.remove(&commit);
+            }
+            for &extent in &gone {
+                self.wait((commit, extent), false);
+            }
+            self.step(Step::ReleasedSome(commit, gone.clone()));
+            for extent in gone {
+                self.give(extent);
+            }
+            if !self.leased.is_empty() {
+                self.hold_out_again();
+            }
+        }
+    }
+
     /// Make free what every commit up to `oldest` stopped using, `oldest` being the oldest commit anything holds.
     pub fn release(&mut self, oldest: u64) {
+        self.young.0.retain(|commit, _| *commit > oldest);
         while let Some(entry) = self.queued.first_entry().filter(|entry| *entry.key() <= oldest) {
             let (commit, extents) = entry.remove_entry();
             self.look(extents.len() as u64);
@@ -712,6 +778,12 @@ impl Space {
                         self.wait((commit, extent), true);
                     }
                     self.queued.insert(commit, extents);
+                }
+                Step::ReleasedSome(commit, extents) => {
+                    for &extent in &extents {
+                        self.wait((commit, extent), true);
+                    }
+                    self.queued.entry(commit).or_default().extend(extents);
                 }
                 Step::Said(changed) => self.changed = changed,
             }

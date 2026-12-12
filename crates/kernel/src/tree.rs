@@ -944,6 +944,10 @@ pub struct Db<F: File> {
     /// The oldest commit held from outside this process, if any is: the checkpoint before the newest, which a
     /// recovery may have to start from.
     floor: Option<Seq>,
+    /// The newest checkpoint held or noted, after which a page is born in no checkpoint's tree (scratch).
+    young_after: Option<Seq>,
+    /// The oldest commit a reader of another process holds (scratch).
+    young_floor: Option<Seq>,
     /// How many pages' worth a write has in memory before it spills it.
     bound: usize,
     /// What reads have touched, if they are being tracked.
@@ -1108,6 +1112,8 @@ impl Had {
 #[derive(Default, Debug)]
 struct Left {
     freed: Vec<Extent>,
+    /// Of what it frees, the pages born after every checkpoint held (scratch).
+    young: Vec<Extent>,
     dropped: Vec<(Child, u8)>,
     /// The pages the write spilled that its trees still reach.
     live: BTreeSet<u64>,
@@ -1392,6 +1398,8 @@ impl<F: File> Db<F> {
             met_settled_away: 0,
             neighbours_read: 0,
             floor: None,
+            young_after: None,
+            young_floor: None,
             bound: BOUND,
             tracking: None,
             abandoned: false,
@@ -1883,6 +1891,8 @@ impl<F: File> Db<F> {
         let held = self.held.values().map(|at| self.commits[*at].seq).min();
         let oldest = [held, self.floor, Some(newest)].into_iter().flatten().min().unwrap_or(newest);
         self.space.release(key(oldest));
+        let young = [held, self.young_floor, Some(newest)].into_iter().flatten().min().unwrap_or(newest);
+        self.space.release_young(key(young));
     }
 
     /// How many pages wait to be given out again that no reader holds, `oldest` being the oldest commit a reader
@@ -1907,6 +1917,13 @@ impl<F: File> Db<F> {
     /// checkpoint before the newest, which a recovery may start from, is held so. None holds nothing back.
     pub fn hold_back(&mut self, floor: Option<Seq>) {
         self.floor = floor;
+    }
+
+    /// Say after which commit a page is born in no checkpoint's tree, and the oldest commit another process's reader
+    /// holds (scratch). None after holds every page to the checkpoint before the newest.
+    pub fn hold_young(&mut self, after: Option<Seq>, readers: Option<Seq>) {
+        self.young_after = after;
+        self.young_floor = readers;
     }
 
     /// Give up the write that is open, and everything it did.

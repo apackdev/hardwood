@@ -1760,6 +1760,9 @@ impl<S: System> Hold<S> {
             .or_else(|| Some(self.lock.first_noted()).filter(|first| *first != Seq::NONE));
         let floor = [checkpoint, readers].into_iter().flatten().min();
         self.tree.hold_back(floor);
+        let (newest_checkpoint, _) = self.lock.checkpoints();
+        let after = [newest_checkpoint, self.lock.first_noted()].into_iter().filter(|seq| *seq != Seq::NONE).max();
+        self.tree.hold_young(after, readers);
         Ok(())
     }
 
