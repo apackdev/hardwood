@@ -211,7 +211,11 @@ fn a_page_born_since_the_newest_checkpoint_is_kept_for_the_readers_in_other_proc
         for (_, seq, asked) in answered {
             let Some(rows) = left.get(&seq) else { continue };
             match asked {
-                Asked::Get(_, Err(Error::Expired)) | Asked::Scan(_, Err(Error::Expired)) => {}
+                // An even seed's lease outlives every reader: nothing it reads is refused, so a page given out under
+                // a reader in another process is read or refused as damaged, and fails here.
+                Asked::Get(_, Err(Error::Expired)) | Asked::Scan(_, Err(Error::Expired)) => {
+                    assert!(!seed.is_multiple_of(2), "seed {seed}: refused under a lease that does not run out");
+                }
                 Asked::Get(k, Ok(value)) => {
                     assert_eq!(value.as_ref(), rows.get(&k), "seed {seed}: {k:?} at {seq:?}");
                     reads += 1;
