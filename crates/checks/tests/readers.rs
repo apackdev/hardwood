@@ -43,8 +43,9 @@ fn key(n: u64) -> Vec<u8> {
 }
 
 /// Run one seed: what each read answered, with the commit it was of and the number its slot held, and what each
-/// commit left. The writer takes a checkpoint one step in `checkpoints`.
-fn run(seed: u64, checkpoints: u64) -> Ran {
+/// commit left. The writer takes a checkpoint one step in `checkpoints`, and with `forget` a reader reads every page
+/// from the file at every read, held to its checksum, where it would keep what it read before.
+fn run(seed: u64, checkpoints: u64, forget: bool) -> Ran {
     let machine = Machine::new();
     let mut maker = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
     let mut rows = Rows::new();
@@ -133,15 +134,24 @@ fn run(seed: u64, checkpoints: u64) -> Ran {
                     let asked = if drawn.once_in(3) {
                         let from = key(drawn.below(KEYS));
                         let range = (Bound::Included(from.clone()), Bound::Unbounded);
-                        let read =
-                            snapshot.read(|db| db.scan(hardwood_kernel::tree::At::Newest, TREE, &range, false, 8));
+                        let read = snapshot.read(|db| {
+                            if forget {
+                                db.forget();
+                            }
+                            db.scan(hardwood_kernel::tree::At::Newest, TREE, &range, false, 8)
+                        });
                         Asked::Scan(
                             from,
                             read.map(|found| found.into_iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect()),
                         )
                     } else {
                         let k = key(drawn.below(KEYS));
-                        let read = snapshot.read(|db| db.get(hardwood_kernel::tree::At::Newest, TREE, &k));
+                        let read = snapshot.read(|db| {
+                            if forget {
+                                db.forget();
+                            }
+                            db.get(hardwood_kernel::tree::At::Newest, TREE, &k)
+                        });
                         Asked::Get(k, read)
                     };
                     into.lock().expect("held").push((snapshot.held(), snapshot.seq(), asked));
@@ -167,7 +177,7 @@ fn every_read_is_of_its_snapshot_or_refused_and_never_of_a_page_reused() {
     // load, a turn or two apart: about one seed in twelve reaches one, and seeds 0 to 39 none once a snapshot maps
     // nothing (R4). Two hundred reach it in sixteen.
     for seed in 0..200 {
-        let (answered, left, ended, _) = run(seed, 2);
+        let (answered, left, ended, _) = run(seed, 2, false);
         deaths += ended.iter().filter(|ended| matches!(ended, Ended::Died(_))).count();
         for (held, seq, asked) in answered {
             assert!(held <= seq, "seed {seed}: a slot holding {held:?} read {seq:?}");
@@ -199,14 +209,14 @@ fn every_read_is_of_its_snapshot_or_refused_and_never_of_a_page_reused() {
 }
 
 /// The same with a checkpoint one step in twelve, so that what a snapshot reads was born since the newest checkpoint
-/// for many commits after it and waits young (young pages): only the readers' slots keep it, and every read is of its
-/// snapshot or refused.
+/// for many commits after it and waits young (young pages): only the readers' slots keep it. Each read reads its pages
+/// from the file, so that one given out under it would be read, and every read is of its snapshot.
 // holds: reclaim.young-waits-for-readers-alone
 #[test]
 fn a_page_born_since_the_newest_checkpoint_is_kept_for_the_readers_in_other_processes() {
     let (mut reads, mut young) = (0, 0);
     for seed in 0..120 {
-        let (answered, left, _, given) = run(seed, 12);
+        let (answered, left, _, given) = run(seed, 12, true);
         young += given;
         for (_, seq, asked) in answered {
             let Some(rows) = left.get(&seq) else { continue };
