@@ -545,6 +545,7 @@ mod tests {
             .always("no page is written over while held", holds::no_page_is_written_over_while_held)
     }
 
+    // holds: reclaim.young-waits-for-readers-alone
     #[test]
     fn a_young_page_is_given_out_again_and_nothing_held_is_written_over() {
         let report = safety(&RUN)
@@ -612,6 +613,7 @@ mod tests {
     }
 
     /// The same with the guard: two checkpointers and a plant hold.
+    // holds: reclaim.young-waits-for-readers-alone
     #[test]
     fn two_checkpointers_and_a_plant_hold() {
         let report = safety(&Young { plants: 1, ..TWO }).run();
@@ -621,6 +623,7 @@ mod tests {
 
     /// Two checkpointers at once: one takes the commit before, the other a later one, and every young page waits
     /// for what either would publish.
+    // holds: reclaim.young-waits-for-readers-alone
     #[test]
     fn two_checkpoints_taken_at_once_hold_what_each_would_publish() {
         let report = safety(&TWO)

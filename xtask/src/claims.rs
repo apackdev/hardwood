@@ -81,6 +81,18 @@ const CLAIMS: &[Claim] = &[
         &[by(0, Model), by(2, Sim)],
     ),
     claim(
+        "reclaim.young-waits-for-readers-alone",
+        "A page born after the newest checkpoint, after the commit a checkpoint is being taken of and after every plant \
+         no checkpoint at or past it is published since, is given out again once no reader, root kept or newest \
+         commit holds it, and is not counted among the pages that force a checkpoint.",
+        &[by(2, Model), by(2, Sim)],
+    ),
+    claim(
+        "epoch.below-the-young-bit",
+        "No epoch of `1 << 31` or after is begun, so no commit's number has the bit that says a page waits young.",
+        &[by(2, Sim)],
+    ),
+    claim(
         "stamp.covers-change",
         "Where `changed_since(range, S)` says no, the range holds what it held at snapshot S, across leaf removal, \
          range delete and root swap.",

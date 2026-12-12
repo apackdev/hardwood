@@ -21,6 +21,8 @@ mod counted;
 mod crash;
 #[path = "damage.rs"]
 mod damage;
+#[path = "epochs.rs"]
+mod epochs;
 #[path = "expired.rs"]
 mod expired;
 #[path = "feed.rs"]

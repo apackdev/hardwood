@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use hardwood_format::seq::Seq;
-use hardwood_kernel::commit::{Error, Hold};
+use hardwood_kernel::commit::Hold;
 use hardwood_kernel::journal::LEAST;
 use hardwood_kernel::space::YOUNG;
 use hardwood_kernel::system::{File, System};
@@ -126,23 +126,6 @@ fn young_pages_force_no_checkpoint() {
         hold.tree().space().queued().filter(|(at, _)| at & YOUNG == 0).map(|(_, (_, pages))| pages).sum();
     assert_eq!(hold.tree().waiting(None), counted);
     drop(reader);
-}
-
-/// A database has `1 << 31` epochs: a commit's number never has the top bit of its epoch, which says a page waiting
-/// under it is young. The last is made and written in; the one after it, which a recovery has pending, is refused.
-#[test]
-fn an_epoch_of_two_to_the_thirty_one_is_refused() {
-    let machine = Machine::new();
-    let refused = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1 << 31).map(|_| ());
-    assert_eq!(refused, Err(Error::EpochsSpent));
-    let (machine, mut hold) = made((1 << 31) - 1);
-    rewrite(&mut hold, 1);
-    hold.sync().expect("it is synced");
-    drop(hold);
-    machine.restart(0);
-    let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers");
-    let write = again.transact(|db| db.put(b"t", b"k", b"v").map(|_| ())).map(|_| ());
-    assert_eq!(write, Err(Error::EpochsSpent));
 }
 
 /// A checkpointer in another process notes its commit and syncs its tree outside the writer lock, while a writer
