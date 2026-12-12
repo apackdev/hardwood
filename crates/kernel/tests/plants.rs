@@ -494,3 +494,48 @@ fn a_load_whose_sync_fails_poisons_the_session() {
     assert_eq!(one.loaded(&mut loading), Err(Error::Poisoned));
     assert!(one.lock_file().generation().poisoned);
 }
+
+/// A planted tree put over whole before the first checkpoint, and commits after the checkpoint: the one checkpoint does
+/// not verify, and a recovery replays from the empty database the whole journal, which the first checkpoint trims
+/// nothing of, the plant among it. Holding the newest checkpoint where there is none before it gave the planted pages
+/// out to the commits after it, and the replayed plant read them: `NotTheChild` (found in review of #428).
+#[test]
+fn a_planted_tree_put_over_before_the_first_checkpoint_is_replayed_from_the_empty_database() {
+    let machine = Machine::new();
+    let mut one = made(&machine);
+    let tree_rows = rows(7, 400, 0);
+    let (_loading, planted) = loaded(&mut one, &tree_rows);
+    let planted = planted.expect("it has rows");
+    plant(&mut one, b"t", &planted).expect("it is planted");
+    one.sync().expect("it is made durable");
+    // Every row put over: the planted pages are what the commit stops using.
+    let over: Rows = tree_rows.keys().map(|key| (key.clone(), vec![0xEE; 40])).collect();
+    one.transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
+        .expect("it is committed");
+    one.checkpoint().expect("it is taken");
+    let root = one.lock_file().root().map_or(0, |(page, _)| page.get());
+    // Commits after the checkpoint, given what is free.
+    for n in 0..6u8 {
+        one.transact(|db| {
+            (0..200u16).try_for_each(|k| db.put(b"u", &[n, (k >> 8) as u8, k as u8], &[n; 30]).map(|_| ()))
+        })
+        .expect("it is committed");
+    }
+    one.sync().expect("it is made durable");
+    let me = one.system().me();
+    drop(one);
+    machine.kill(me);
+    for (lock, of) in machine.held_by_the_dead() {
+        machine.let_go(lock, of);
+    }
+    // The one checkpoint's root is written over: a recovery has the empty database and the whole journal.
+    let mut lies = machine.process();
+    let mut data = lies.data().expect("there is data");
+    data.write(root * PAGE + 64, &[0x5A; 32]).expect("it is written");
+    data.sync().expect("it is synced");
+    let number = lies.me();
+    drop((data, lies));
+    machine.kill(number);
+    let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it is recovered");
+    assert_eq!(read(&mut opened, b"t"), Some(over), "the tree as it was put over");
+}

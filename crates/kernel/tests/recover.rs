@@ -143,8 +143,8 @@ fn a_newest_checkpoint_that_does_not_verify_is_passed_over_for_the_one_before() 
     let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it falls back");
     assert_eq!(opened.lock_file().committed(), last);
     assert_eq!(rows(&mut opened), each[&last]);
-    assert_eq!(opened.lock_file().checkpoints(), (first, Seq::NONE));
-    assert_eq!(opened.lock_file().checkpoint_places(), (first_at, Place::head(0)));
+    assert_eq!(opened.lock_file().checkpoints(), (first, first));
+    assert_eq!(opened.lock_file().checkpoint_places(), (first_at, first_at));
     let third = opened.checkpoint().expect("it is taken").expect("there is something newer");
     assert_eq!(opened.lock_file().checkpoints(), (third, first));
 }

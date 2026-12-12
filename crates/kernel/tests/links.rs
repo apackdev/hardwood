@@ -290,9 +290,9 @@ fn a_recovery_with_the_attached_keeps_what_was_linked() {
     assert_eq!(read(&mut one, b"k"), Some(value(1, 30_000)));
 }
 
-/// A linked value put again, or taken away, is free once nothing holds the commit that stopped using it: before any
-/// checkpoint every commit is held, the empty database a recovery replays from, and once one is taken of that commit
-/// or a later one, the next commit frees it.
+/// A linked value put again, or taken away, is free once nothing holds the commit that stopped using it: until a
+/// checkpoint is published before the newest every commit is held, the empty database a recovery replays from, and once
+/// the one before the newest is of that commit or a later one, the next commit frees it.
 #[test]
 fn a_linked_value_put_again_is_free_in_its_turn() {
     let machine = Machine::new();
@@ -306,6 +306,9 @@ fn a_linked_value_put_again_is_free_in_its_turn() {
     assert!(!within(&free(&mut one), &spill), "held with no checkpoint");
     one.checkpoint().expect("it is taken");
     put(&mut one, 2, 3, 10);
+    assert!(!within(&free(&mut one), &spill), "held with one checkpoint");
+    one.checkpoint().expect("it is taken");
+    put(&mut one, 3, 4, 10);
     assert!(within(&free(&mut one), &spill));
 }
 
