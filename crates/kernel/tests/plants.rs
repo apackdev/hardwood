@@ -725,6 +725,9 @@ fn a_plant_replayed_is_held_by_the_replay_and_by_the_session_after_it() {
         one.checkpoint().expect("it is taken");
         others(&mut one, 10);
         one.checkpoint().expect("it is taken");
+        // Commits after the newest checkpoint, so that the load begins after it and its pages are stamped after it:
+        // young by their stamp alone.
+        others(&mut one, 15);
         let tree_rows = rows(13, 400, 0);
         let (_loading, planted) = loaded(&mut one, &tree_rows);
         plant(&mut one, b"t", &planted.expect("it has rows")).expect("it is planted");
