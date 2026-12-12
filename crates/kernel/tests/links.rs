@@ -436,3 +436,41 @@ fn values_that_lie_side_by_side_are_linked_in_one_write() {
     assert_eq!(read(&mut one, b"earlier"), Some(value(1, first)));
     assert_eq!(read(&mut one, b"later"), Some(value(2, second)));
 }
+
+/// A lease is given pages a commit let go young, born after the newest checkpoint, and the value filled there is linked
+/// in the very next commit (hardwood-performance, in review of young pages). A recovery after a power loss replays the
+/// commits since the newest checkpoint and finds young what the session did: the extent is free to it as the link is
+/// replayed, and the value reads as it was filled.
+#[test]
+fn a_lease_given_pages_let_go_young_is_linked_in_the_next_commit_and_replayed() {
+    let len = 3 * PAGE as usize;
+    let mut reached = 0;
+    for seed in 0..8 {
+        let machine = Machine::new();
+        let mut one = made(&machine);
+        for round in 0..2u8 {
+            for n in 0..20 {
+                put(&mut one, n, round, 900);
+            }
+            one.checkpoint().expect("it is taken");
+        }
+        // What is free once the newest checkpoint is taken: what is free after, below the end, was let go young.
+        let checkpointed = free(&mut one);
+        for round in 2..4u8 {
+            for n in 0..20 {
+                put(&mut one, n, round, 900);
+            }
+        }
+        let end = one.tree().store().end();
+        let (_lease, spill) = staged(&mut one, 1, len);
+        reached += u32::from(spill.page.get() + 3 <= end && !within(&checkpointed, &spill));
+        link(&mut one, b"k", spill).expect("it is linked");
+        one.sync().expect("it is synced");
+        closed(&machine, one);
+        machine.restart(seed);
+        let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it is replayed");
+        assert_eq!(read(&mut again, b"k"), Some(value(1, len)), "seed {seed}");
+        assert!(!within(&free(&mut again), &spill), "seed {seed}");
+    }
+    assert_eq!(reached, 8, "leases given pages let go young");
+}

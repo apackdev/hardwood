@@ -210,3 +210,26 @@ fn a_checkpoint_being_taken_in_another_process_holds_the_tree_it_syncs() {
     }
     assert!(reached > 8, "{reached} seeds of two commits or more while a checkpoint was being taken");
 }
+
+/// A root kept reads what it read as it was kept: the young pages commits after it stop using wait for it, are not
+/// given out while it is kept, and are given out once it is let go.
+#[test]
+fn a_root_kept_holds_the_young_pages_it_reads() {
+    let (_machine, mut hold) = made(1);
+    settled(&mut hold);
+    let kept_at = rewrite(&mut hold, 2);
+    let kept = hold.tree().hold();
+    for n in 0..6 {
+        rewrite(&mut hold, 3 + n);
+    }
+    for key in 0..60u8 {
+        let value = hold.tree().get(At::Held(kept), b"t", &[key]).expect("it is read");
+        assert_eq!(value.as_deref(), Some(&[2; 300][..]), "row {key}");
+    }
+    let after = young(&mut hold).into_iter().filter(|(at, _)| *at > key(kept_at)).map(|(at, _)| at).min();
+    hold.tree().let_go(kept).expect("it is let go");
+    rewrite(&mut hold, 9);
+    rewrite(&mut hold, 10);
+    let left = after.expect("something waits young for it");
+    assert!(young(&mut hold).iter().all(|(at, _)| *at > left), "free once it is let go");
+}
