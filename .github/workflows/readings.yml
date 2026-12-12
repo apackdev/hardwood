@@ -24,11 +24,12 @@ jobs:
   read:
     # Apple Silicon: the system `os.barrier-fsync-cost.macos` and `page.size` are claims about.
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Build
         run: cargo build --release -p hardwood-measure
       - name: Wait for the build's load to pass
@@ -45,7 +46,18 @@ jobs:
         env:
           READING: ${{ inputs.reading }}
           LOADED: ${{ inputs.loaded && '--loaded' || '' }}
-        run: cargo run --release -p hardwood-measure -- "$READING" --record $LOADED
+        run: |
+          # Scratch: master's placement, the cursor's (scratch/placement-cursor ce3d94f), and master's again.
+          cargo build --release -p hardwood-measure
+          cp target/release/hardwood-measure ./measure-master
+          git fetch origin scratch/placement-cursor
+          git diff 6de28a4 ce3d94f -- crates/kernel/src | git apply
+          cargo build --release -p hardwood-measure
+          cp target/release/hardwood-measure ./measure-cursor
+          for turn in master cursor master; do
+            echo "ROW ==== turn: $turn"
+            "./measure-$turn" "$READING" $LOADED || true
+          done
       - name: Print the records
         if: always()
         run: |

@@ -78,6 +78,9 @@ pub struct Handle {
     asked: AtomicU64,
 }
 
+/// Scratch, never merged: the 4 KiB pages written to a file over 64 MiB since its last sync.
+static SCRATCH_WRITTEN: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
 impl Handle {
     /// Grow a file whose length is `file` to `len`: never shorter, and nothing done where it is that long already.
     fn grow_known(&mut self, file: u64, len: u64) -> Result<(), Fault> {
@@ -193,6 +196,11 @@ impl system::File for Handle {
         if !within && let Some(past) = Fault::past_the_end(at, bytes.len(), self.len()) {
             return Err(past);
         }
+        if self.known.load(Ordering::Acquire) > 64 << 20
+            && let Ok(mut written) = SCRATCH_WRITTEN.lock()
+        {
+            written.extend((at / 4096)..(at + bytes.len() as u64).div_ceil(4096));
+        }
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }
 
@@ -226,10 +234,30 @@ impl system::File for Handle {
     }
 
     fn sync(&mut self) -> Result<(), Fault> {
-        if !self.syncs {
-            return Ok(());
+        // Scratch, never merged: a file over 64 MiB is the data file, and a sync of it a checkpoint's.
+        let big = self.known.load(Ordering::Acquire) > 64 << 20;
+        let mut pages = Vec::new();
+        if big && let Ok(mut written) = SCRATCH_WRITTEN.lock() {
+            pages = std::mem::take(&mut *written);
         }
-        self.file.sync_all().map_err(|error| fault(&error))
+        let writes = pages.len();
+        pages.sort_unstable();
+        pages.dedup();
+        let runs = pages.windows(2).filter(|pair| pair[0] + 1 != pair[1]).count() + usize::from(!pages.is_empty());
+        let mut stretches: Vec<u64> = pages.iter().map(|page| page / 4).collect();
+        stretches.dedup();
+        let began = std::time::Instant::now();
+        let done = if self.syncs { self.file.sync_all().map_err(|error| fault(&error)) } else { Ok(()) };
+        if big {
+            eprintln!(
+                "ROW checkpoint: {writes} page writes, {} distinct, {runs} runs, {} stretches of 16 KiB, the sync {:.1} ms, the file {} bytes",
+                pages.len(),
+                stretches.len(),
+                began.elapsed().as_secs_f64() * 1e3,
+                self.known.load(Ordering::Acquire)
+            );
+        }
+        done
     }
 
     fn syncs(&self) -> bool {
