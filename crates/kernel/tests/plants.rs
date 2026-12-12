@@ -755,3 +755,73 @@ fn a_plant_replayed_is_held_by_the_replay_and_by_the_session_after_it() {
         assert_eq!(read(&mut last, b"t"), Some(over.clone()), "put over first {put_first}, seed {seed}");
     }
 }
+
+/// Two checkpointers in two processes and a writer that plants, in an order drawn from a seed (hardwood-performance's
+/// input, in review): one notes a commit before the plant, the other one at or after it and appends its record, and the
+/// first is published after that record, so the second has nothing to publish. The noted word the second raised holds
+/// the plant still, the published checkpoint being before it: the second lets it go only where what is published is at
+/// or past its commit. The plant put over and the commits after it given what is free, a recovery from the published
+/// checkpoint replays the plant over its own pages.
+#[test]
+fn a_checkpointer_that_finds_an_older_one_published_since_its_record_keeps_its_note() {
+    use hardwood_sim::schedule::{self, Deaths, Ended, Part};
+    use std::sync::{Arc, Mutex};
+    let mut reached = 0;
+    for seed in 0..300 {
+        let machine = Machine::new();
+        let mut one = made(&machine);
+        let others = |hold: &mut Hold<&mut Process>, round: u8| {
+            hold.transact(|db| (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[round; 300]).map(|_| ())))
+                .expect("it is committed")
+                .0
+        };
+        for round in 0..2u8 {
+            one.transact(|db| (0..40u8).try_for_each(|k| db.put(b"u", &[k], &[round; 300]).map(|_| ())))
+                .expect("it is committed");
+            one.checkpoint().expect("it is taken");
+        }
+        drop(one);
+        let tree_rows = rows(17, 400, 0);
+        let over: Rows = tree_rows.keys().map(|key| (key.clone(), vec![0xEE; 40])).collect();
+        let (planted_at, taken) = (Arc::new(Mutex::new(Seq::NONE)), Arc::new(Mutex::new(Vec::new())));
+        let writer: Part = Box::new({
+            let (planted_at, over, tree_rows) = (Arc::clone(&planted_at), over.clone(), tree_rows.clone());
+            move |process: &mut Process| {
+                let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
+                others(&mut hold, 2);
+                let mut loading = hold.begin_load(Layout::default()).expect("the layout is sound");
+                for (key, value) in &tree_rows {
+                    hold.load(&mut loading, key, value).expect("it is loaded");
+                }
+                let planted = hold.loaded(&mut loading).expect("it is sealed").expect("it has rows");
+                let (at, ()) = hold.transact(|db| db.plant(b"t", &planted)).expect("it is planted");
+                *planted_at.lock().expect("one at a time") = at;
+                hold.transact(|db| over.iter().try_for_each(|(key, value)| db.put(b"t", key, value).map(|_| ())))
+                    .expect("it is committed");
+                for round in 3..9u8 {
+                    others(&mut hold, round);
+                }
+                hold.sync().expect("it is synced");
+            }
+        });
+        let checkpointer = |taken: Arc<Mutex<Vec<Option<Seq>>>>| -> Part {
+            Box::new(move |process: &mut Process| {
+                let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it joins");
+                let seq = hold.checkpoint().expect("no sync failed");
+                taken.lock().expect("one at a time").push(seq);
+            })
+        };
+        let parts = vec![writer, checkpointer(Arc::clone(&taken)), checkpointer(Arc::clone(&taken))];
+        let outcome = schedule::run(&machine, seed, Deaths::None, parts);
+        assert!(outcome.ended.values().all(|ended| *ended == Ended::Finished), "seed {seed}: {:?}", outcome.ended);
+        // Reached: one published before the plant is the newest, and the other had nothing to publish.
+        let at = *planted_at.lock().expect("it is done");
+        let newest = joined(&machine).lock_file().checkpoints().0;
+        let taken = taken.lock().expect("it is done").clone();
+        reached += u32::from(newest < at && taken.contains(&None) && taken.iter().flatten().any(|seq| *seq < at));
+        machine.restart(seed);
+        let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers");
+        assert_eq!(read(&mut again, b"t"), Some(over.clone()), "seed {seed}");
+    }
+    assert!(reached > 4, "{reached} seeds where an older checkpoint was published under the other's record");
+}
