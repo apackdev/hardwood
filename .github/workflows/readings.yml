@@ -23,18 +23,26 @@ permissions:
 jobs:
   read:
     # Apple Silicon: the system `os.barrier-fsync-cost.macos` and `page.size` are claims about.
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build
-        run: cargo build --release -p hardwood-measure
       - name: Read
         env:
           READING: ${{ inputs.reading }}
           LOADED: ${{ inputs.loaded && '--loaded' || '' }}
         run: |
-          cargo run --release -p hardwood-measure -- "$READING" $LOADED || true
+          # Scratch: master's rule for a freed page, scratch/young-pages 566c7e0, and master's again.
+          cargo build --release -p hardwood-measure
+          cp target/release/hardwood-measure ./measure-master
+          git fetch origin scratch/young-pages
+          git diff 6de28a4 566c7e0 -- crates | git apply
+          cargo build --release -p hardwood-measure
+          cp target/release/hardwood-measure ./measure-young
+          for turn in master young master; do
+            echo "ROW ==== turn: $turn"
+            "./measure-$turn" "$READING" $LOADED || true
+          done
