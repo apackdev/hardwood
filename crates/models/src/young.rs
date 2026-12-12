@@ -40,6 +40,16 @@
 //! process and every recovery sees. The kernel has to say it with the waiting entry in the space's chain: kept in
 //! one process's memory, a recovery that builds the space from its checkpoint's chain has the page waiting, and a
 //! link replayed claims it while it waits (`staged.rs`, failed by the first trial of the rule, #427).
+//!
+//! Nor is a writer in another process that follows the commits since its own, since the rule leaves it holding
+//! nothing and what it reads safe. It reads the newest commit's tree, which the newest holds, and the space's chain
+//! from the newest page back to the page stamped with its own commit (`docs/design.md`, Space). A page of the chain
+//! in use is never freed; the chain before is freed only by a commit that begins it again, as a whole from nothing,
+//! and a follow back from after that commit stops at its first page and reads the whole, never reaching a page the
+//! chain before had. Every page the follow reads is held to the place, checksum and stamp the page after it names,
+//! so a page given out again would be refused and not believed. What the code owes: a follower last at a commit
+//! before one that begins the chain again, whose chain before has been given out young and written over, follows
+//! and builds the space the newest commit said.
 
 use crate::explore::{Parted, Whole};
 
