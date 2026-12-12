@@ -134,21 +134,14 @@ fn marks<'a>(path: &'a str, text: &'a str) -> impl Iterator<Item = (String, &'a 
 
 /// Where a file is compiled, from the `cfg`s of the `mod` lines on the way to it and its own `#![cfg(..)]`: each
 /// must hold, so more than one is all of them.
-fn only(cfgs: &[String], own: Option<String>) -> Option<String> {
+fn only(cfgs: &[String], own: Vec<String>) -> Option<String> {
     let mut all: Vec<String> = cfgs.to_vec();
-    all.extend(own.filter(|own| !cfgs.contains(own)));
+    all.extend(own.into_iter().filter(|own| !cfgs.contains(own)));
     match all.as_slice() {
         [] => None,
         [one] => Some(one.clone()),
         _ => Some(format!("all({})", all.join(", "))),
     }
-}
-
-/// What a file's own `#![cfg(..)]` has between its brackets, if the file has one and it is not of the checked test
-/// build, which every system runs.
-fn compiled_only(text: &str) -> Option<String> {
-    let inner = text.lines().find_map(|line| line.trim().strip_prefix("#![cfg("))?;
-    Some(inner.strip_suffix(")]")?.trim().to_string()).filter(|cfg| !crate::compiled::checked(cfg))
 }
 
 /// Whether a `cfg` holds on the system this is running on: of the ones a ledger may name.
@@ -194,7 +187,7 @@ impl Found {
 
     /// The marks of one source file that is compiled where `cfgs` hold, by the `mod` lines on the way to it.
     fn source(&mut self, path: &str, text: &str, cfgs: &[String]) {
-        let only = only(cfgs, compiled_only(text));
+        let only = only(cfgs, crate::compiled::own(text));
         for (at, id) in marks(path, text) {
             if id.is_empty() {
                 self.strays.push(format!("{at}: a `{MARK}` line names no claim"));
@@ -607,6 +600,37 @@ mod tests {
             ]
         );
         assert!(found.strays.is_empty(), "{:?}", found.strays);
+    }
+
+    #[test]
+    fn a_file_is_held_only_where_all_of_its_own_cfgs_hold_however_they_are_laid_out() {
+        let lib = "mod spread;\nmod two;\nmod hidden;\n";
+        // An inner `cfg` as rustfmt lays out a long one, and two of them (found by better-lmdb on #431). One in a
+        // comment or in a string at the head of a file is not one.
+        let spread = "#![cfg(all(\n    target_os = \"linux\",\n    target_arch = \"x86_64\"\n))]\n// holds: os.lock\n";
+        let two = "#![cfg(unix)]\n#![cfg(target_os = \"linux\")]\n// holds: os.lock\n";
+        let hidden = "/*\n#![cfg(windows)]\n*/\n#![doc = \"\n#![cfg(windows)]\n\"]\n// holds: os.lock\n";
+        let root = repository(
+            "inner",
+            &[
+                ("crates/probes/Cargo.toml", "[package]\n"),
+                ("crates/probes/src/lib.rs", lib),
+                ("crates/probes/src/spread.rs", spread),
+                ("crates/probes/src/two.rs", two),
+                ("crates/probes/src/hidden.rs", hidden),
+            ],
+        );
+        let found = Found::read(&root).expect("the tree is read");
+        let only: Vec<(&str, Option<&str>)> =
+            found.marks.iter().map(|mark| (mark.path.as_str(), mark.only.as_deref())).collect();
+        assert_eq!(
+            only,
+            [
+                ("crates/probes/src/hidden.rs", None),
+                ("crates/probes/src/spread.rs", Some("all( target_os = \"linux\", target_arch = \"x86_64\" )")),
+                ("crates/probes/src/two.rs", Some("all(unix, target_os = \"linux\")")),
+            ]
+        );
     }
 
     const MODELLED: &[Claim] = &[claim("commit.prefix", &[Need { by: 0, evidence: Evidence::Model }])];

@@ -150,16 +150,7 @@ fn modules(module: &Module, text: &str) -> Vec<Module> {
     };
     let (code, strings) = lexed(text);
     let string = |at: &str| at.trim().strip_prefix('"')?.strip_suffix('"')?.parse::<usize>().ok().map(|n| &strings[n]);
-    // A `cfg` as it was written, each string in it said again.
-    let written = |cfg: &str| {
-        let mut parts = cfg.split('"');
-        let mut out = parts.next().unwrap_or("").to_string();
-        while let (Some(number), Some(rest)) = (parts.next(), parts.next()) {
-            let said = number.parse::<usize>().ok().and_then(|n| strings.get(n)).map_or(number, String::as_str);
-            out.push_str(&format!("\"{said}\"{rest}"));
-        }
-        out
-    };
+    let written = |cfg: &str| written(cfg, &strings);
     let mut modules = Vec::new();
     let mut lines = code.lines().filter(|line| !line.trim().is_empty());
     // What the attributes before a `mod` line say: its `#[path]`, if any, and each `cfg` and `cfg_attr` it is under.
@@ -167,12 +158,7 @@ fn modules(module: &Module, text: &str) -> Vec<Module> {
         (None, Vec::new(), None);
     while let Some(line) = lines.next() {
         if line.starts_with("#[") || line.starts_with("#![") {
-            let mut attribute = line.to_string();
-            while depth(&attribute) > 0 {
-                let Some(more) = lines.next() else { break };
-                attribute.push(' ');
-                attribute.push_str(more.trim());
-            }
+            let attribute = whole(line, &mut lines);
             let Some(inner) = attribute.strip_prefix("#[").and_then(|rest| rest.trim_end().strip_suffix(']')) else {
                 (at, only, otherwise) = (None, Vec::new(), None);
                 continue;
@@ -186,11 +172,13 @@ fn modules(module: &Module, text: &str) -> Vec<Module> {
                 }
             } else if let Some(args) = called(inner, "cfg_attr") {
                 // `cfg_attr(when, what)`: a `path` there reads the module at it where `when` holds and where Rust
-                // looks for it elsewhere; anything else is said as it is, a `cfg` the ledger cannot tell of a system.
+                // looks for it elsewhere. A `cfg` there is said as the whole, one the ledger cannot tell of a system;
+                // anything else leaves where the module is compiled as it was.
                 let (when, what) = args.split_once(',').map_or((args, ""), |(when, what)| (when.trim(), what.trim()));
                 match after_key(what, "path").and_then(string) {
                     Some(path) => otherwise = Some((written(when), path.clone())),
-                    None => only.push(format!("cfg_attr({})", written(args))),
+                    None if what.contains("cfg(") => only.push(format!("cfg_attr({})", written(args))),
+                    None => {}
                 }
             }
             continue;
@@ -222,6 +210,54 @@ fn modules(module: &Module, text: &str) -> Vec<Module> {
         (at, only, otherwise) = (None, Vec::new(), None);
     }
     modules
+}
+
+/// The `cfg`s of a file's own inner attributes, `#![cfg(..)]`, each of which must hold for the file to be compiled,
+/// read as `modules` reads a module's: over lines, past comments and strings. A `#![cfg_attr(..)]` that applies a
+/// `cfg` is said whole, one the ledger cannot tell of a system. One of the checked build is not among them.
+pub fn own(text: &str) -> Vec<String> {
+    let (code, strings) = lexed(text);
+    let mut own = Vec::new();
+    let mut lines = code.lines().filter(|line| !line.trim().is_empty());
+    while let Some(line) = lines.next() {
+        if !line.starts_with("#![") {
+            continue;
+        }
+        let attribute = whole(line, &mut lines);
+        let Some(inner) = attribute.strip_prefix("#![").and_then(|rest| rest.trim_end().strip_suffix(']')) else {
+            continue;
+        };
+        let inner = inner.trim();
+        if let Some(cfg) = called(inner, "cfg").filter(|cfg| !checked(cfg)) {
+            own.push(written(cfg, &strings));
+        } else if let Some(args) = called(inner, "cfg_attr").filter(|args| args.contains("cfg(")) {
+            own.push(format!("cfg_attr({})", written(args, &strings)));
+        }
+    }
+    own.dedup();
+    own
+}
+
+/// An attribute that begins on `line`, on to its closing bracket over however many lines come after it.
+fn whole<'a>(line: &str, lines: &mut impl Iterator<Item = &'a str>) -> String {
+    let mut attribute = line.to_string();
+    while depth(&attribute) > 0 {
+        let Some(more) = lines.next() else { break };
+        attribute.push(' ');
+        attribute.push_str(more.trim());
+    }
+    attribute
+}
+
+/// A `cfg` as it was written, each string `lexed` took from it said again.
+fn written(cfg: &str, strings: &[String]) -> String {
+    let mut parts = cfg.split('"');
+    let mut out = parts.next().unwrap_or("").to_string();
+    while let (Some(number), Some(rest)) = (parts.next(), parts.next()) {
+        let said = number.parse::<usize>().ok().and_then(|n| strings.get(n)).map_or(number, String::as_str);
+        out.push_str(&format!("\"{said}\"{rest}"));
+    }
+    out
 }
 
 /// How many brackets of `text` are open at its end.
@@ -525,6 +561,8 @@ mod after_quote;
 mod either;
 #[cfg_attr(unix, allow(dead_code))]
 mod attributed;
+#[cfg_attr(unix, cfg(target_os = "linux"))]
+mod applied;
 "##;
         let mut files = vec![("crates/z/Cargo.toml", "[package]\n"), ("crates/z/src/lib.rs", lib)];
         for name in [
@@ -544,6 +582,7 @@ mod attributed;
             "win",
             "either",
             "attributed",
+            "applied",
         ] {
             files.push((Box::leak(format!("crates/z/src/{name}.rs").into_boxed_str()), ""));
         }
@@ -562,7 +601,8 @@ mod attributed;
                 ("after_pair.rs", String::new()),
                 ("after_quote.rs", String::new()),
                 ("after_single.rs", String::new()),
-                ("attributed.rs", "cfg_attr(unix, allow(dead_code))".to_string()),
+                ("applied.rs", "cfg_attr(unix, cfg(target_os = \"linux\"))".to_string()),
+                ("attributed.rs", String::new()),
                 ("either.rs", "not(windows)".to_string()),
                 ("lib.rs", String::new()),
                 ("multi.rs", "all( unix, target_os = \"linux\" )".to_string()),
