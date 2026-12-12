@@ -531,6 +531,7 @@ mod attributed;
             "after_char",
             "after_escape",
             "after_lifetime",
+            "after_quote",
             "win",
             "either",
             "attributed",
