@@ -1770,7 +1770,10 @@ And by the function the time is in, whatever called it:
     pages, so a note set early is gone when the page is written, and one set on a page never written matches
     nothing in the file. Left: the sum and the copy, 705 samples, the owner's to decide (plan.md, Owed).
   Those five written are 8.6 ms of 33.5: 24.9 ms, 3.0 of LMDB's, with the 11.7 not yet gone into.
-- **W16. A row that asks for no sync pays for a checkpoint's three syncs.** 14.8% of the door's time in the
+- **W16. A row that asks for no sync pays for a checkpoint's three syncs.** *Read since, by turns on one
+  runner (below, 2026-12-12): neither the bound nor a thread aside moves a row that asks for no sync; what
+  follows is as it was written before those readings, and the journal's second sync is what of it stays
+  unread.* 14.8% of the door's time in the
   unsynced reply is under `Hold::checkpoint_if`: the data file synced (8.8%), and two syncs of the journal, one
   by `Hold::synced` (4.0%) and one by `Journal::sync` under the sync lock (1.9%). The door syncs at a checkpoint
   whether or not anyone waits for a commit, where LMDB opened `MDB_NOSYNC` never syncs. That the door does it is
@@ -1856,8 +1859,9 @@ And by the function the time is in, whatever called it:
     and taken back. Three predictions missed: the appended row faster by a fifth (slower than both), the
     durable rows within a tenth (half), a quarter of the checkpoints still the writer's (none).
   - **Why, by a sample of the writer's thread alone** (run 48969468465): aside, the writer is in `ftruncate`
-    for 59%, 54% and 44% of the reply as the app writes one, the reply appended to and the step, under
-    `Store::room_for`, and in `pwrite` for 14 to 22% where it was 6 to 7. The file is grown 64 pages at a
+    for 59%, 54% and 44% of the samples under the measure's call into the door, on the writer's thread alone
+    (64%, 60% and 50% by the kernel's writer's sum, of the door's own with LMDB's taken out), in the reply as
+    the app writes one, the reply appended to and the step, under `Store::room_for`, and in `pwrite` for 14 to 22% where it was 6 to 7. The file is grown 64 pages at a
     time, and a grow beside a sync of the same file waits the sync out.
   - **And with the grows taken away the row does not move: the writer is paced by the sync whatever it waits
     in** (run 48979594507; four turns: aside, aside with the file grown by a thirty-second of itself at the
@@ -1866,7 +1870,7 @@ And by the function the time is in, whatever called it:
     and grown back, which both sessions had supposed; aside the reply appended to grows the file 853 and 830
     times, and with either change 8 and 15. The reply appended to, nothing synced: 23.38, 25.77, 26.45 and
     32.75 s at the median, 5.89, 5.48, 5.74 and 6.03 of LMDB's; its wall 201, 194, 199 and 257 s and the
-    thread's syncs in it 155, 148, 156 and 203 s, the wall the syncs and some 45 s more in every turn. The
+    thread's syncs in it 155, 148, 156 and 203 s, the wall the syncs and 43 to 54 s more in every turn. The
     reply as the app writes one: 2.37, 1.84, 1.38 and 2.70 s, both changes under both asides. The step:
     nothing. Made durable the reply appended to is 0.30, 0.29, 0.42 and 0.36 of LMDB's, where by the writer it
     read 0.62 and 0.49. The file after the rows is 1.554, 1.755, 1.734 and 1.551 GB: grown ahead it is 13%
@@ -1881,7 +1885,7 @@ And by the function the time is in, whatever called it:
     for no sync at 2.28, 8.15 and 5.93 of LMDB's and the three made durable at 0.62, 0.65 and 0.65.
     `speed.step-and-reply` is not held and no record is written; the rows that keep it are those three.
   - **Found and unowned, the load's:** a load commit writes its own pages many times over as it builds. In one
-    window between two checkpoints of the load (run 48990654608), values 2,284,331 page writes on 65,484
+    window between two checkpoints of the load (run 48990654608), values 2,284,331 page writes on 64,582
     pages, 35 each; leaves 496,212 on 52,362; branches 305,017 on 49,405. No row is a load. The window that
     covers the step rows shows 13.5 writes a page and is the load's too: the measure syncs the journal after the
     load and not the data file, so the load's last three commits fall in it, 1,065,450 of its 1,086,154 page
@@ -1890,8 +1894,9 @@ And by the function the time is in, whatever called it:
   segment synced, and its directory. A reply appended to fills segments quickly, its text and its index values
   being journaled at every flush. It has no piece yet: how large a segment is decides how often.
 
-In the order, both go ahead of W13 and W14 for the reply rows: W16 is 14.8% and a decision of the design before
-it is code; W15 is 12% and code alone, so it is built first.
+In the order, both went ahead of W13 and W14 for the reply rows: W16 was 14.8% and a decision of the design
+before it is code; W15 was 12% and code alone, so it was built first. W16's two pieces are read since and
+neither is built: its place in the order is the kernel's writer's to write again.
 
 ### W14. A branch written again gathers its children once
 
