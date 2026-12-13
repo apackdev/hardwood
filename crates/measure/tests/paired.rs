@@ -102,6 +102,10 @@ fn blocks_are_of_twenty_pairs_in_the_order_run_and_a_short_last_one_is_left_out(
     let reading = read(&pairs(&ratios)).expect("there are pairs");
     assert_eq!(reading.blocks.len(), 2, "{reading:?}");
     assert!(near(reading.blocks[0], 1.0) && near(reading.blocks[1], 2.0), "{reading:?}");
+    // Each order's blocks are of its own pairs: `a` first at the even places, at 1, and `b` first at 3.
+    let ratios: Vec<f64> = (0..90).map(|at| if at % 2 == 0 { 1.0 } else { 3.0 }).collect();
+    let reading = read(&pairs(&ratios)).expect("there are pairs");
+    assert_eq!(reading.order_blocks, [vec![1.0, 1.0], vec![3.0, 3.0]], "{reading:?}");
 }
 
 /// A reading of a build against itself as it was written it would be: `count` pairs with the median and the rest
@@ -118,7 +122,7 @@ fn reading(count: usize, median: f64, halves: [f64; 2], orders: [f64; 2], follow
         follows,
         blocks: vec![median; count / BLOCK],
         order_blocks: [vec![orders[0]; count / 2 / BLOCK], vec![orders[1]; count / 2 / BLOCK]],
-        least: [count / 2, count / 2],
+        least: count / 2,
     }
 }
 
@@ -236,6 +240,11 @@ fn what_is_not_a_number_and_what_is_read_from_too_few_is_refused() {
     assert_eq!(LEAST, 10);
     assert_eq!(gate(&read(&pairs(&[1.0; 20])).expect("there are pairs")), Vec::<String>::new());
     assert_eq!(gate(&read(&pairs(&[1.0; 19])).expect("there are pairs")).len(), 1);
+    // It is the lesser order that is counted: thirty pairs with `a` first and five with `b`.
+    let lopsided: Vec<Pair> = (0..35).map(|at| Pair { a: 1_000, b: 1_000, a_first: at >= 5 }).collect();
+    let lopsided = read(&lopsided).expect("there are pairs");
+    assert_eq!(lopsided.least, 5);
+    assert_eq!(gate(&lopsided).len(), 1, "{:?}", gate(&lopsided));
     // A value that is not a number is within nothing, wherever it is.
     for which in 0..5 {
         let mut broken = reading(940, 1.0, [1.0, 1.0], [1.0, 1.0], 0.0);
@@ -267,14 +276,25 @@ fn by_blocks_the_halves_and_the_orders_are_held_too() {
     assert!(half.iter().any(|failing| failing.contains("half 2")), "{half:?}");
     let half = gate(&blocked([0.99, 1.0], [1.0, 1.0]));
     assert!(half.iter().any(|failing| failing.contains("half 1")), "{half:?}");
-    // The orders 0.01 apart.
-    let orders = gate(&blocked([1.0, 1.0], [0.995, 1.005]));
+    // The orders 0.005 apart: past three errors of the two medians, and within three of two blocks' spread.
+    let orders = gate(&blocked([1.0, 1.0], [0.9975, 1.0025]));
     assert_eq!(orders.len(), 1, "{orders:?}");
     assert!(orders[0].contains("the order b first"), "{orders:?}");
     // Too few blocks of an order to know their spread.
     let mut few = blocked([1.0, 1.0], [1.0, 1.0]);
     few.order_blocks[1].truncate(1);
     assert_eq!(gate(&few).len(), 1, "{:?}", gate(&few));
+    assert!(gate(&few)[0].contains("too few blocks"), "{:?}", gate(&few));
+    // The spread is of blocks as a sample of what blocks there could be, over one fewer than there are: 22 blocks
+    // of each order 0.002 either side, their spread 0.002 * sqrt(22 / 21), three errors of the two medians' difference
+    // 0.002321, where over 22 it would be 0.002267.
+    let either =
+        |about: f64| -> Vec<f64> { (0..22).map(|at| about + if at % 2 == 0 { 0.002 } else { -0.002 }).collect() };
+    let mut sampled = blocked([1.0, 1.0], [1.0, 1.0]);
+    sampled.order_blocks = [either(1.0), either(1.0023)];
+    assert_eq!(gate(&sampled), Vec::<String>::new());
+    sampled.order_blocks = [either(1.0), either(1.00235)];
+    assert_eq!(gate(&sampled).len(), 1, "{:?}", gate(&sampled));
     // Another build by blocks: its halves far from one and near each other are read, and far from each other not.
     let floor = [reading(940, 1.0, [1.0, 1.0], [1.0, 1.0], 0.0)];
     let mut b = blocked([0.9, 0.9], [0.9, 0.9]);

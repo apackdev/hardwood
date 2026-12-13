@@ -42,8 +42,8 @@ pub struct Reading {
     pub blocks: Vec<f64>,
     /// The same of the pairs `a` ran first in alone, and of those `b` ran first in.
     pub order_blocks: [Vec<f64>; 2],
-    /// How many pairs are in the lesser half, and in the lesser order.
-    pub least: [usize; 2],
+    /// How many pairs are in the lesser order, which is no more than are in a half.
+    pub least: usize,
 }
 
 /// How many pairs a block is.
@@ -109,11 +109,11 @@ pub fn read(pairs: &[Pair]) -> Option<Reading> {
         follows: if spread_of_all > 0.0 { with_the_next / spread_of_all } else { 0.0 },
         blocks: blocks(&ratios),
         order_blocks: [blocks(&order(true)), blocks(&order(false))],
-        least: [ratios.len() / 2, order(true).len().min(order(false).len())],
+        least: order(true).len().min(order(false).len()),
     })
 }
 
-/// The fewest pairs a half, or an order, is read from: of fewer, a median says too little to hold anything by.
+/// The fewest pairs an order, and so a half, is read from: of fewer, a median says too little to hold anything by.
 pub const LEAST: usize = 10;
 
 /// Three errors of the median of `count` pairs, at the spread that was written.
@@ -130,7 +130,7 @@ fn spread(of: &[f64]) -> (f64, f64) {
 
 /// Where `value` is not within `limit` of `of`, said as `what`. What is not a number is not within anything.
 fn held(failed: &mut Vec<String>, what: &str, value: f64, of: f64, limit: f64) {
-    if !((value - of).abs() <= limit) {
+    if (value - of).abs().partial_cmp(&limit).is_none_or(|than| than == core::cmp::Ordering::Greater) {
         failed.push(format!("{what} is {value:.4}, over {limit:.4} from {of:.4}"));
     }
 }
@@ -138,11 +138,8 @@ fn held(failed: &mut Vec<String>, what: &str, value: f64, of: f64, limit: f64) {
 /// Where a reading is not steady in itself, and with `to_one` not as near to one either.
 fn unsteady(reading: &Reading, to_one: bool) -> Vec<String> {
     let mut failed = Vec::new();
-    if reading.least[0] < LEAST || reading.least[1] < LEAST {
-        failed.push(format!(
-            "its lesser half is of {} pairs and its lesser order of {}, and each is read from {LEAST} at least",
-            reading.least[0], reading.least[1]
-        ));
+    if reading.least < LEAST {
+        failed.push(format!("its lesser order is of {} pairs, and each is read from {LEAST} at least", reading.least));
         return failed;
     }
     if reading.follows > FOLLOWS {
@@ -198,8 +195,8 @@ fn unsteady(reading: &Reading, to_one: bool) -> Vec<String> {
 /// three of a half's of each other, an error being that of a median of as many pairs at [`SIGMA`]. Where a pair
 /// says more than [`FOLLOWS`] of the next, pairs are not that many readings, and the same are held by blocks: the
 /// median of the blocks and of each half's within three errors of one, an error being those blocks' own spread
-/// over the root of how many; and the medians of each order's own blocks within three errors of each other. A half or
-/// an order of fewer than [`LEAST`] pairs is refused, and so is anything that is not a number.
+/// over the root of how many; and the medians of each order's own blocks within three errors of each other. An
+/// order of fewer than [`LEAST`] pairs is refused, and so is anything that is not a number.
 #[must_use]
 pub fn gate(itself: &Reading) -> Vec<String> {
     unsteady(itself, true)
