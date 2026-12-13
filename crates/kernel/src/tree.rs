@@ -73,7 +73,7 @@ use hardwood_format::page::{self, Kind};
 use hardwood_format::seq::Seq;
 use hardwood_format::{Malformed, PageNumber};
 
-use crate::space::{self, Extent, Space};
+use crate::space::{Extent, Space};
 
 mod build;
 mod cells;
@@ -1908,7 +1908,8 @@ impl<F: File> Db<F> {
             waiting,
             self.space
                 .queued()
-                .filter(|(commit, _)| *commit & space::YOUNG == 0 && oldest.is_none_or(|oldest| *commit <= key(oldest)))
+                .filter(|(commit, _)| *commit & crate::space::YOUNG == 0
+                    && oldest.is_none_or(|oldest| *commit <= key(oldest)))
                 .map(|(_, (_, pages))| pages)
                 .sum(),
             "what is kept of what waits is what counting finds"
