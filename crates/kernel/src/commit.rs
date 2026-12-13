@@ -204,6 +204,12 @@ fn found<S: System>(
         while let Some((_, record)) = reading.next(system)? {
             let ops: Option<Vec<tree::Done>> = record.ops().map(|op| tree::Done::of(&op)).collect();
             let (kind, epoch, durable) = (record.kind, record.epoch, record.durable);
+            // Of an epoch no database is begun in, `1 << 31` or after: from no file the kernel made, and refused, not
+            // replayed. A page its commits stopped using would wait under a number with the young bit set and the
+            // epoch's own, which no release reaches.
+            if epoch >= EPOCHS || durable.epoch() >= EPOCHS {
+                return Err(Error::EpochsSpent);
+            }
             let end = reading.end();
             if !matches!(kind, Kind::Part | Kind::Seal { .. }) {
                 ended = end;
@@ -1142,8 +1148,8 @@ impl<S: System> Hold<S> {
         let kept: Vec<Extent> = leased.iter().copied().chain(named).collect();
         tree.hold_out(&kept)?;
         let (mut committed, mut planted) = (from, Seq::NONE);
-        // What is young to each commit replayed: born after the checkpoint started from, every plant before it, and the
-        // noted word a session still there has. The session's bound was never below this, its noted word raised by each
+        // What is young to each commit replayed: born after the checkpoint started from, every plant replayed before it,
+        // and the noted word a session still there has. The session's bound was never below this, its noted word raised by each
         // note and plant before their records and cleared only once a checkpoint at or past it was published: so the
         // replay finds young everything the session did, and a link it replays finds free the extent the session gave
         // it (young pages). A checkpoint's record replayed past does not raise it: a recovery with no process there
@@ -1168,10 +1174,8 @@ impl<S: System> Hold<S> {
                 }
             };
             let before = core::mem::take(&mut parts);
+            // A plant at or before what is started from is held by that: `young` is no lower.
             if seq <= from {
-                if before.iter().chain(&record.ops).any(|done| matches!(done, tree::Done::Plant { .. })) {
-                    young = young.max(seq);
-                }
                 continue;
             }
             tree.hold_young(Some(young), None);
