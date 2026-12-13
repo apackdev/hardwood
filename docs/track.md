@@ -1489,8 +1489,15 @@ puts it back, and put it back under a copy of its name. It is now taken out with
 (`remove_entry`) and put back under that. **Written before it** (`W30`'s head re-read, sources touched; three count
 cases failing first in both builds): 199 asks fewer a commit of the every-leaf case, 98 a flush that folds, 1 a
 reply flush, none the large put, 40 for forty more puts of a key. **Read:** 1,425 to 1,435 and 23,536 to 23,572 with
-checks; 1,420 to 1,439 and 5,013 to 5,057; 119 to 137; 113 to 118: each as written. **Mutants** are named in its
-pull request. **In time: not read.**
+checks; 1,420 to 1,439 and 5,013 to 5,057; 119 to 137; 113 to 118: each as written. **Mutants, four by hand:** the
+tree put back under a copy of its name fails four count cases; a tree taken away forgotten, a `replay` case; a
+failed change losing the write's tree, `a_commit_the_system_refuses_is_made_again_and_nothing_is_lost`. **One
+survived every case I had run:** a failed change to a tree not yet the write's making it the write's, a guard older
+than this piece. I took it for one no case could see, a failed change having changed no row. The kernel's writer
+gave the input that sees it: a refused change has read its leaf into memory on the way down, so a tree wrongly kept
+is written again by the commit. `a_refused_change_leaves_its_tree_out_of_the_write` holds it: two databases made
+alike, one refused an append in the write and one not, end at the same page; under the mutant, at page 12 where 10.
+**In time: not read.**
 
 ### What a reply flush as the app writes it asks for
 
