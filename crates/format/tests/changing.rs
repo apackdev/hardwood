@@ -258,7 +258,6 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
                         changing.finish(STAMP);
                         assert_eq!(page, expected, "{what}");
                     } else {
-                        drop(changing);
                         assert_eq!(but_the_header(&page), but_the_header(&expected), "{what}");
                         let elsewhere = after.iter().any(|(_, value)| matches!(value, Value::There(..)));
                         assert!(!(elsewhere && page[1] & EVERY_VALUE_HERE != 0), "{what}: says every value is here");
