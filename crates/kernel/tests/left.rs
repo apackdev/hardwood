@@ -140,6 +140,40 @@ fn a_commit_reads_no_cell_of_a_leaf_with_every_value_here_and_once_each_of_one_w
     assert!(read > 0 && read <= 80, "{read} cells read where twenty neighbours of a long value changed");
 }
 
+/// The figure written before it was read (W29), on the reviewer's input: a leaf of 60 rows whose one value elsewhere
+/// is under its greatest key. A write that puts 50 of its other rows over again takes no value elsewhere out of it,
+/// so the leaf is not settled, and its commit reads each of its cells once for what lies elsewhere, and the one whose
+/// value lies elsewhere again for its value (W18), and no more: 61.
+/// A write that puts that value over short takes it out, and the leaf is settled at its commit, reading each cell
+/// once more: no more than 120. And after that the leaf says every value of it is here, and a commit that changes it
+/// reads none of its cells.
+#[test]
+fn a_leaf_is_settled_only_by_a_write_that_took_a_value_elsewhere_out_of_it() {
+    let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+    let row = |n: u64| format!("row/{n:06}").into_bytes();
+    db.begin().expect("no write is open");
+    for n in 0..60 {
+        db.put(b"t", &row(n), &[n as u8; 20]).expect("a write is open");
+    }
+    db.put(b"t", &row(59), &[59; 9_000]).expect("a write is open");
+    db.commit().expect("it is committed");
+    let commit = |db: &mut Db<Sim>, rows: &mut dyn Iterator<Item = (u64, usize)>| {
+        let cells = db.cells_read();
+        db.begin().expect("no write is open");
+        for (n, len) in rows {
+            db.put(b"t", &row(n), &vec![7; len]).expect("a write is open");
+        }
+        db.commit().expect("it is committed");
+        db.cells_read() - cells
+    };
+    let read = commit(&mut db, &mut (0..50).map(|n| (n, 10 + n as usize % 7)));
+    assert_eq!(read, 61, "{read} cells read where 50 rows beside a value elsewhere were put over");
+    let read = commit(&mut db, &mut [(59, 5)].into_iter());
+    assert!(read > 0 && read <= 120, "{read} cells read where the leaf's one value elsewhere was put over short");
+    let read = commit(&mut db, &mut (0..50).map(|n| (n, 12)));
+    assert_eq!(read, 0, "{read} cells read of a leaf that says every value of it is here");
+}
+
 /// A database of `rows` rows, its free space in few extents or, by deleting every seventh row and making three hundred
 /// commits of a handful of rows put at random, in many.
 fn shaped(rows: u64, many: bool) -> Db<Sim> {
