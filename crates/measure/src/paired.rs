@@ -183,21 +183,23 @@ fn unsteady(reading: &Reading, to_one: bool) -> Vec<String> {
         return failed;
     }
     let half = limit(reading.pairs / 2);
+    // Two medians' difference has the error of both: the root of two of one's.
+    let apart = half * core::f64::consts::SQRT_2;
     if to_one {
         held(&mut failed, "the median", reading.median, 1.0, limit(reading.pairs));
         held(&mut failed, "half 1", reading.halves[0], 1.0, half);
         held(&mut failed, "half 2", reading.halves[1], 1.0, half);
     } else {
-        held(&mut failed, "half 2", reading.halves[1], reading.halves[0], half);
+        held(&mut failed, "half 2", reading.halves[1], reading.halves[0], apart);
     }
-    held(&mut failed, "the order b first", reading.b_first, reading.a_first, half);
+    held(&mut failed, "the order b first", reading.b_first, reading.a_first, apart);
     failed
 }
 
 /// Where a build read against itself is not as near to one as was written before any run: nothing where it is.
 ///
 /// Its median is held within three errors of one, each half within three of a half's, and its two orders within
-/// three of a half's of each other, an error being that of a median of as many pairs at [`SIGMA`]. Where a pair
+/// three errors of each other, the error of two halves' difference, the root of two of a half's, an error being that of a median of as many pairs at [`SIGMA`]. Where a pair
 /// says more than [`FOLLOWS`] of the next, pairs are not that many readings, and the same are held by blocks: the
 /// median of the blocks and of each half's within three errors of one, an error being those blocks' own spread
 /// over the root of how many; and the medians of each order's own blocks within three errors of each other. An

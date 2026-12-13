@@ -143,9 +143,11 @@ fn a_build_against_itself_is_held_to_three_errors_of_what_was_written() {
     // A half past it, either one, either way.
     assert_eq!(gate(&reading(940, 1.0, [1.0 + half + 0.0001, 1.0], [1.0, 1.0], 0.0)).len(), 1);
     assert_eq!(gate(&reading(940, 1.0, [1.0, 1.0 - half - 0.0001], [1.0, 1.0], 0.0)).len(), 1);
-    // The two orders further apart than it, though each is within it of one.
-    assert_eq!(gate(&reading(940, 1.0, [1.0, 1.0], [1.0 - 0.014, 1.0 + 0.014], 0.0)).len(), 1);
-    assert_eq!(gate(&reading(940, 1.0, [1.0, 1.0], [1.0 - 0.012, 1.0 + 0.012], 0.0)), Vec::<String>::new());
+    // The two orders are held to each other by the error of a difference of two medians, the root of two of a
+    // half's: 3.68%. One median's, 2.60%, would refuse three steady runs in a hundred for each such difference.
+    assert!((half * 2_f64.sqrt() - 0.0368).abs() < 0.0001);
+    assert_eq!(gate(&reading(940, 1.0, [1.0, 1.0], [1.0 - 0.019, 1.0 + 0.019], 0.0)).len(), 1);
+    assert_eq!(gate(&reading(940, 1.0, [1.0, 1.0], [1.0 - 0.018, 1.0 + 0.018], 0.0)), Vec::<String>::new());
     // Fewer pairs are held more loosely: 32 at ten percent.
     assert_eq!(gate(&reading(32, 1.09, [1.0, 1.0], [1.0, 1.0], 0.0)), Vec::<String>::new());
     assert_eq!(gate(&reading(32, 1.11, [1.0, 1.0], [1.0, 1.0], 0.0)).len(), 1);
@@ -222,12 +224,13 @@ fn a_build_whose_halves_or_orders_are_far_from_each_other_is_not_read() {
     let why = taken(&floor, &read(&cold).expect("there are pairs")).expect_err("its halves are far apart");
     assert_eq!(why.len(), 1, "{why:?}");
     assert!(why[0].starts_with("a against b: ") && why[0].contains("half 2 is 1.00"), "{why:?}");
-    // Far from one by what the build changed, and near each other, is read: the limit is a half's, 2.60%.
-    assert!(taken(&floor, &reading(940, 0.9, [0.888, 0.913], [0.9, 0.9], 0.0)).is_ok());
-    assert!(taken(&floor, &reading(940, 0.9, [0.887, 0.914], [0.9, 0.9], 0.0)).is_err());
+    // Far from one by what the build changed, and near each other, is read: the limit is of a difference, 3.68%.
+    assert!(taken(&floor, &reading(940, 0.9, [0.885, 0.915], [0.9, 0.9], 0.0)).is_ok());
+    assert!(taken(&floor, &reading(940, 0.9, [0.882, 0.918], [0.9, 0.9], 0.0)).is_ok());
+    assert!(taken(&floor, &reading(940, 0.9, [0.881, 0.919], [0.9, 0.9], 0.0)).is_err());
     // And its orders likewise.
-    assert!(taken(&floor, &reading(940, 0.9, [0.9, 0.9], [0.913, 0.888], 0.0)).is_ok());
-    assert!(taken(&floor, &reading(940, 0.9, [0.9, 0.9], [0.914, 0.887], 0.0)).is_err());
+    assert!(taken(&floor, &reading(940, 0.9, [0.9, 0.9], [0.918, 0.882], 0.0)).is_ok());
+    assert!(taken(&floor, &reading(940, 0.9, [0.9, 0.9], [0.919, 0.881], 0.0)).is_err());
 }
 
 #[test]
