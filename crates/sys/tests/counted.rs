@@ -664,6 +664,15 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// by ten. Read: 3,674 to 3,684 in release, eighteen a row put, which is what the pieces that follow bring down;
 /// and 3,624 to 3,633 with W24, the root's separators read into one buffer. With W13's first part a row's value is
 /// shared where it was copied, which was not written before it: 3,228 to 3,238, some 400 fewer.
+///
+/// With W27, the row a change replaces hashed where it lies: a commit here puts over 202 rows that are there, and
+/// each built the row's key and copied its value only to hash what the row had added. Written before: two asks
+/// fewer a row, 404 a commit, 2,824 to 2,834; and the same 404 fewer in a build with checks, 24,938 to 24,974.
+/// Read: 2,824 to 2,834, as written; with checks 24,936 to 24,972, 406 fewer. Written that no other count moves,
+/// and missed: a reply flush that folds asks some 140 times fewer, 2,055 to 2,074. The plant that counted replacing
+/// changes was read once after every flush had run and not flush by flush, so the folds' were not seen.
+/// Corrected: a reply flush that does not fold asks 8 fewer too, 264 to 267, and the large put 5 or 6 fewer, 125 to
+/// 142; both were taken as unmoved.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
@@ -680,7 +689,7 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    let often = if cfg!(debug_assertions) { 25_320..=25_400 } else { 3_215..=3_250 };
+    let often = if cfg!(debug_assertions) { 24_930..=24_980 } else { 2_820..=2_840 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -838,10 +847,11 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         (false, false, true) => (250..=330, 290_000..=380_000),
         (false, true, false) => (1_850..=2_650, 760_000..=890_000),
         (false, true, true) => (1_850..=2_650, 760_000..=915_000),
-        (true, false, false) => (2_150..=2_330, 720_000..=770_000),
-        (true, false, true) => (2_150..=2_330, 720_000..=800_000),
-        (true, true, false) => (5_700..=5_950, 1_540_000..=1_610_000),
-        (true, true, true) => (5_700..=5_950, 1_540_000..=1_665_000),
+        // W27: some 140 asks fewer where a flush folds, which was not written before it.
+        (true, false, false) => (2_040..=2_090, 700_000..=770_000),
+        (true, false, true) => (2_040..=2_090, 700_000..=800_000),
+        (true, true, false) => (5_630..=5_720, 1_520_000..=1_610_000),
+        (true, true, true) => (5_630..=5_720, 1_520_000..=1_665_000),
     };
     if folds {
         assert!((15..=16).contains(&pages), "flush {flush}: {pages} pages");

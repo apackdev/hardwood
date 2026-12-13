@@ -6,9 +6,11 @@
 //!
 //! A `Load` owns its rows (each key, and each value, copied in by `load_row`), the last key of the leaf before, what
 //! each leaf it wrote is to its parent with that leaf's first key, and the extents it filled. What its parent says
-//! of a leaf is held inline, nothing else it holds is on the heap, and none of it is shared: there is no `Rc` in it
-//! and no buffer another owns, which a drop would leave alive and the equality would not see. So what dropping it
-//! gives back is the whole of what it holds, and nothing it does not.
+//! of a leaf is held inline, and nothing else it holds is on the heap. A row's value is in a buffer that can be
+//! shared (`Shared`, since W13), asked for at two words more than its bytes, to the next whole word, which `held`
+//! counts; and the equality rests on no other holder of a load's value outliving the load, since a drop would leave
+//! such a buffer alive and give nothing back for it. A load's values are its own until it writes them: nothing
+//! takes a clone of one. So what dropping it gives back is the whole of what it holds, and nothing it does not.
 
 use hardwood_kernel::tree::{Db, LOAD_EXTENT, Layout, Load};
 use hardwood_measure::heap::Counting;
