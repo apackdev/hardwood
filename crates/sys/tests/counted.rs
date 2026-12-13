@@ -678,6 +678,11 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// two more a write for the one tree's name and the set it is kept in: 998 fewer, 1,826 to 1,836, and 23,938 to
 /// 23,974 with checks. A reply flush puts 3 keys and asks 11 to 13 fewer, 259 to 265; one that folds does 101, some
 /// 500 fewer, 1,550 to 1,575, and 5,150 to 5,195 with checks; the large put 3 fewer, 128 to 144.
+/// Read: every-leaf 1,826 to 1,836 and 23,938 to 23,974, as written; a flush that folds 1,557 to 1,576 and 5,153 to
+/// 5,197, 498 fewer; a reply flush 11 fewer and the large put 3 fewer, as written, but from other figures than were
+/// written as today's: W27 had taken 8 from a reply flush and 5 or 6 from the large put, which its record said were
+/// unmoved, by the same plant read wrongly. So a reply flush asks 253 to 256 (264 to 267 before W28, 272 to 275
+/// before W27), and the large put 122 to 139 (125 to 142, 131 to 147).
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
@@ -696,6 +701,32 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
     let often = if cfg!(debug_assertions) { 23_920..=23_990 } else { 1_815..=1_845 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A key put again in one write is said once, and a put of it again asks for no copy of the tree's name or of the
+/// key: what was done and where the write looks for a key done again share the two the first put made (W28).
+#[test]
+fn a_key_put_again_in_one_write_asks_for_no_copy_of_it() {
+    let key = |n: u32| format!("key-{n:08}").into_bytes();
+    let dir = fresh("counted-put-again");
+    let counts = Arc::new(Counts::default());
+    let directory = Directory::open(&dir).expect("it is there").without_sync();
+    let system = Counted { directory, counts: Arc::clone(&counts) };
+    let mut hold = Hold::make(system, PAGE, WHICH, LEAST, 1).expect("it is made");
+    hold.transact(|db| (0..200).try_for_each(|n| db.put(b"t", &key(n), &[7; 100]).map(|_| ()))).expect("it loads");
+    let mut each = Vec::new();
+    for times in [1_u8, 41, 1, 41, 81] {
+        let was = asks();
+        hold.transact(|db| (0..times).try_for_each(|n| db.put(b"t", &key(100), &[n; 100]).map(|_| ())))
+            .expect("it is committed");
+        each.push(asks().0 - was.0);
+    }
+    // Forty puts more of the key are some five asks each, for the value and the change to the leaf, in either build:
+    // 187 to 198 were read. With the tree's name and the key cloned for each, as they were, nine each: 347 to 362.
+    for fewer in [each[1], each[3]] {
+        assert!((180..=205).contains(&(each[4] - fewer)), "{each:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -848,8 +879,8 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     // A build with checks asks more than twice as often, for its checks.
     let checked = cfg!(debug_assertions);
     let (often, bytes) = match (folds, checked, checkpointed) {
-        (false, false, false) => (255..=268, 290_000..=365_000),
-        (false, false, true) => (250..=330, 290_000..=380_000),
+        (false, false, false) => (245..=270, 290_000..=365_000),
+        (false, false, true) => (240..=300, 290_000..=380_000),
         (false, true, false) => (1_850..=2_650, 760_000..=890_000),
         (false, true, true) => (1_850..=2_650, 760_000..=915_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
