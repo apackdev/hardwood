@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn a_commit_says_it_changed_what_it_did() {
         let done = [
-            Done::Put { tree: b"t".to_vec(), key: b"k".to_vec(), value: b"v".to_vec() },
+            Done::Put { tree: b"t".to_vec(), key: b"k".to_vec(), value: b"v"[..].into() },
             Done::Rename { from: b"a".to_vec(), to: b"b".to_vec() },
             Done::Swap { one: b"c".to_vec(), other: b"d".to_vec() },
         ];
@@ -384,7 +384,7 @@ mod tests {
     fn a_tree_made_is_told_by_its_name_and_its_keys() {
         let done = [
             Done::Create { tree: b"t".to_vec(), layout: crate::tree::Layout::default() },
-            Done::Put { tree: b"t".to_vec(), key: b"a".to_vec(), value: b"1".to_vec() },
+            Done::Put { tree: b"t".to_vec(), key: b"a".to_vec(), value: b"1"[..].into() },
         ];
         let changed = dirty(&done);
         let (mut name, mut put, mut other) = (Ranges::new(), Ranges::new(), Ranges::new());
