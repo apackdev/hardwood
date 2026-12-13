@@ -150,6 +150,13 @@ fn where_a_pair_says_much_of_the_next_the_blocks_are_what_is_held() {
     tight.blocks = (0..47).map(|at| 1.015 + if at % 2 == 0 { 0.002 } else { -0.002 }).collect();
     assert_eq!(gate(&reading(940, 1.015, [1.015, 1.015], [1.015, 1.015], 0.0)), Vec::<String>::new());
     assert_eq!(gate(&tight).len(), 1, "{:?}", gate(&tight));
+    // The blocks' error is of their median, the spread of one block over the root of how many: 0.004 from one is
+    // past three of it, and within three of one block's spread. And under one is held as over.
+    for about in [1.004, 0.985] {
+        let mut blocked = reading(940, about, [about, about], [about, about], 0.5);
+        blocked.blocks = (0..47).map(|at| about + if at % 2 == 0 { 0.002 } else { -0.002 }).collect();
+        assert_eq!(gate(&blocked).len(), 1, "{about}: {:?}", gate(&blocked));
+    }
     // And one the pairs' limit refuses that the blocks, spread wide, do not.
     let mut wide = reading(940, 1.03, [1.03, 1.03], [1.03, 1.03], 0.5);
     wide.blocks = (0..47).map(|at| 1.03 + [0.2, -0.2, 0.0][at % 3]).collect();
@@ -171,6 +178,11 @@ fn a_build_is_read_as_another_only_past_everything_a_build_against_itself_read()
     assert!(near(under, -0.03), "{under}");
     let over = clears(&floor, 1.05).expect("it is over the floor");
     assert!(near(over, 0.038), "{over}");
+    // A median is of the floor as a half is, where it is the least or the most.
+    let by_medians =
+        [reading(940, 0.98, [0.99, 1.0], [1.0, 1.0], 0.0), reading(940, 1.02, [1.0, 1.01], [1.0, 1.0], 0.0)];
+    assert_eq!(clears(&by_medians, 0.985), None);
+    assert_eq!(clears(&by_medians, 1.015), None);
     // With no floor read, nothing clears it.
     assert_eq!(clears(&[], 0.5), None);
 }
