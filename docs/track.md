@@ -1418,6 +1418,13 @@ piece; no bytes are held as nothing. Four mutants by hand, each failing two coun
 done copying the value, the row the write holds copying it, a shared value copied when cloned, and no bytes asked
 for as a buffer.
 
+**A defect of the piece, found by CI and not by its writer or its reader (2026-12-13):** `Load::held`, what a load
+says it holds to the byte, counted a value by its length where it had counted a vector's capacity; a shared buffer
+is asked for at two words more, to the next whole word, and
+`what_a_load_says_it_holds_is_what_dropping_it_gives_back` failed at its first row, 269 said and 292 given back.
+`Shared::asked` says it and `held` uses it. So the piece costs a load 16 to 23 bytes for each row it holds with a
+value, which is said here and was not.
+
 **What it is in time:** little. The four copies are 75 KB of a flush that takes 24 ms for 7,500 acts; the piece is
 for the count and is not what the reply rows wait for, as this track said. **Its second part is not built:** the
 value's pages laid straight into one buffer of the run's length, which takes the five pages of `out_bytes` (20,480
