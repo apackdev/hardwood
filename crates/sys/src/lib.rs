@@ -52,6 +52,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// SCRATCH, never merged: pages written to the data file.
+pub static SCRATCH_PAGES: AtomicU64 = AtomicU64::new(0);
+/// SCRATCH, never merged: calls that wrote them.
+pub static SCRATCH_CALLS: AtomicU64 = AtomicU64::new(0);
+
 use hardwood_kernel::system::{self, Fault, How, Lock, Shared, System};
 
 /// What the system's error is, as the kernel is told it.
@@ -192,6 +197,11 @@ impl system::File for Handle {
         let within = at.checked_add(bytes.len() as u64).is_some_and(|end| end <= self.known.load(Ordering::Acquire));
         if !within && let Some(past) = Fault::past_the_end(at, bytes.len(), self.len()) {
             return Err(past);
+        }
+        // SCRATCH, never merged: pages and calls written to a file over 64 MiB, the data file.
+        if self.known.load(Ordering::Acquire) > 64 << 20 {
+            SCRATCH_PAGES.fetch_add((bytes.len() as u64).div_ceil(4096), Ordering::Relaxed);
+            SCRATCH_CALLS.fetch_add(1, Ordering::Relaxed);
         }
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }

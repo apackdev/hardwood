@@ -37,11 +37,8 @@ jobs:
         run: |
           # Scratch, never merged: the measure as master has it (b23f562) against each store in passes of its own,
           # and LMDB alone, by turns on one runner. The checkpoint line of `crates/sys` is given to the old one too.
-          git worktree add ../old b23f5629718cf38929a6745366134349a2c9444e
-          git diff b23f5629718cf38929a6745366134349a2c9444e HEAD -- crates/sys | git -C ../old apply
-          (cd ../old && cargo build --release -p hardwood-measure)
           cargo build --release -p hardwood-measure
-          for turn in new alone old new; do
+          for turn in new new; do
             echo "ROW ==== turn: $turn"
             case "$turn" in
               old) ../old/target/release/hardwood-measure "$READING" $LOADED || true ;;

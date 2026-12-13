@@ -517,8 +517,34 @@ mod unix {
                 Store::Door => drop(door::run(&self.both.db, &reply.message)?),
             }
             let mut took = Duration::ZERO;
+            // SCRATCH, never merged: each flush's acts, time, and the pages and calls the door wrote for it.
+            use std::sync::atomic::Ordering::Relaxed;
+            let mut each = Vec::new();
             for flush in &reply.flushes {
-                took += self.both.timed(on, flush, self.sealed)?;
+                let before = (hardwood_sys::SCRATCH_PAGES.load(Relaxed), hardwood_sys::SCRATCH_CALLS.load(Relaxed));
+                let one = self.both.timed(on, flush, self.sealed)?;
+                let after = (hardwood_sys::SCRATCH_PAGES.load(Relaxed), hardwood_sys::SCRATCH_CALLS.load(Relaxed));
+                each.push((flush.acts.len(), one, after.0 - before.0, after.1 - before.1));
+                took += one;
+            }
+            let mut acts: Vec<usize> = each.iter().map(|each| each.0).collect();
+            acts.sort_unstable();
+            let middle = acts[acts.len() / 2];
+            for large in [false, true] {
+                let mut of: Vec<_> = each.iter().filter(|each| (each.0 >= 3 * middle) == large).collect();
+                of.sort_by_key(|each| each.1);
+                if let Some(median) = of.get(of.len() / 2) {
+                    let n = of.len() as u64;
+                    eprintln!(
+                        "ROW flushes: {on:?} {} {n}: sum {:?}, median {:?}, acts {} a flush, pages {} a flush, calls {} a flush",
+                        if large { "large" } else { "small" },
+                        of.iter().map(|each| each.1).sum::<Duration>(),
+                        median.1,
+                        of.iter().map(|each| each.0 as u64).sum::<u64>() / n,
+                        of.iter().map(|each| each.2).sum::<u64>() / n,
+                        of.iter().map(|each| each.3).sum::<u64>() / n,
+                    );
+                }
             }
             Ok(took)
         }
