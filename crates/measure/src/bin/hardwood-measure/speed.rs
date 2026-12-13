@@ -42,11 +42,12 @@ mod unix {
     use hardwood_measure::door::{self, refused};
     use hardwood_measure::elmdb_v2::{ELMDB, ElmdbV2, Plan};
     use hardwood_measure::lmdb::{Database, Env};
+    use hardwood_measure::passes::{self, Pair, Store};
     use hardwood_measure::record::Record;
     use hardwood_measure::timing::{Timing, say};
-    use hardwood_measure::trace::{Commit, Rng, Shape, Trace};
+    use hardwood_measure::trace::{Rng, Shape, Trace};
 
-    use crate::durable_commit::{self, PROCESSES, Seal, Store, Taken};
+    use crate::durable_commit::{self, PROCESSES, Seal, Taken};
 
     fn failed(error: io::Error) -> String {
         format!("the reading failed: {error}")
@@ -454,10 +455,16 @@ mod unix {
 
     // The step and the streamed reply.
 
+    /// How many steps of a row are kept, half of them in each half of it.
     const STEP_ROUNDS: usize = 200;
+    /// How many steps at the head of each pass are run and not kept.
     const STEP_SETTLING: usize = 20;
-    const REPLIES: usize = 5;
+    /// How many replies of a row are kept, half of them in each half of it.
+    const REPLIES: usize = 6;
+    /// How many replies at the head of each pass are run and not kept.
     const REPLY_SETTLING: usize = 1;
+    /// How many passes each store makes of a row (`passes::alone`).
+    const PASSES: usize = 2;
 
     /// elmdb v2's lowering, LMDB under it, the door beside it, and what makes each durable: each plan made once and
     /// run on both.
@@ -466,6 +473,64 @@ mod unix {
         elmdb: ElmdbV2<'env>,
         seal: Seal,
         db: Db,
+        door_dir: PathBuf,
+    }
+
+    /// A reply: the commit that makes its message, which is not timed, and each of its flushes.
+    struct Reply {
+        message: Plan,
+        flushes: Vec<Plan>,
+    }
+
+    /// Both, asked for a row with nothing synced or with every commit made durable.
+    struct Asked<'both, 'env> {
+        both: &'both mut Both<'env>,
+        sealed: bool,
+    }
+
+    impl Pair<Plan> for Asked<'_, '_> {
+        type Error = io::Error;
+
+        fn run(&mut self, on: Store, plan: &Plan) -> io::Result<Duration> {
+            self.both.timed(on, plan, self.sealed)
+        }
+
+        fn rest(&mut self) -> io::Result<()> {
+            self.both.rest()
+        }
+    }
+
+    impl Pair<Reply> for Asked<'_, '_> {
+        type Error = io::Error;
+
+        fn run(&mut self, on: Store, reply: &Reply) -> io::Result<Duration> {
+            match on {
+                Store::Lmdb => self.both.elmdb.run(&reply.message)?,
+                Store::Door => drop(door::run(&self.both.db, &reply.message)?),
+            }
+            let mut took = Duration::ZERO;
+            for flush in &reply.flushes {
+                took += self.both.timed(on, flush, self.sealed)?;
+            }
+            Ok(took)
+        }
+
+        fn rest(&mut self) -> io::Result<()> {
+            self.both.rest()
+        }
+    }
+
+    /// Sync every file under `dir`.
+    fn synced_whole(dir: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                synced_whole(&path)?;
+            } else {
+                fs::File::open(&path)?.sync_all()?;
+            }
+        }
+        Ok(())
     }
 
     impl Both<'_> {
@@ -490,23 +555,21 @@ mod unix {
             Ok(began.elapsed())
         }
 
-        /// Run `commit` on both, untimed.
-        fn both(&mut self, commit: &Commit) -> io::Result<()> {
-            let plan = self.elmdb.plan(commit)?;
-            self.elmdb.run(&plan)?;
-            door::run(&self.db, &plan).map(|_| ())
+        /// Run `plan` on one of the two and say how long it took.
+        fn timed(&mut self, on: Store, plan: &Plan, sealed: bool) -> io::Result<Duration> {
+            match on {
+                Store::Lmdb => self.lmdb(plan, sealed),
+                Store::Door => self.door(plan, sealed),
+            }
         }
 
-        /// Run `commit` on both, the two in the order `round` gives, and say how long each took: LMDB's first.
-        fn timed(&mut self, commit: &Commit, sealed: bool, round: usize) -> io::Result<(Duration, Duration)> {
-            let plan = self.elmdb.plan(commit)?;
-            if round.is_multiple_of(2) {
-                let lmdb = self.lmdb(&plan, sealed)?;
-                Ok((lmdb, self.door(&plan, sealed)?))
-            } else {
-                let door = self.door(&plan, sealed)?;
-                Ok((self.lmdb(&plan, sealed)?, door))
-            }
+        /// Bring both to rest, off the clock: LMDB sealed as a strict commit is, the door's commits made durable,
+        /// and every file of the door's synced, the pages its commits wrote and no checkpoint has synced among
+        /// them. What either leaves for the system to write back is otherwise written in the other's time.
+        fn rest(&mut self) -> io::Result<()> {
+            self.seal.seal(self.env)?;
+            self.db.wait_durable(self.db.committed()).map_err(|error| refused(&error))?;
+            synced_whole(&self.door_dir)
         }
     }
 
@@ -566,6 +629,7 @@ mod unix {
             elmdb: ElmdbV2::open(&env, shape.text_indexed).map_err(failed)?,
             seal: Seal::open(&lmdb_dir).map_err(failed)?,
             db: Db::open(&door_dir).map_err(door_failed)?,
+            door_dir: door_dir.clone(),
         };
 
         // The file as it stands before a step is taken, on both, made durable once.
@@ -579,39 +643,34 @@ mod unix {
         both.db.wait_durable(both.db.committed()).map_err(door_failed)?;
         let loaded = Sizes::of(&lmdb_dir, &door_dir).map_err(failed)?;
 
+        // A row's plans are made before any is run, each once and in the order it is run in on each: making one
+        // reads nothing of LMDB's file.
         let mut steps = |sealed: bool| -> io::Result<(Timing, Timing)> {
-            let (mut lmdb, mut door) = (Vec::new(), Vec::new());
-            for round in 0..STEP_SETTLING + STEP_ROUNDS {
-                let (on_lmdb, on_door) = both.timed(&trace.step(), sealed, round)?;
-                if round >= STEP_SETTLING {
-                    lmdb.push(on_lmdb);
-                    door.push(on_door);
-                }
-            }
-            Ok((Timing::of(lmdb), Timing::of(door)))
+            let mut half = || -> io::Result<Vec<Plan>> {
+                (0..STEP_SETTLING + STEP_ROUNDS / PASSES).map(|_| both.elmdb.plan(&trace.step())).collect()
+            };
+            let halves = [half()?, half()?];
+            let row = passes::alone(&mut Asked { both: &mut both, sealed }, [&halves[0], &halves[1]], STEP_SETTLING)?;
+            Ok((Timing::of(row.lmdb), Timing::of(row.door)))
         };
         let (step_lmdb, step_door) = steps(false).map_err(failed)?;
         let (step_lmdb_sealed, step_door_sealed) = steps(true).map_err(failed)?;
         let stepped = Sizes::of(&lmdb_dir, &door_dir).map_err(failed)?;
 
         let mut replies = |in_segments: bool, sealed: bool| -> io::Result<(Timing, Timing)> {
-            let (mut lmdb, mut door) = (Vec::new(), Vec::new());
-            for reply in 0..REPLY_SETTLING + REPLIES {
+            let mut reply = || -> io::Result<Reply> {
                 let commits =
                     if in_segments { trace.streamed_reply_as_the_app_writes_it() } else { trace.streamed_reply() };
-                both.both(&commits[0])?;
-                let (mut on_lmdb, mut on_door) = (Duration::ZERO, Duration::ZERO);
-                for (at, commit) in commits[1..].iter().enumerate() {
-                    let (lmdb, door) = both.timed(commit, sealed, at)?;
-                    on_lmdb += lmdb;
-                    on_door += door;
-                }
-                if reply >= REPLY_SETTLING {
-                    lmdb.push(on_lmdb);
-                    door.push(on_door);
-                }
-            }
-            Ok((Timing::of(lmdb), Timing::of(door)))
+                let mut plans =
+                    commits.iter().map(|commit| both.elmdb.plan(commit)).collect::<io::Result<Vec<Plan>>>()?;
+                let flushes = plans.split_off(1);
+                Ok(Reply { message: plans.remove(0), flushes })
+            };
+            let mut half =
+                || -> io::Result<Vec<Reply>> { (0..REPLY_SETTLING + REPLIES / PASSES).map(|_| reply()).collect() };
+            let halves = [half()?, half()?];
+            let row = passes::alone(&mut Asked { both: &mut both, sealed }, [&halves[0], &halves[1]], REPLY_SETTLING)?;
+            Ok((Timing::of(row.lmdb), Timing::of(row.door)))
         };
         let (app_lmdb, app_door) = replies(true, false).map_err(failed)?;
         let (app_lmdb_sealed, app_door_sealed) = replies(true, true).map_err(failed)?;
@@ -621,16 +680,16 @@ mod unix {
         // The reply as the exemplar writes one on the door: each flush a commit that appends what arrived to the
         // message's text, and nothing else. It is the door's alone, since LMDB has no append.
         let flushes = u64::from(shape.reply_flushes);
-        let appended = |sealed: bool| -> Result<Timing, Wrong> {
+        let appended = |db: &Db, sealed: bool| -> Result<Timing, Wrong> {
             let mut samples = Vec::new();
             for reply in 0..REPLY_SETTLING + REPLIES {
                 let message = format!("reply/{sealed}/{reply}").into_bytes();
-                both.db.write(|tx| tx.append(b"messages", &message, b""))?;
+                db.write(|tx| tx.append(b"messages", &message, b""))?;
                 let began = Instant::now();
                 for n in 0..flushes {
                     let arrived = flush(n);
-                    let ((), commit) = both.db.write(|tx| tx.append(b"messages", &message, &arrived).map(|_| ()))?;
-                    if sealed && both.db.wait_durable(commit.seq)? != Durability::Durable {
+                    let ((), commit) = db.write(|tx| tx.append(b"messages", &message, &arrived).map(|_| ()))?;
+                    if sealed && db.wait_durable(commit.seq)? != Durability::Durable {
                         return Err(Wrong::Found("a flush was not answered durable".to_string()));
                     }
                 }
@@ -640,8 +699,10 @@ mod unix {
             }
             Ok(Timing::of(samples))
         };
-        let exemplar = appended(false).map_err(wrong)?;
-        let exemplar_sealed = appended(true).map_err(wrong)?;
+        both.rest().map_err(failed)?;
+        let exemplar = appended(&both.db, false).map_err(wrong)?;
+        both.rest().map_err(failed)?;
+        let exemplar_sealed = appended(&both.db, true).map_err(wrong)?;
         let page = env.page_size();
         drop(both);
         drop(env);
@@ -661,7 +722,7 @@ mod unix {
             Beside::faster("A reply appended to, made durable at every flush", plain_lmdb_sealed, plain_door_sealed),
         ];
         let reading = figures.iter().map(Beside::said).collect::<Vec<_>>().join("; ");
-        let steps = 2 * (STEP_SETTLING + STEP_ROUNDS);
+        let steps = 2 * PASSES * (STEP_SETTLING + STEP_ROUNDS / PASSES);
         let sizes = [
             loaded.held("The data file after the load"),
             stepped.held(&format!("The data file after {steps} steps")),
@@ -684,9 +745,13 @@ mod unix {
                  under its name and each child transaction a nested unit (`crates/measure/src/door.rs`). A step is \
                  timed from beginning its write to its commit, and made durable to the return of what makes it \
                  durable: on LMDB elmdb's seal of a strict commit, on the door `Db::wait_durable`. A reply is the sum \
-                 of its flushes; the commit that makes the message is not timed. The two take turns, step by step \
-                 and flush by flush. {STEP_ROUNDS} steps are kept of each run after {STEP_SETTLING}, and {REPLIES} \
-                 replies after {REPLY_SETTLING}. The exemplar's reply is the door's alone: a message's text \
+                 of its flushes; the commit that makes the message is not timed. Each is timed with the other at \
+                 rest, since what one leaves for the system to write back, and its checkpoints, otherwise fall in the \
+                 other's time (`docs/track.md`, W16): a row is run in two halves, the first whole on LMDB and then \
+                 whole on the door, the second on the door and then on LMDB, and before each of the four passes \
+                 both are synced whole, off the clock (`crates/measure/src/passes.rs`). {STEP_ROUNDS} steps are kept \
+                 of each row, the first {STEP_SETTLING} of each pass left out, and {REPLIES} replies, the first \
+                 {REPLY_SETTLING} of each pass left out. The exemplar's reply is the door's alone: a message's text \
                  appended to with what arrived at each flush, of 40 to 120 bytes"
             ),
             command,
