@@ -53,7 +53,6 @@
 //! the whole tree in the catalog. So a sum, a least and a greatest over a range are had from the entries of the
 //! pages that lie wholly in it, as a count is, and a key is found by how many come before it the same way.
 
-use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -99,8 +98,15 @@ pub type Bytes = Vec<u8>;
 /// Bytes held once and shared (W13): a put's value is copied once, and the row the write holds, the row held beside a
 /// leaf and what the write says it did each count it and do not copy it. No bytes are held as nothing, and asked for
 /// nothing: a row with no value is most of an index.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Shared(Option<Rc<[u8]>>);
+
+/// Looked for by its bytes: it is ordered and equal as they are, no bytes being held one way only.
+impl core::borrow::Borrow<[u8]> for Shared {
+    fn borrow(&self) -> &[u8] {
+        self
+    }
+}
 
 impl core::ops::Deref for Shared {
     type Target = [u8];
@@ -622,7 +628,10 @@ struct Write {
     taken: Vec<Extent>,
     /// Where in `done` each key put or deleted since the newest mark, and since the last thing done that was neither,
     /// was last put or deleted: what a put or a delete of it again takes the place of (design.md, The record).
-    latest: BTreeMap<(Bytes, Bytes), usize>,
+    ///
+    /// By tree and then by key, each looked for by the bytes a caller passes and shared with what was done: a key done
+    /// again asks for nothing, a new one for its bytes once, and a tree's name once (W28).
+    latest: BTreeMap<Shared, BTreeMap<Shared, usize>>,
     /// Of each page the write spilled, as its leaf was when it was last read back, the values in pages of their own it
     /// held: what a spill frees of them once that leaf is in memory and none there holds them now.
     loaded: BTreeMap<u64, Vec<Spill>>,
@@ -682,19 +691,19 @@ pub const BOUND: usize = 4096;
 pub enum Done {
     /// A value put under a key.
     Put {
-        /// The tree.
-        tree: Bytes,
-        /// The key.
-        key: Bytes,
+        /// The tree, its name shared by everything the write did in it (W28).
+        tree: Shared,
+        /// The key, shared with where the write looks for a key done again (W28).
+        key: Shared,
         /// The value, shared with the row the write holds (W13).
         value: Shared,
     },
     /// A key taken away.
     Delete {
-        /// The tree.
-        tree: Bytes,
-        /// The key.
-        key: Bytes,
+        /// The tree, shared as a put's is.
+        tree: Shared,
+        /// The key, shared as a put's is.
+        key: Shared,
     },
     /// Every key of a range taken away.
     DeleteRange {
@@ -851,8 +860,8 @@ impl Done {
         let owned = |bytes: &[u8]| bytes.to_vec();
         let bound = |bound: Bound<&[u8]>| bound.map(<[u8]>::to_vec);
         Some(match *op {
-            Op::Put { tree, key, value } => Done::Put { tree: owned(tree), key: owned(key), value: value.into() },
-            Op::Delete { tree, key } => Done::Delete { tree: owned(tree), key: owned(key) },
+            Op::Put { tree, key, value } => Done::Put { tree: tree.into(), key: key.into(), value: value.into() },
+            Op::Delete { tree, key } => Done::Delete { tree: tree.into(), key: key.into() },
             Op::DeleteRange { tree, start, end } => {
                 Done::DeleteRange { tree: owned(tree), range: (bound(start), bound(end)) }
             }
