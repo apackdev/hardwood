@@ -213,6 +213,32 @@ fn appends_in_a_write_that_spills_and_goes_back_to_marks() {
     assert_eq!(db.get(At::Newest, b"t", b"v").expect("it is read"), Some(value));
 }
 
+/// A change that is refused leaves its tree out of the write: the write that goes on to commit something else
+/// writes nothing of that tree, though the refused change had read its leaf into memory on the way down. Two
+/// databases made alike, one refused an append in the write and one not, end at the same page.
+#[test]
+fn a_refused_change_leaves_its_tree_out_of_the_write() {
+    use hardwood_format::catalog::{Field, Layout};
+    let ends = |refused: bool| {
+        let mut db = made();
+        let layout = Layout { sum: Some(Field { at: 2, width: 2 }), least_and_greatest: None };
+        commit(&mut db, |db| {
+            db.create_tree(b"t", layout).expect("it is made");
+            for n in 0..40_u8 {
+                assert_eq!(db.put(b"t", &[b'k', n], &[n; 200]), Ok(false));
+            }
+        });
+        db.begin().expect("no write is open");
+        if refused {
+            assert_eq!(db.append(b"t", b"new", b"ab"), Err(Error::ValueLacksField));
+        }
+        assert_eq!(db.put(b"u", b"k", b"v"), Ok(false));
+        db.commit().expect("it is committed");
+        (db.store().end(), db.content_hash(At::Newest, b"t").expect("it is read"))
+    };
+    assert_eq!(ends(true), ends(false));
+}
+
 /// A tree that sums a field has the field of a value appended to, and one too short for it is not appended to.
 #[test]
 fn a_value_appended_to_is_summed_and_one_too_short_for_the_field_is_refused() {
