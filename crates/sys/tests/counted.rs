@@ -671,6 +671,8 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// Read: 2,824 to 2,834, as written; with checks 24,936 to 24,972, 406 fewer. Written that no other count moves,
 /// and missed: a reply flush that folds asks some 140 times fewer, 2,055 to 2,074. The plant that counted replacing
 /// changes was read once after every flush had run and not flush by flush, so the folds' were not seen.
+/// Corrected: a reply flush that does not fold asks 8 fewer too, 264 to 267, and the large put 5 or 6 fewer, 125 to
+/// 142; both were taken as unmoved.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");

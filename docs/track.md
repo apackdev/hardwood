@@ -1434,14 +1434,17 @@ fewer a row replaced, 404 a commit of the every-leaf case, 2,824 to 2,834 in rel
 checks; no other count moves. **Read:** 2,824 to 2,834 in release, as written; 24,936 to 24,972 with checks, 406
 fewer. **Missed: a reply flush that folds asks some 140 times fewer**, 2,055 to 2,074 where about 2,200, and why:
 the plant's counter was read once after every flush had run and not flush by flush, so the folds' replacing changes
-were laid to the flushes before them. A reply flush that does not fold makes none and is unmoved. **Mutants, six by
-hand:** the key built again and the value copied again fail the count cases in both builds; nothing taken out of the
-hash, and a value in its cell hashed as a long one's hash, fail seven count cases with checks and a kernel case.
-**One survived every case:** a value held beside the leaf hashed as its stand-in, whose hash is zeros. No case
-compared a leaf's hash with its rows' after a change; the randomized leaf case now does, after every change, and the
-mutant fails it. A sixth, the held values looked for without first asking whether any is held, no case could tell,
-so the asking is removed. **In time: not read.** It is one hash and two asks of each replacing put; the reading is
-the next run of the rows on CI.
+were laid to the flushes before them. **Corrected (2026-12-13, found by W28): a reply flush that does not fold, and
+the large put, were written here as unmoved, and are not.** Read at this piece's head, in release: a reply flush 264
+to 267 asks where 272 to 275, and the large put 125 to 142 where 131 to 147. The same plant, read wrongly; both are
+within the ranges the cases held them to, which is why no case said so. **Mutants, six by hand:** the key built
+again and the value copied again fail the count cases in both builds; nothing taken out of the hash, and a value in
+its cell hashed as a long one's hash, fail seven count cases with checks and a kernel case. **One survived every
+case:** a value held beside the leaf hashed as its stand-in, whose hash is zeros. No case compared a leaf's hash
+with its rows' after a change; the randomized leaf case now does, after every change, and the mutant fails it. A
+sixth, the held values looked for without first asking whether any is held, no case could tell, so the asking is
+removed. **In time: not read.** It is one hash and two asks of each replacing put; the reading is the next run of
+the rows on CI.
 
 ### What a reply flush as the app writes it asks for
 
