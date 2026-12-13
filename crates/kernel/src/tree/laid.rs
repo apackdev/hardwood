@@ -333,6 +333,28 @@ impl Buffer {
         [self.leaf().prefix(), cell.key.here, rest].concat()
     }
 
+    /// What the `nth` cell's row adds to the content hash, its key being `key`: hashed where it lies, with no key
+    /// built and no value copied (W27).
+    fn lifted(&self, key: &[u8], nth: usize) -> u128 {
+        let cell = self.cell(nth);
+        debug_assert!(
+            {
+                let (prefix, rest) =
+                    (self.leaf().prefix(), cell.key.rest.map_or(&[][..], |spill| &self.rests[&spill.hash][..]));
+                key.len() == prefix.len() + cell.key.here.len() + rest.len()
+                    && key.starts_with(prefix)
+                    && key[prefix.len()..].starts_with(cell.key.here)
+                    && key.ends_with(rest)
+            },
+            "the cell is the key's"
+        );
+        match cell.value.rest {
+            None => lift(key, cell.value.here),
+            // One held beside the leaf, its cell's spill a stand-in, is hashed as it is held.
+            Some(spill) => self.held.get(key).map_or_else(|| lift_hashed(key, &spill.hash), |held| held.lift(key)),
+        }
+    }
+
     /// The value of the `nth` cell, as a row has it: one held beside it if its spill stands in for one.
     fn value(&self, nth: usize) -> Value {
         if let Some(value) = self.held(nth) {
@@ -598,10 +620,7 @@ impl Laid {
     pub(super) fn change(&mut self, key: &[u8], place: Place, value: Option<&Value>) -> Option<usize> {
         let size = self.size();
         // What the row there added to the hash, taken out if the change is made.
-        let lost = place.at.ok().map_or(0, |at| {
-            let buffer = &self.run[place.buffer];
-            buffer.value(at).lift(&buffer.key(at))
-        });
+        let lost = place.at.ok().map_or(0, |at| self.run[place.buffer].lifted(key, at));
         let buffer = &mut self.run[place.buffer];
         let moved = match buffer.try_change(key, place.at, value) {
             Tried::Made(moved) => moved,
@@ -737,6 +756,10 @@ mod tests {
                 seen[4] +=
                     usize::from(mark.run.iter().zip(&laid.run).any(|(one, other)| !Rc::ptr_eq(&one.page, &other.page)));
                 holds(&laid, &rows, size, &what);
+                // What its rows hash to moves with each change, whatever the row replaced was: in its cell, lying
+                // elsewhere, or held beside the leaf with a stand-in in its cell (W27).
+                let summed = rows.iter().fold(0u128, |hash, (key, value)| hash.wrapping_add(value.lift(key)));
+                assert_eq!(laid.hash(), summed, "{what}: the hash");
             }
         }
         // Changes in place, buffers cut in two and gone, runs past a page, marks kept, changes left to rows.
