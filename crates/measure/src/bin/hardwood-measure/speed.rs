@@ -661,6 +661,11 @@ mod unix {
             let row = passes::alone(&mut Asked { both: &mut both, sealed }, [&halves[0], &halves[1]], STEP_SETTLING)?;
             Ok((Timing::of(row.lmdb), Timing::of(row.door)))
         };
+        // Each store comes slow from the load, for longer than a pass's settling: by pass, LMDB's steps took 2.22
+        // and then 1.10 ms and the door's 1.40 and then 1.04 (run 49065624935, `docs/track.md` W16). So the first
+        // row is run once whole and not kept.
+        eprintln!("ROW ==== begins: the step, nothing synced, not kept");
+        steps(false).map_err(failed)?;
         eprintln!("ROW ==== begins: the step, nothing synced");
         let (step_lmdb, step_door) = steps(false).map_err(failed)?;
         eprintln!("ROW ==== begins: the step, durable");
@@ -737,7 +742,8 @@ mod unix {
             Beside::faster("A reply appended to, made durable at every flush", plain_lmdb_sealed, plain_door_sealed),
         ];
         let reading = figures.iter().map(Beside::said).collect::<Vec<_>>().join("; ");
-        let steps = 2 * PASSES * (STEP_SETTLING + STEP_ROUNDS / PASSES);
+        // The row not kept, and the two that are.
+        let steps = 3 * PASSES * (STEP_SETTLING + STEP_ROUNDS / PASSES);
         let sizes = [
             loaded.held("The data file after the load"),
             stepped.held(&format!("The data file after {steps} steps")),
@@ -766,7 +772,8 @@ mod unix {
                  whole on the door, the second on the door and then on LMDB, and before each of the four passes \
                  both are synced whole, off the clock (`crates/measure/src/passes.rs`). {STEP_ROUNDS} steps are kept \
                  of each row, the first {STEP_SETTLING} of each pass left out, and {REPLIES} replies, the first \
-                 {REPLY_SETTLING} of each pass left out. The exemplar's reply is the door's alone: a message's text \
+                 {REPLY_SETTLING} of each pass left out. The first row is run once whole before it and not kept, \
+                 each store coming slow from the load for longer than a pass's settling. The exemplar's reply is the door's alone: a message's text \
                  appended to with what arrived at each flush, of 40 to 120 bytes"
             ),
             command,

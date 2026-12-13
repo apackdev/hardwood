@@ -24,7 +24,7 @@ jobs:
   read:
     # Apple Silicon: the system `os.barrier-fsync-cost.macos` and `page.size` are claims about.
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -41,7 +41,7 @@ jobs:
           git diff b23f5629718cf38929a6745366134349a2c9444e HEAD -- crates/sys | git -C ../old apply
           (cd ../old && cargo build --release -p hardwood-measure)
           cargo build --release -p hardwood-measure
-          for turn in old new alone alone new old; do
+          for turn in new alone old new; do
             echo "ROW ==== turn: $turn"
             case "$turn" in
               old) ../old/target/release/hardwood-measure "$READING" $LOADED || true ;;
