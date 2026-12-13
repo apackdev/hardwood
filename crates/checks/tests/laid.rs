@@ -10,7 +10,7 @@ use hardwood_format::page::{self, Kind};
 use hardwood_kernel::store;
 use hardwood_kernel::system::File;
 use hardwood_kernel::tree::{At, Db};
-use hardwood_sim::{Refusing, Sim};
+use hardwood_sim::Sim;
 
 const WHICH: [u8; 16] = *b"a database's own";
 const PAGE: usize = 4096;
@@ -254,7 +254,8 @@ fn a_build_stopped_among_its_writes_leaves_no_page_noted() {
         }
         let (noted, held, written) = (db.store().laid_unread(), db.laid_held(), db.runs_written());
         scattered(&mut db, 4);
-        db.store_mut().file_mut().refuse(Refusing { seed, write: 4, ..Refusing::default() });
+        let refusing = hardwood_sim::Refusing { seed, write: 4, ..hardwood_sim::Refusing::default() };
+        db.store_mut().file_mut().refuse(refusing);
         let committed = db.commit();
         db.store_mut().file_mut().refuse_no_more();
         let runs = db.runs_written().1 - written.1;
