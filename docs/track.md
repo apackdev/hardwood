@@ -1468,6 +1468,20 @@ thing done, and something else done leaving the keys done before it (the kernel'
 nothing toward the bound, and the bound not held after a put (its `spill` cases). **In time: not read**; the reading
 is the next run of the rows on CI.
 
+**W30. What was under a key is copied out only for what reads it (2026-12-13, by the measurer).** Found reading
+`change_with` for the put's share of a flush: its laid arm copied the row's value out of its cell (`laid.get`) for
+every put and delete and gave it to a closure that, for those two, reads nothing; only an append reads what was
+there. `change_with` is now told whether its closure reads, by a word a branch passes down. **Written before it**
+(`e48328c`, four count cases failing in release and three with checks; counted by a plant read at each section's
+ends at W28's head, the figures re-read there with sources touched): 202 asks fewer a commit of the every-leaf case,
+its 200 puts and two of the catalog's; 4 a reply flush; 39 a flush that folds; 2 the large put; 40 for forty more
+puts of one key. **Read, release:** 1,624 to 1,634, 249 to 252, 1,518 to 1,537 and 153 to 158, each as written. With
+checks 23,735 to 23,771 and 5,111 to 5,155, one and three fewer than written. The large put 119 to 137 where 120 to
+137 was written: its first round asks 3 fewer, which the plant showed and was written down as 2. **Mutants, five by
+hand, all failing a case:** a put reading what was there, the copy made only when not read, and a branch passing
+down that it reads (four count cases); an append given nothing (eleven of the kernel's `appends` cases); a branch
+passing down that it does not read (one). **In time: not read.**
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system
