@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hardwood_format::branch::Child;
 use hardwood_format::seq::Seq;
 use hardwood_format::space::{self, Before};
+use hardwood_kernel::space as kernel_space;
 use hardwood_kernel::store;
 use hardwood_kernel::tree::{self, Db, Error};
 use hardwood_reference::{Answer, At, Field, Kind, Layout, Op, Reference, Refusal};
@@ -78,6 +79,9 @@ pub struct Kernel {
     /// Whether nothing but reads has been asked since a commit was answered: what the kernel goes on with is then
     /// what that commit wrote.
     committed: bool,
+    /// Every commit made, oldest first: pages born after the one halfway along are young as each write begins, as a
+    /// checkpoint taken now and then leaves them (young pages), so that a run has pages young and pages not.
+    commits: Vec<Seq>,
 }
 
 impl Kernel {
@@ -88,7 +92,7 @@ impl Kernel {
     /// If the kernel will not make one: nothing here refuses it.
     pub fn new(page_size: u32) -> Kernel {
         let db = Db::create(Sim::new(), page_size, *b"held to the ref.").expect("an empty file takes a database");
-        Kernel { db, again: 0, stops: 1, held: BTreeMap::new(), committed: false }
+        Kernel { db, again: 0, stops: 1, held: BTreeMap::new(), committed: false, commits: Vec::new() }
     }
 
     /// A kernel whose writes spill what they have in memory once they have more than `bound` nodes there: so
@@ -210,7 +214,9 @@ impl Kernel {
     pub fn free_for_a_commit(&self) -> Taken {
         let space = self.db.space();
         let oldest = self.oldest_held();
-        let waiting = space.queued().filter(|(commit, _)| *commit <= oldest).map(|(_, extent)| extent);
+        // What waits young is freed by the same bound, nothing here holding a checkpoint.
+        let waiting =
+            space.queued().filter(|(commit, _)| *commit & !kernel_space::YOUNG <= oldest).map(|(_, extent)| extent);
         let pages: BTreeSet<u64> =
             space.free().chain(waiting).flat_map(|(first, pages)| first..first + pages).collect();
         Taken { free: runs::extents(&pages), end: self.db.store().end(), ..Taken::default() }
@@ -437,8 +443,18 @@ impl Kernel {
     fn once(&mut self, op: &Op) -> Result<Answer, Failed> {
         let db = &mut self.db;
         match op {
-            Op::Begin => answered(db.begin(), |()| Answer::Done),
-            Op::Commit => answered(db.commit(), Answer::Committed),
+            Op::Begin => {
+                let after = self.commits.get(self.commits.len() / 2).copied().unwrap_or(Seq::NONE);
+                db.hold_young(Some(after), None);
+                answered(db.begin(), |()| Answer::Done)
+            }
+            Op::Commit => {
+                let committed = db.commit();
+                if committed.is_ok() {
+                    self.commits.push(db.seq(tree::At::Newest).expect("the newest is there"));
+                }
+                answered(committed, Answer::Committed)
+            }
             Op::Abort => answered(db.abort(), |()| Answer::Done),
             Op::Hold => {
                 let handle = db.hold();
