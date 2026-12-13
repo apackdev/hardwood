@@ -206,8 +206,9 @@ fn found<S: System>(
             let (kind, epoch, durable) = (record.kind, record.epoch, record.durable);
             // Of an epoch no database is begun in, `1 << 31` or after: from no file the kernel made, and refused, not
             // replayed. A page its commits stopped using would wait under a number with the young bit set and the
-            // epoch's own, which no release reaches.
-            if epoch >= EPOCHS || durable.epoch() >= EPOCHS {
+            // epoch's own, which no release reaches. The format holds a commit's number to its record's epoch, and an
+            // epoch record's to an older; a checkpoint's record counts only where its commit's was read.
+            if epoch >= EPOCHS {
                 return Err(Error::EpochsSpent);
             }
             let end = reading.end();
