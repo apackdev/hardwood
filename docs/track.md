@@ -1939,11 +1939,48 @@ And by the function the time is in, whatever called it:
     itself: if it slows a sync on the disk whoever asks for it, the young turn had little of it, 46,109 pages a
     window for the system to write back where master leaves about 1.19 million. The probe for it is LMDB's rows with
     the door loaded and then doing nothing (run 49045771492, by turns with both; written before it: 15 to 30 s for
-    LMDB's reply appended to made durable where 65 to 100 with the door beside it, at two in three). **Not
+    LMDB's reply appended to made durable where 65 to 100 with the door beside it, at two in three; read below). **Not
     predicted:** on the turn that synced the door's files before each of LMDB's commits the door's own rows fell,
     17.00 s and 21.65 s in the reply appended to where 28.31 and 46.47, 22.29 and 41.18: the probe's sync did the
     door's write-back off the clock and its checkpoints found little to write. That is the probe's and no reading of
     the door, though it says again what the checkpoints' sync is of those rows.
+    **LMDB alone, and it is the door** (run 49045771492: both, LMDB with the door loaded, synced whole and then
+    doing nothing, both, LMDB alone again; master's door). LMDB's time in the order the turns ran:
+
+    | LMDB's row | both | alone | both | alone |
+    | --- | --- | --- | --- | --- |
+    | step, nothing synced | 3.01 ms | 1.54 ms | 2.80 ms | 2.57 ms |
+    | step, made durable | 12.11 ms | 5.90 ms | 12.80 ms | 11.08 ms |
+    | the app's reply, nothing synced | 370 ms | 162 ms | 440 ms | 248 ms |
+    | the app's reply, made durable | 6.48 s | 2.04 s | 8.39 s | 5.01 s |
+    | the reply appended to, nothing synced | 3.32 s | 3.16 s | 6.76 s | 3.26 s |
+    | the reply appended to, made durable | 100.27 s | 21.27 s | 76.89 s | 26.48 s |
+
+    **Predicted against read.** Written before the run, in the paragraph above and to the kernel's writer: the reply
+    appended to made durable 15 to 30 s alone where 65 to 100 with the door beside it. Held on both turns. **Not
+    predicted where a reader can check it:** the other rows. The measurer's own notes before the run, which no
+    commit or message carries, had the app's reply made durable at 2.5 to 4.5 s, read 2.04 and 5.01, faster alone on
+    both turns; and the rows that ask for no sync within the turns with both, which missed, LMDB being faster alone
+    there too, the app's reply by about two: the door's load was taken to reach LMDB through its sync alone, and it
+    reaches a row that asks for none. So master's door beside it makes LMDB's reply appended to made durable 2.9 to
+    4.7 times as long, and every ratio of that row taken with master's door flattered the door by as much: the
+    door's 56.78 and 46.42 s here are 1.8 to 2.7 of LMDB's alone, where the measure says 0.57 and 0.60, and so of
+    the 0.55 to 0.65 this track has for master.
+    **The young door** (C5, run 49044518189) writes 46,000 pages a window where master's writes 1.19 million, and
+    LMDB beside it ran its reply appended to made durable in 80.24 and 20.86 s, and in 19.55 s in the trial: two
+    turns of three at its time alone, as the load says, and one not, which is not explained. The door's 11.94 and
+    9.63 s are under LMDB's alone, 21 to 26 s, as its rows made durable for the app's reply (916 and 865 ms against
+    2.04 and 5.01 s) and the step (2.73 and 1.84 ms against 5.90 and 11.08) are, across two runs, which is as far as
+    that goes. Said wrongly by the measurer after that run and before this one: that LMDB's rows made durable move
+    with the turn and not with the door.
+    **So the measure is the finding, and a piece (the measurer's, `crates/measure`, not built):** it times the two
+    commit by commit in one process on one disk, and each one's write-back and checkpoints fall in the other's time.
+    What it owes: each store's rows timed in a pass of its own, the other loaded and idle and synced whole first, on
+    one runner in one run; and the door alone, which this probe did not take, the plans being made by LMDB's side.
+    Until then a row made durable is reported by the door's own time, and beside LMDB's alone where one was taken.
+    `speed.step-and-reply` is not moved by it: the rows that keep it open ask for no sync, and with the young door
+    they are 1.06 to 1.12, 2.81 to 3.04 and 3.02 to 3.08 of LMDB's on the same turns; beside master's door LMDB was
+    slower in those rows too, so a ratio taken with a door beside it is if anything kind to the door.
   - **A reply's flush before a checkpoint, counted** (`crates/sys/tests/counted.rs`, with #428). The count test of
     the app's flush takes no checkpoint, so until #428 it held a state no database is in for long, every page given
     out again the commit after it was let go. With every commit held until a checkpoint is published before the
