@@ -2503,6 +2503,32 @@ bound waits for all of it.
   file within a tenth of master's after the replies. A miss on the reply appended to would be the noted word or a
   plant holding what the trial gave out: the measure's load plants nothing, so it is the word, a checkpointer that
   died, which the measure has none of.
+  **Read** (#433 merged at 8da6eb5; run 49044518189, its crates at 271bd80 over master `c5be0bf`, four turns,
+  master, young, master, young, page writes counted between checkpoints). Each row at the median, master's two turns
+  against young's two:
+
+  | Row | Master | Young | Written before | |
+  | --- | --- | --- | --- | --- |
+  | The reply appended to, nothing synced | 35.68 and 36.44 s, 83 checkpoints each | 11.17 and 9.65 s, none | under 3 checkpoints, 8 to 12 s | held |
+  | The app's reply, nothing synced | 2.58 and 3.18 s, 4 checkpoints | 571 and 474 ms, none | under a second | held |
+  | The step, nothing synced | 4.50 and 5.40 ms | 1.86 and 1.84 ms | 1.7 to 2.2 ms | held |
+  | The reply appended to, made durable | 58.13 and 47.03 s, 82 checkpoints | 11.94 and 9.63 s, 2 | a quarter to a fifth | held, 0.21 |
+  | The app's reply, made durable | 4.54 and 4.44 s, 5 checkpoints | 916 and 865 ms, none | a quarter to a fifth | held, 0.20 |
+  | The step, made durable | 3.94 and 4.95 ms, 1 checkpoint | 2.73 and 1.84 ms, none | a quarter to a fifth | **missed**, 0.51 |
+  | The file after the replies | 1,344,536,576 bytes | 1,417,936,896 bytes | within a tenth | held, 1.055 |
+
+  **The step made durable missed:** it took one checkpoint on master's turn, so its time is its own sync, which young
+  pages do not touch; the quarter to a fifth was the replies', whose time was the checkpoints'. **Not predicted: the
+  file is larger, not smaller,** by 2.9% after the load (1,374,945,280 bytes against 1,336,672,256) and 5.5% after
+  the replies, growing 43 MB over young's rows where master's grew 8 MB. What the counts point to, not read apart: a
+  page born before the load's last checkpoint that a row lets go waits for two checkpoints as it did, and young pages
+  force none, 2 checkpoints over young's rows against master's 175. So such pages wait where master's checkpoints gave
+  them out, as far as the bound a quarter of the file sets, past which the pages waiting force a checkpoint as before.
+  **Against LMDB on the same turns**, the unsynced rows are still over it: the step 1.06 and 1.12 of LMDB's (1.86
+  against 1.76 ms, 1.84 against 1.65), from 2.43 and 1.84 on master's; the app's reply 2.81 and 3.04 (571 against
+  203 ms, 474 against 156), from 8.9 and 7.1; the reply appended to 3.02 and 3.07 (11.17 against 3.70 s, 9.65
+  against 3.14), from 7.5 and 6.4. Every row made durable is under LMDB's. What is left of the three is W13 and W14,
+  and what the commit split names.
 
 ## Beside the speed work
 
