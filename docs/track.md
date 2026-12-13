@@ -1928,9 +1928,22 @@ And by the function the time is in, whatever called it:
     at an even one after none, and it may carry what the door left for the system to write back. If it does, LMDB's
     flushes made durable are slower at the odd than at the even, on master more than on the young turn; a ratio of a
     row made durable is not to be compared across these turns, the door's times are; and the ratios taken on master
-    flatter the door. Not read yet: the measure keeps a reply's time and not a flush's, so no run taken says it by
-    odd and even. A probe by turns is taken (run 49020490462: each store timed with every file of the other synced
-    first, untimed), its predictions written before it.
+    flatter the door. Written before the probe (run 49020490462: plain, LMDB with every file of the door's synced
+    before each of its commits, the door with LMDB's synced before each of its own, plain; master's door): LMDB's
+    reply appended to made durable 15 to 30 s apart against 70 to 90 plain, the app's 3 to 4.5 s against 5.5 to 6.5.
+    **Read, and it is not that.** LMDB's reply appended to, made durable: 100.02 s, 89.40 s apart, 95.58 s and 66.78
+    s; the app's 7.26 s, 5.65 s apart, 6.87 s and 6.66 s. With nothing of the door's left to write back, LMDB's sync
+    is as slow: it does not carry the door's pages. **Missed, and why:** the prediction took the young turn's 19.55
+    s to be LMDB's sync without the door's pages in it, and the probe took the pages out and left the door writing
+    them, a million page writes a window to the one disk, in the same seconds. What is left to try is that load
+    itself: if it slows a sync on the disk whoever asks for it, the young turn had little of it, 46,109 pages a
+    window for the system to write back where master leaves about 1.19 million. The probe for it is LMDB's rows with
+    the door loaded and then doing nothing (run 49045771492, by turns with both; written before it: 15 to 30 s for
+    LMDB's reply appended to made durable where 65 to 100 with the door beside it, at two in three). **Not
+    predicted:** on the turn that synced the door's files before each of LMDB's commits the door's own rows fell,
+    17.00 s and 21.65 s in the reply appended to where 28.31 and 46.47, 22.29 and 41.18: the probe's sync did the
+    door's write-back off the clock and its checkpoints found little to write. That is the probe's and no reading of
+    the door, though it says again what the checkpoints' sync is of those rows.
   - **A reply's flush before a checkpoint, counted** (`crates/sys/tests/counted.rs`, with #428). The count test of
     the app's flush takes no checkpoint, so until #428 it held a state no database is in for long, every page given
     out again the commit after it was let go. With every commit held until a checkpoint is published before the
@@ -1939,9 +1952,18 @@ And by the function the time is in, whatever called it:
     (C3's rule, read here flush by flush: 11 pages at flushes 3, 6 and 9, 15 by flush 61). The test holds that law,
     and three mutants of the rule fail it: the whole written a commit late, a commit early, and never. In a build
     with checks what a flush asks for rises by 21 asks and about 2,500 bytes a flush, the checks comparing the space
-    whole at every commit. **Owed, the measurer's:** the flush with checkpoints behind it has no count test. Two
-    checkpoints taken after the load give counts that follow what the load let go for twenty flushes and then lay
-    fresh, so it wants a cadence chosen, and it is written against young pages, which change both.
+    whole at every commit. **With young pages (#433)** that law is gone with what made it: a flush lays its pages
+    where the flush before let its own go, in four to seven writes, the file no longer for it but at a fold, five
+    pages at the most, and no settled flush writes the whole again; what it asks for is back in the ranges it had
+    before #428. **The flush with checkpoints behind it is counted too**
+    (`a_reply_flush_with_checkpoints_behind_it_makes_the_file_no_longer`): one taken before every eighth flush, and
+    again before every fifth, over 96 flushes. Written before the run: the file ten pages longer after each of the
+    first two checkpoints and no longer after the third. Read: nine or ten and one after each of the first two, five
+    at the first fold and one or two after it, 26 or 27 pages in all and none in the last 32 flushes. A flush's
+    pages lie in more runs there and it asks up to 318 times where 290. Four mutants of the rule, each failing:
+    nothing young, and the chain before not young, fail both tests; nothing young once a checkpoint is fails the
+    second alone, the file 155 pages longer; every page young whatever checkpoint has it, the unsafe one, fails the
+    second alone, at the flush after the first checkpoint, which then lays nothing past the end.
 - **The other 2.1% of syncs is a journal segment made** (`journal::make` under `Journal::ready`): the new
   segment synced, and its directory. A reply appended to fills segments quickly, its text and its index values
   being journaled at every flush. It has no piece yet: how large a segment is decides how often.
