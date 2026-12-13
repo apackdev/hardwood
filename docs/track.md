@@ -1956,13 +1956,16 @@ And by the function the time is in, whatever called it:
     | the reply appended to, nothing synced | 3.32 s | 3.16 s | 6.76 s | 3.26 s |
     | the reply appended to, made durable | 100.27 s | 21.27 s | 76.89 s | 26.48 s |
 
-    **Predicted against read.** The reply appended to made durable 15 to 30 s alone: held on both turns. The app's
-    reply made durable 2.5 to 4.5 s: under once and over once, faster alone on both. The rows that ask for no sync
-    within the turns with both: **missed**, LMDB being faster alone there too, the app's reply by about two; the
-    prediction had the door's load reach LMDB through its sync alone, and it reaches a row that asks for none. So
-    master's door beside it makes LMDB's reply appended to made durable 2.9 to 4.7 times as long, and every ratio of
-    that row taken with master's door flattered the door by as much: the door's 56.78 and 46.42 s here are 1.8 to
-    2.7 of LMDB's alone, where the measure says 0.57 and 0.60, and so of the 0.55 to 0.65 this track has for master.
+    **Predicted against read.** Written before the run, in the paragraph above and to the kernel's writer: the reply
+    appended to made durable 15 to 30 s alone where 65 to 100 with the door beside it. Held on both turns. **Not
+    predicted where a reader can check it:** the other rows. The measurer's own notes before the run, which no
+    commit or message carries, had the app's reply made durable at 2.5 to 4.5 s, read 2.04 and 5.01, faster alone on
+    both turns; and the rows that ask for no sync within the turns with both, which missed, LMDB being faster alone
+    there too, the app's reply by about two: the door's load was taken to reach LMDB through its sync alone, and it
+    reaches a row that asks for none. So master's door beside it makes LMDB's reply appended to made durable 2.9 to
+    4.7 times as long, and every ratio of that row taken with master's door flattered the door by as much: the
+    door's 56.78 and 46.42 s here are 1.8 to 2.7 of LMDB's alone, where the measure says 0.57 and 0.60, and so of
+    the 0.55 to 0.65 this track has for master.
     **The young door** (C5, run 49044518189) writes 46,000 pages a window where master's writes 1.19 million, and
     LMDB beside it ran its reply appended to made durable in 80.24 and 20.86 s, and in 19.55 s in the trial: two
     turns of three at its time alone, as the load says, and one not, which is not explained. The door's 11.94 and
