@@ -76,7 +76,7 @@ impl<F: File> Db<F> {
     /// A row's value, read where it lies if that is not in memory.
     fn value(&mut self, value: &Value) -> Result<Bytes, Error> {
         match value {
-            Value::Here(bytes) => Ok(bytes.clone()),
+            Value::Here(bytes) => Ok(bytes.to_vec()),
             Value::There(spill) => self.spilled(spill),
             Value::Grown(grown) => self.grown_bytes(grown),
         }
@@ -243,7 +243,7 @@ impl<F: File> Db<F> {
                             self.store.holds(rest.page, if rest.head { size } else { rest.len })?;
                             Value::There(rest)
                         }
-                        None => Value::Here(cell.value.here.to_vec()),
+                        None => Value::Here(cell.value.here.into()),
                     };
                     let key = self.whole(leaf.prefix(), &cell.key)?;
                     // Keys out of order are a page no writer writes, and no search of it is to be answered.

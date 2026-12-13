@@ -98,12 +98,13 @@ impl<F: File> Db<F> {
     /// memory and what of it lay in pages of its own left there. Nothing is a change.
     fn grown(&mut self, was: Option<&Value>, bytes: &[u8]) -> Result<Value, Error> {
         if bytes.is_empty() {
-            return Ok(was.cloned().unwrap_or(Value::Here(Vec::new())));
+            return Ok(was.cloned().unwrap_or(Value::Here(Shared::default())));
         }
-        let none = Value::Here(Vec::new());
+        let none = Value::Here(Shared::default());
         let mut grown = match was.unwrap_or(&none) {
             Value::Here(here) if here.len() + bytes.len() <= Limits::of(self.store.page_size()).value => {
-                return Ok(Value::Here([here, bytes].concat()));
+                // One buffer of the two, asked for once at their length.
+                return Ok(Value::Here(here.iter().chain(bytes).copied().collect()));
             }
             Value::Here(here) => Grown::of(here),
             Value::There(spill) => self.reopened(spill)?,
@@ -328,26 +329,51 @@ impl<F: File> Db<F> {
     /// Say what the write that is open did.
     fn did(&mut self, done: Done) {
         let Some(write) = self.write.as_mut() else { return };
-        if let Done::Put { key, value, .. } | Done::Append { key, bytes: value, .. } = &done {
+        if let Done::Append { key, bytes, .. } = &done {
+            self.brought += key.len() + bytes.len();
+        }
+        debug_assert!(!matches!(done, Done::Put { .. } | Done::Delete { .. }), "a put or a delete is said by `did_to`");
+        write.latest.clear();
+        write.done.push(done);
+        self.hold_to_bound();
+    }
+
+    /// Say that the write that is open put or deleted `key` in `tree`: `done` makes what it did of the two, shared.
+    ///
+    /// Puts and deletes of keys apart, with nothing else between, come to the same whatever their order: one of a key
+    /// put or deleted before takes the place of that one, and the record says the key once.
+    fn did_to(&mut self, tree: &[u8], key: &[u8], done: impl FnOnce(Shared, Shared) -> Done) {
+        let Some(write) = self.write.as_mut() else { return };
+        let name = match write.latest.get_key_value(tree) {
+            Some((name, _)) => name.clone(),
+            None => {
+                let name = Shared::from(tree);
+                write.latest.insert(name.clone(), BTreeMap::new());
+                name
+            }
+        };
+        let keys = write.latest.get_mut(tree).expect("it is there or was put there");
+        let done = match keys.get_key_value(key) {
+            Some((key, &at)) => {
+                let done = done(name, key.clone());
+                write.done[at] = done;
+                &write.done[at]
+            }
+            None => {
+                let key = Shared::from(key);
+                keys.insert(key.clone(), write.done.len());
+                write.done.push(done(name, key));
+                write.done.last().expect("it was pushed")
+            }
+        };
+        if let Done::Put { key, value, .. } = done {
             self.brought += key.len() + value.len();
         }
-        match &done {
-            // Puts and deletes of keys apart, with nothing else between, come to the same whatever their order: one of
-            // a key put or deleted before takes the place of that one, and the record says the key once.
-            Done::Put { tree, key, .. } | Done::Delete { tree, key } => {
-                match write.latest.entry((tree.clone(), key.clone())) {
-                    Entry::Occupied(at) => write.done[*at.get()] = done,
-                    Entry::Vacant(at) => {
-                        at.insert(write.done.len());
-                        write.done.push(done);
-                    }
-                }
-            }
-            _ => {
-                write.latest.clear();
-                write.done.push(done);
-            }
-        }
+        self.hold_to_bound();
+    }
+
+    /// Hold the write that is open to its bound, once enough has been brought in to be worth the count.
+    fn hold_to_bound(&mut self) {
         // Counting is a walk of every row the write has, so it waits for an eighth of the bound to be brought in, or
         // a page: it is then a few steps for each row brought, and what the write has passes the bound by that and
         // by what one operation brings, and no more.
@@ -589,6 +615,8 @@ impl<F: File> Db<F> {
             let spill = self.staged(value)?;
             return self.link(tree, key, spill);
         }
+        // The put's one copy of its value: the row the write holds and what it says it did share it (W13).
+        let value: Shared = value.into();
         // A tree is made by what is put into it, and only once the put is done.
         let was = self.changing(tree, true, |db, held| {
             if !held.takes(value.len() as u64) {
@@ -600,11 +628,11 @@ impl<F: File> Db<F> {
                 None => db.empty_leaf(),
             };
             // Nothing is changed until the leaf is reached, and a page read on the way is the page it was.
-            let was = db.change(&mut root, height, key, Some(Value::Here(value.to_vec())));
+            let was = db.change(&mut root, height, key, Some(Value::Here(value.clone())));
             (held.root, held.height) = (Some(root), height);
             was
         })?;
-        self.did(Done::Put { tree: tree.to_vec(), key: key.to_vec(), value: value.to_vec() });
+        self.did_to(tree, key, |tree, key| Done::Put { tree, key, value });
         Ok(was.unwrap_or(false))
     }
 
@@ -701,7 +729,7 @@ impl<F: File> Db<F> {
         })?;
         let was = was.unwrap_or(false);
         if was {
-            self.did(Done::Delete { tree: tree.to_vec(), key: key.to_vec() });
+            self.did_to(tree, key, |tree, key| Done::Delete { tree, key });
         }
         Ok(was)
     }
@@ -858,7 +886,7 @@ impl<F: File> Db<F> {
                 Some(root) => root,
                 None => db.empty_leaf(),
             };
-            let was = db.change(&mut root, height, &epoch.to_be_bytes(), Some(Value::Here(value.to_vec())));
+            let was = db.change(&mut root, height, &epoch.to_be_bytes(), Some(Value::Here(value[..].into())));
             (held.root, held.height) = (Some(root), height);
             was
         })?;

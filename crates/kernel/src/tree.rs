@@ -53,7 +53,6 @@
 //! the whole tree in the catalog. So a sum, a least and a greatest over a range are had from the entries of the
 //! pages that lie wholly in it, as a count is, and a key is found by how many come before it the same way.
 
-use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -95,6 +94,47 @@ pub use load::{LOAD_EXTENT, Load};
 
 /// Bytes: a key, a value or a tree's name.
 pub type Bytes = Vec<u8>;
+
+/// Bytes held once and shared (W13): a put's value is copied once, and the row the write holds, the row held beside a
+/// leaf and what the write says it did each count it and do not copy it. No bytes are held as nothing, and asked for
+/// nothing: a row with no value is most of an index.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Shared(Option<Rc<[u8]>>);
+
+/// Looked for by its bytes: it is ordered and equal as they are, no bytes being held one way only.
+impl core::borrow::Borrow<[u8]> for Shared {
+    fn borrow(&self) -> &[u8] {
+        self
+    }
+}
+
+impl core::ops::Deref for Shared {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+}
+
+impl From<&[u8]> for Shared {
+    fn from(bytes: &[u8]) -> Shared {
+        Shared((!bytes.is_empty()).then(|| bytes.into()))
+    }
+}
+
+impl From<Vec<u8>> for Shared {
+    fn from(bytes: Vec<u8>) -> Shared {
+        Shared::from(&bytes[..])
+    }
+}
+
+impl FromIterator<u8> for Shared {
+    /// One buffer, asked for once where the iterator knows its length.
+    fn from_iter<I: IntoIterator<Item = u8>>(bytes: I) -> Shared {
+        let bytes: Rc<[u8]> = bytes.into_iter().collect();
+        Shared((!bytes.is_empty()).then_some(bytes))
+    }
+}
 
 /// The key a page written begins at, as its parent will say it: borrowed from the node it was built from where
 /// that has it, so that a child not changed asks the allocator for nothing (W20).
@@ -290,7 +330,7 @@ fn lift_hashed(key: &[u8], value: &Hash128) -> u128 {
 /// appended to, what of it stays where it lies and what is new.
 #[derive(Clone, Debug)]
 enum Value {
-    Here(Bytes),
+    Here(Shared),
     There(Spill),
     Grown(Rc<Grown>),
 }
@@ -588,7 +628,10 @@ struct Write {
     taken: Vec<Extent>,
     /// Where in `done` each key put or deleted since the newest mark, and since the last thing done that was neither,
     /// was last put or deleted: what a put or a delete of it again takes the place of (design.md, The record).
-    latest: BTreeMap<(Bytes, Bytes), usize>,
+    ///
+    /// By tree and then by key, each looked for by the bytes a caller passes and shared with what was done: a key done
+    /// again asks for nothing, a new one for its bytes once, and a tree's name once (W28).
+    latest: BTreeMap<Shared, BTreeMap<Shared, usize>>,
     /// Of each page the write spilled, as its leaf was when it was last read back, the values in pages of their own it
     /// held: what a spill frees of them once that leaf is in memory and none there holds them now.
     loaded: BTreeMap<u64, Vec<Spill>>,
@@ -648,19 +691,19 @@ pub const BOUND: usize = 4096;
 pub enum Done {
     /// A value put under a key.
     Put {
-        /// The tree.
-        tree: Bytes,
-        /// The key.
-        key: Bytes,
-        /// The value.
-        value: Bytes,
+        /// The tree, its name shared by everything the write did in it (W28).
+        tree: Shared,
+        /// The key, shared with where the write looks for a key done again (W28).
+        key: Shared,
+        /// The value, shared with the row the write holds (W13).
+        value: Shared,
     },
     /// A key taken away.
     Delete {
-        /// The tree.
-        tree: Bytes,
-        /// The key.
-        key: Bytes,
+        /// The tree, shared as a put's is.
+        tree: Shared,
+        /// The key, shared as a put's is.
+        key: Shared,
     },
     /// Every key of a range taken away.
     DeleteRange {
@@ -817,8 +860,8 @@ impl Done {
         let owned = |bytes: &[u8]| bytes.to_vec();
         let bound = |bound: Bound<&[u8]>| bound.map(<[u8]>::to_vec);
         Some(match *op {
-            Op::Put { tree, key, value } => Done::Put { tree: owned(tree), key: owned(key), value: owned(value) },
-            Op::Delete { tree, key } => Done::Delete { tree: owned(tree), key: owned(key) },
+            Op::Put { tree, key, value } => Done::Put { tree: tree.into(), key: key.into(), value: value.into() },
+            Op::Delete { tree, key } => Done::Delete { tree: tree.into(), key: key.into() },
             Op::DeleteRange { tree, start, end } => {
                 Done::DeleteRange { tree: owned(tree), range: (bound(start), bound(end)) }
             }
@@ -3079,7 +3122,7 @@ mod tests {
                     });
                     // `PREFIX` and what is not room: what is written.
                     let took = SIZE - writer.room();
-                    let rows = rows.into_iter().map(|(key, value)| (key, Value::Here(value))).collect();
+                    let rows = rows.into_iter().map(|(key, value)| (key, Value::Here(value.into()))).collect();
                     let node = Node::Leaf(Rc::new(rows), Read::default());
                     match whole {
                         true => assert_eq!(weight(&node, SIZE, 0), took, "{shared} shared, {long}, {count} rows"),
@@ -3164,8 +3207,9 @@ mod tests {
             hash: [0; 16],
         };
         let page = Node::Page(Under::new(child, &[]));
-        let leaf =
-            |bytes: usize| Node::Leaf(Rc::new(vec![(vec![0; 96], Value::Here(vec![1; bytes - 96]))]), Read::default());
+        let leaf = |bytes: usize| {
+            Node::Leaf(Rc::new(vec![(vec![0; 96], Value::Here(vec![1; bytes - 96].into()))]), Read::default())
+        };
         let in_memory = |node: &Node| in_memory(node, 4096);
         assert_eq!(in_memory(&page), 0);
         assert_eq!((in_memory(&leaf(100)), in_memory(&leaf(50_000))), (100, 50_000));
