@@ -99,7 +99,7 @@ pub fn read(pairs: &[Pair]) -> Option<Reading> {
         spread: within(&from, 0.6827),
         beyond: ratios.iter().filter(|ratio| **ratio > 2.0 || **ratio < 0.5).count(),
         follows: if spread_of_all > 0.0 { with_the_next / spread_of_all } else { 0.0 },
-        blocks: ratios.chunks_exact(BLOCK).map(median).collect(),
+        blocks: ratios.as_chunks::<BLOCK>().0.iter().map(|block| median(block)).collect(),
     })
 }
 

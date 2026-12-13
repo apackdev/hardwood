@@ -24,11 +24,15 @@
 //! - `speed-reads`, `speed-durable-commit`, `speed-step-and-reply` (Unix): the door read beside LMDB for what
 //!   `point-read` and `range-count`, `durable-commit`, and `step` and `streamed-reply` read of LMDB alone, for the
 //!   speed claims of stage 5's gate. A record of one is written only if the claim holds.
+//! - `paired <a> <b> <row> <pairs>` (Unix): two builds of this program, at `<a>` and `<b>`, timed pair by pair on
+//!   the door for a row of `speed-step-and-reply` (`step`, `app` or `appended`), nothing synced. It is not one of
+//!   `all`, writes no record, and prints each pair and what the pairs say (`paired.rs`).
 //! - `all`: every one of those that is a reading of this system, one after another, under one set of conditions.
 
 mod durable_commit;
 mod journal_volume;
 mod page_size;
+mod paired;
 mod reads;
 mod speed;
 mod step;
@@ -54,7 +58,11 @@ const USAGE: &str = "hardwood-measure <reading> [--record] [--loaded]
   speed-reads           Unix: a point read, a count and a scan on the door beside LMDB
   speed-durable-commit  Unix: a small durable commit on the door beside LMDB, alone and from four processes
   speed-step-and-reply  Unix: the step and the streamed reply on the door beside LMDB
-  all              every reading above that is of this system, one after another";
+  all              every reading above that is of this system, one after another
+
+hardwood-measure paired <a> <b> <row> <pairs>
+  Unix: the programs at <a> and <b>, each a build of this one, timed pair by pair on the door for a row
+  (step, app or appended) of speed-step-and-reply";
 
 /// How a reading that is not of this system begins what it says, so that `all` passes over it.
 const NOT_HERE: &str = "not a reading of this system: ";
@@ -91,6 +99,24 @@ fn main() -> ExitCode {
         && *worker == durable_commit::WORKER
     {
         return match durable_commit::work(Path::new(dir)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("{problem}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let apart = match words.as_slice() {
+        [side, row, dir] if *side == paired::SIDE => Some(paired::side(row, Path::new(dir), false)),
+        [side, row, dir, small] if *side == paired::SIDE && *small == paired::SMALL => {
+            Some(paired::side(row, Path::new(dir), true))
+        }
+        [driver, rest @ ..] if *driver == paired::DRIVER => Some(paired::drive(rest)),
+        _ => None,
+    };
+    if let Some(ran) = apart {
+        return match ran {
             Ok(()) => ExitCode::SUCCESS,
             Err(problem) => {
                 eprintln!("{problem}");
