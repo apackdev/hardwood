@@ -2503,6 +2503,43 @@ bound waits for all of it.
   file within a tenth of master's after the replies. A miss on the reply appended to would be the noted word or a
   plant holding what the trial gave out: the measure's load plants nothing, so it is the word, a checkpointer that
   died, which the measure has none of.
+  **Read** (#433 merged at 8da6eb5; run 49044518189, its crates at 271bd80 over master `c5be0bf`, four turns,
+  master, young, master, young, page writes counted between checkpoints). Each row at the median, master's two turns
+  against young's two:
+
+  | Row | Master | Young | Written before | |
+  | --- | --- | --- | --- | --- |
+  | The reply appended to, nothing synced | 35.68 and 36.44 s, 83 checkpoints each | 11.17 and 9.65 s, none | under 3 checkpoints, 8 to 12 s | held |
+  | The app's reply, nothing synced | 2.58 and 3.18 s, 4 checkpoints | 571 and 474 ms, none | under a second, a third of master's | held, a fifth to a seventh |
+  | The step, nothing synced | 4.50 and 5.40 ms | 1.86 and 1.84 ms | 1.7 to 2.2 ms, at LMDB's or under | held, at it and not under |
+  | The reply appended to, made durable | 58.13 and 47.03 s, 82 checkpoints | 11.94 and 9.63 s, 2 | a quarter to a fifth | held, 0.21 |
+  | The app's reply, made durable | 4.54 and 4.44 s, 5 checkpoints | 916 and 865 ms, none | a quarter to a fifth | held, 0.20 |
+  | The step, made durable | 3.94 and 4.95 ms (0.51 and 0.44 of LMDB's), 1 checkpoint | 2.73 and 1.84 ms (0.46 and 0.38), none | a quarter to a fifth | **missed** |
+  | The file after the load | 1,336,672,256 bytes (LMDB's 1,387,528,192) | 1,417,674,752 bytes | | 6.1% over |
+  | The file after the rows, at the last checkpoint | 1,344,536,576 bytes | 1,417,936,896 bytes | within a tenth | held, 5.5% over |
+
+  **The step made durable missed:** it took one checkpoint on master's turn, so its time is its own sync, which young
+  pages do not touch; the quarter to a fifth was the replies', whose time was the checkpoints'. What it gained of
+  master's is the turn's: LMDB's own step made durable fell as much on the same turns (7.68 to 5.88 ms, 11.13 to 4.81),
+  and of LMDB's the row is all but unmoved. **Not predicted: the file is larger, not smaller,** by 6.1% after the load
+  by the measure's own lines, and 2.2% over LMDB's where master's is 3.7% under it. The growth is the load's, not the
+  rows': 42.7 MB between the load's last checkpoint (1,374,945,280 bytes) and its end, where master's load grows nothing
+  after its last; the rows then add 262,144 bytes where master's add 7,864,320, a thirtieth (read first off the
+  checkpoint lines as the rows' growth, by me and by hardwood-performance, and corrected in review). What the counts
+  point to, not read apart: the load took 49 checkpoints where master's took 52, pages waiting young forcing none, so
+  more of its last commits fall after its last checkpoint, and what they let go that is not young waits for two
+  checkpoints as it did, where master's checkpoints had given it out. Two kinds are not young: a tree page born before
+  the newest checkpoint, and every extent of a value, whatever its stamp, since only a tree page a commit stops using is
+  asked its stamp (`tree/build.rs`, and the chain before in `tree/chain.rs`); the load writes a value every hundredth
+  row. Which of the two is the 42.7 MB is not measured: a count of what waits at the end, by kind, would say
+  (hardwood-performance's probe, at the next reading). Either waits no further than the bound, a quarter of the file,
+  past which the pages waiting force a checkpoint as before (hardwood-performance, in review).
+
+  **Against LMDB on the same turns**, by the measure's lines, the unsynced rows are still over it: the step 1.06 and
+  1.12 of LMDB's (1.86 against 1.76 ms, 1.84 against 1.65), from 2.43 and 1.85 on master's; the app's reply 2.81 and
+  3.04 (571 against 203 ms, 474 against 156), from 8.87 and 7.15; the reply appended to 3.02 and 3.08 (11.17 against
+  3.70 s, 9.65 against 3.14), from 7.52 and 6.43. Every row made durable is under LMDB's. What is left of the three is
+  W13 and W14, and what the commit split names.
 
 ## Beside the speed work
 
