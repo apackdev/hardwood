@@ -671,6 +671,13 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// Read: 2,824 to 2,834, as written; with checks 24,936 to 24,972, 406 fewer. Written that no other count moves,
 /// and missed: a reply flush that folds asks some 140 times fewer, 2,055 to 2,074. The plant that counted replacing
 /// changes was read once after every flush had run and not flush by flush, so the folds' were not seen.
+///
+/// With W28, a put's tree and key held once and shared: a put or a delete cloned the tree's name and the key for what
+/// was done, cloned both again to look in the keys done since the mark, and the commit cloned both again with the
+/// list. Written before, counted section by section by a plant: five asks fewer for each of a commit's 200 puts, and
+/// two more a write for the one tree's name and the set it is kept in: 998 fewer, 1,826 to 1,836, and 23,938 to
+/// 23,974 with checks. A reply flush puts 3 keys and asks 11 to 13 fewer, 259 to 265; one that folds does 101, some
+/// 500 fewer, 1,550 to 1,575, and 5,150 to 5,195 with checks; the large put 3 fewer, 128 to 144.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
@@ -687,7 +694,7 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    let often = if cfg!(debug_assertions) { 24_930..=24_980 } else { 2_820..=2_840 };
+    let often = if cfg!(debug_assertions) { 23_920..=23_990 } else { 1_815..=1_845 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -841,15 +848,15 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     // A build with checks asks more than twice as often, for its checks.
     let checked = cfg!(debug_assertions);
     let (often, bytes) = match (folds, checked, checkpointed) {
-        (false, false, false) => (250..=296, 290_000..=365_000),
+        (false, false, false) => (255..=268, 290_000..=365_000),
         (false, false, true) => (250..=330, 290_000..=380_000),
         (false, true, false) => (1_850..=2_650, 760_000..=890_000),
         (false, true, true) => (1_850..=2_650, 760_000..=915_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (2_040..=2_090, 700_000..=770_000),
-        (true, false, true) => (2_040..=2_090, 700_000..=800_000),
-        (true, true, false) => (5_630..=5_720, 1_520_000..=1_610_000),
-        (true, true, true) => (5_630..=5_720, 1_520_000..=1_665_000),
+        (true, false, false) => (1_540..=1_590, 680_000..=770_000),
+        (true, false, true) => (1_540..=1_590, 680_000..=800_000),
+        (true, true, false) => (5_130..=5_215, 1_500_000..=1_610_000),
+        (true, true, true) => (5_130..=5_215, 1_500_000..=1_665_000),
     };
     if folds {
         assert!((15..=16).contains(&pages), "flush {flush}: {pages} pages");
