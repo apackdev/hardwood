@@ -944,6 +944,12 @@ pub struct Db<F: File> {
     /// The oldest commit held from outside this process, if any is: the checkpoint before the newest, which a
     /// recovery may have to start from.
     floor: Option<Seq>,
+    /// After which commit a page is born in no checkpoint's tree, and is young: the later of the newest checkpoint and
+    /// the noted word. None for no page young.
+    young_after: Option<Seq>,
+    /// The oldest commit another process's reader holds, if any does: what a young page waits for, with the roots this
+    /// process keeps and the newest commit.
+    young_floor: Option<Seq>,
     /// How many pages' worth a write has in memory before it spills it.
     bound: usize,
     /// What reads have touched, if they are being tracked.
@@ -1108,6 +1114,8 @@ impl Had {
 #[derive(Default, Debug)]
 struct Left {
     freed: Vec<Extent>,
+    /// Of the pages it frees, those born after every checkpoint held: young.
+    young: Vec<Extent>,
     dropped: Vec<(Child, u8)>,
     /// The pages the write spilled that its trees still reach.
     live: BTreeSet<u64>,
@@ -1392,6 +1400,8 @@ impl<F: File> Db<F> {
             met_settled_away: 0,
             neighbours_read: 0,
             floor: None,
+            young_after: None,
+            young_floor: None,
             bound: BOUND,
             tracking: None,
             abandoned: false,
@@ -1883,10 +1893,13 @@ impl<F: File> Db<F> {
         let held = self.held.values().map(|at| self.commits[*at].seq).min();
         let oldest = [held, self.floor, Some(newest)].into_iter().flatten().min().unwrap_or(newest);
         self.space.release(key(oldest));
+        // What waits young waits for no checkpoint.
+        let young = [held, self.young_floor, Some(newest)].into_iter().flatten().min().unwrap_or(newest);
+        self.space.release_young(key(young));
     }
 
     /// How many pages wait to be given out again that no reader holds, `oldest` being the oldest commit a reader
-    /// holds: what checkpoints alone are waited for.
+    /// holds: what checkpoints alone are waited for. What waits young waits for no checkpoint, and is not counted.
     #[must_use]
     pub fn waiting(&self, oldest: Option<Seq>) -> u64 {
         let waiting = self.space.waiting(oldest.map(key));
@@ -1895,7 +1908,8 @@ impl<F: File> Db<F> {
             waiting,
             self.space
                 .queued()
-                .filter(|(commit, _)| oldest.is_none_or(|oldest| *commit <= key(oldest)))
+                .filter(|(commit, _)| *commit & crate::space::YOUNG == 0
+                    && oldest.is_none_or(|oldest| *commit <= key(oldest)))
                 .map(|(_, (_, pages))| pages)
                 .sum(),
             "what is kept of what waits is what counting finds"
@@ -1907,6 +1921,14 @@ impl<F: File> Db<F> {
     /// checkpoint before the newest, which a recovery may start from, is held so. None holds nothing back.
     pub fn hold_back(&mut self, floor: Option<Seq>) {
         self.floor = floor;
+    }
+
+    /// Say after which commit a page is born in no checkpoint's tree, none for no page, and the oldest commit another
+    /// process's reader holds, none for none: a page born after `after` that a commit stops using waits for that, the
+    /// roots kept and the newest commit alone (young pages).
+    pub fn hold_young(&mut self, after: Option<Seq>, readers: Option<Seq>) {
+        self.young_after = after;
+        self.young_floor = readers;
     }
 
     /// Give up the write that is open, and everything it did.

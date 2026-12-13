@@ -7,14 +7,16 @@
 //! and moves the clock by a lease's length. After the run every answer a read gave is held to what the commit it
 //! says it is of left, kept by the writer as it committed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hardwood_checks::Drawn;
 use hardwood_format::seq::Seq;
 use hardwood_kernel::commit::{Error, Hold};
 use hardwood_kernel::journal::LEAST;
+use hardwood_kernel::space::YOUNG;
 use hardwood_sim::machine::{Machine, Process};
 use hardwood_sim::schedule::{self, Deaths, Ended, Part};
 
@@ -27,8 +29,8 @@ const KEYS: u64 = 400;
 type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
 type Pairs = Vec<(Vec<u8>, Vec<u8>)>;
 /// What a run gives: each read with the number its slot held and the commit it was of, what each commit left,
-/// and how each process ended.
-type Ran = (Vec<(Seq, Seq, Asked)>, BTreeMap<Seq, Rows>, Vec<Ended>);
+/// how each process ended, and how many extents waiting young the writer saw given out again (young pages).
+type Ran = (Vec<(Seq, Seq, Asked)>, BTreeMap<Seq, Rows>, Vec<Ended>, u64);
 
 /// What one read asked and was answered.
 enum Asked {
@@ -41,8 +43,9 @@ fn key(n: u64) -> Vec<u8> {
 }
 
 /// Run one seed: what each read answered, with the commit it was of and the number its slot held, and what each
-/// commit left.
-fn run(seed: u64) -> Ran {
+/// commit left. The writer takes a checkpoint one step in `checkpoints`, and with `forget` a reader reads every page
+/// from the file at every read, held to its checksum, where it would keep what it read before.
+fn run(seed: u64, checkpoints: u64, forget: bool) -> Ran {
     let machine = Machine::new();
     let mut maker = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
     let mut rows = Rows::new();
@@ -62,8 +65,13 @@ fn run(seed: u64) -> Ran {
     let answered = Arc::new(Mutex::new(Vec::new()));
     let mut parts: Vec<Part> = Vec::new();
     let into = Arc::clone(&left);
+    let given = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&given);
     parts.push(Box::new(move |process: &mut Process| {
         let mut drawn = Drawn::new(seed ^ 0x5717);
+        // What waits young after each commit: an entry there after one and gone after the next was given out again,
+        // with the readers' slots read as the commit looked.
+        let mut young: BTreeSet<(u64, (u64, u64))> = BTreeSet::new();
         let mut hold = Hold::join(process, WHICH, LEAST, 1).expect("it is laid out");
         // Half the seeds with a lease no reader outlives, so that only the readers' slots keep their pages; half
         // with one every reader does, so that readers are expired.
@@ -71,7 +79,7 @@ fn run(seed: u64) -> Ran {
         for _ in 0..120 {
             // Checkpoints often: until two have passed it, a snapshot is held back by the checkpoint before
             // the newest anyway, and only the readers' slots keep its pages after that.
-            if drawn.once_in(2) {
+            if drawn.once_in(checkpoints) {
                 let _ = hold.checkpoint();
                 continue;
             }
@@ -100,6 +108,9 @@ fn run(seed: u64) -> Ran {
                 Ok(())
             });
             let Ok((seq, ())) = done else { return };
+            let now: BTreeSet<_> = hold.tree().space().queued().filter(|(at, _)| at & YOUNG != 0).collect();
+            counted.fetch_add(young.difference(&now).count() as u64, Ordering::Relaxed);
+            young = now;
             for (k, value) in changes {
                 match value {
                     Some(value) => rows.insert(k, value),
@@ -123,15 +134,24 @@ fn run(seed: u64) -> Ran {
                     let asked = if drawn.once_in(3) {
                         let from = key(drawn.below(KEYS));
                         let range = (Bound::Included(from.clone()), Bound::Unbounded);
-                        let read =
-                            snapshot.read(|db| db.scan(hardwood_kernel::tree::At::Newest, TREE, &range, false, 8));
+                        let read = snapshot.read(|db| {
+                            if forget {
+                                db.forget();
+                            }
+                            db.scan(hardwood_kernel::tree::At::Newest, TREE, &range, false, 8)
+                        });
                         Asked::Scan(
                             from,
                             read.map(|found| found.into_iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect()),
                         )
                     } else {
                         let k = key(drawn.below(KEYS));
-                        let read = snapshot.read(|db| db.get(hardwood_kernel::tree::At::Newest, TREE, &k));
+                        let read = snapshot.read(|db| {
+                            if forget {
+                                db.forget();
+                            }
+                            db.get(hardwood_kernel::tree::At::Newest, TREE, &k)
+                        });
                         Asked::Get(k, read)
                     };
                     into.lock().expect("held").push((snapshot.held(), snapshot.seq(), asked));
@@ -146,7 +166,7 @@ fn run(seed: u64) -> Ran {
     assert!(outcome.turns <= schedule::TURNS / 4, "seed {seed}: {} turns", outcome.turns);
     let answered = std::mem::take(&mut *answered.lock().expect("held"));
     let left = left.lock().expect("held").clone();
-    (answered, left, outcome.ended.into_values().collect())
+    (answered, left, outcome.ended.into_values().collect(), given.load(Ordering::Relaxed))
 }
 
 // holds: reader.expired-reads-nothing-reused
@@ -157,7 +177,7 @@ fn every_read_is_of_its_snapshot_or_refused_and_never_of_a_page_reused() {
     // load, a turn or two apart: about one seed in twelve reaches one, and seeds 0 to 39 none once a snapshot maps
     // nothing (R4). Two hundred reach it in sixteen.
     for seed in 0..200 {
-        let (answered, left, ended) = run(seed);
+        let (answered, left, ended, _) = run(seed, 2, false);
         deaths += ended.iter().filter(|ended| matches!(ended, Ended::Died(_))).count();
         for (held, seq, asked) in answered {
             assert!(held <= seq, "seed {seed}: a slot holding {held:?} read {seq:?}");
@@ -186,6 +206,41 @@ fn every_read_is_of_its_snapshot_or_refused_and_never_of_a_page_reused() {
     assert!(reads > 1000, "{reads} reads");
     assert!(newer > 0 && expired > 0, "{newer} reads of a root newer than the slot held, {expired} expired");
     assert!(deaths > 0, "no process died");
+}
+
+/// The same with a checkpoint one step in twelve, so that what a snapshot reads was born since the newest checkpoint
+/// for many commits after it and waits young (young pages): only the readers' slots keep it. Each read reads its pages
+/// from the file, so that one given out under it would be read, and every read is of its snapshot.
+// holds: reclaim.young-waits-for-readers-alone
+#[test]
+fn a_page_born_since_the_newest_checkpoint_is_kept_for_the_readers_in_other_processes() {
+    let (mut reads, mut young) = (0, 0);
+    for seed in 0..120 {
+        let (answered, left, _, given) = run(seed, 12, true);
+        young += given;
+        for (_, seq, asked) in answered {
+            let Some(rows) = left.get(&seq) else { continue };
+            match asked {
+                // An even seed's lease outlives every reader: nothing it reads is refused, so a page given out under
+                // a reader in another process is read or refused as damaged, and fails here.
+                Asked::Get(_, Err(Error::Expired)) | Asked::Scan(_, Err(Error::Expired)) => {
+                    assert!(!seed.is_multiple_of(2), "seed {seed}: refused under a lease that does not run out");
+                }
+                Asked::Get(k, Ok(value)) => {
+                    assert_eq!(value.as_ref(), rows.get(&k), "seed {seed}: {k:?} at {seq:?}");
+                    reads += 1;
+                }
+                Asked::Scan(from, Ok(found)) => {
+                    let wanted: Vec<_> = rows.range(from..).take(8).map(|(k, v)| (k.clone(), v.clone())).collect();
+                    assert_eq!(found, wanted, "seed {seed}: a scan at {seq:?}");
+                    reads += 1;
+                }
+                Asked::Get(_, Err(other)) | Asked::Scan(_, Err(other)) => panic!("seed {seed}: {other:?}"),
+            }
+        }
+    }
+    assert!(reads > 1000, "{reads} reads");
+    assert!(young > 1000, "{young} extents waiting young given out again under the readers");
 }
 
 /// A snapshot held while another process rewrites every key, again and again, through many checkpoints: its

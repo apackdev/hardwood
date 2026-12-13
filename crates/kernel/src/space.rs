@@ -9,6 +9,12 @@
 //! free once nothing holds a commit before that one. That is the whole rule: [`Space::release`] is told the oldest
 //! commit anything holds.
 //!
+//! **Young pages.** A page born after every checkpoint held is in no checkpoint's tree, and no recovery reads it: it
+//! waits for the readers and the newest commit alone, not for the checkpoint before the newest (`models/young.rs`).
+//! Such pages wait under the commit that stopped using them with [`YOUNG`] set in its number, so that they sort after
+//! every other and what a commit says of the space says it: [`Space::release`] never reaches them, and
+//! [`Space::release_young`] makes them free.
+//!
 //! **What changed.** A commit says what it changed of the space since the commit before, and what changed is kept as
 //! it changes: each extent that came to be free or stopped being, and each that came to wait or stopped. An extent
 //! that comes and then goes, or goes and then comes, is no change. Reading what changed is as long as what changed,
@@ -25,6 +31,10 @@ use alloc::vec::Vec;
 
 /// Pages one after another: the first, and how many.
 pub type Extent = (u64, u64);
+
+/// The bit of the number a page waits under that says it is young: the top bit of the epoch, which no epoch has, the
+/// kernel refusing one of `1 << 31` and after.
+pub const YOUNG: u64 = 1 << 63;
 
 /// The free pages of a file and the pages waiting to be.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -446,25 +456,47 @@ impl Space {
         }
     }
 
+    /// Have pages wait young that `commit` stopped using: born after every checkpoint held.
+    pub fn queue_young(&mut self, commit: u64, extent: Extent) {
+        debug_assert_eq!(commit & YOUNG, 0, "a commit's number has no young bit");
+        self.queue(commit | YOUNG, extent);
+    }
+
     /// Make free what every commit up to `oldest` stopped using, `oldest` being the oldest commit anything holds.
+    /// What waits young is not reached.
     pub fn release(&mut self, oldest: u64) {
-        while let Some(entry) = self.queued.first_entry().filter(|entry| *entry.key() <= oldest) {
-            let (commit, extents) = entry.remove_entry();
-            self.look(extents.len() as u64);
-            #[cfg(debug_assertions)]
-            self.released.0.set(self.released.0.get() + extents.len() as u64);
-            self.queued_pages.remove(&commit);
-            for &extent in &extents {
-                self.wait((commit, extent), false);
-            }
-            self.step(Step::Released(commit, extents.clone()));
-            for extent in extents {
-                self.give(extent);
-            }
-            // A replay releases what waited in its checkpoint, and some of that is free by the newest commit and leased.
-            if !self.leased.is_empty() {
-                self.hold_out_again();
-            }
+        debug_assert_eq!(oldest & YOUNG, 0, "a commit's number has no young bit");
+        while let Some(commit) = self.queued.first_key_value().map(|(commit, _)| *commit).filter(|at| *at <= oldest) {
+            self.release_under(commit);
+        }
+    }
+
+    /// Make free what waits young that every commit up to `oldest` stopped using, `oldest` being the oldest commit a
+    /// reader, a root kept or the newest commit holds: no checkpoint's tree has it.
+    pub fn release_young(&mut self, oldest: u64) {
+        debug_assert_eq!(oldest & YOUNG, 0, "a commit's number has no young bit");
+        while let Some(commit) = self.queued.range(YOUNG..=YOUNG | oldest).next().map(|(commit, _)| *commit) {
+            self.release_under(commit);
+        }
+    }
+
+    /// Make free everything that waits under `commit`, which something does.
+    fn release_under(&mut self, commit: u64) {
+        let extents = self.queued.remove(&commit).expect("something waits under it");
+        self.look(extents.len() as u64);
+        #[cfg(debug_assertions)]
+        self.released.0.set(self.released.0.get() + extents.len() as u64);
+        self.queued_pages.remove(&commit);
+        for &extent in &extents {
+            self.wait((commit, extent), false);
+        }
+        self.step(Step::Released(commit, extents.clone()));
+        for extent in extents {
+            self.give(extent);
+        }
+        // A replay releases what waited in its checkpoint, and some of that is free by the newest commit and leased.
+        if !self.leased.is_empty() {
+            self.hold_out_again();
         }
     }
 
@@ -486,15 +518,13 @@ impl Space {
         })
     }
 
-    /// How many pages wait under the commits up to `oldest`, or under any if none is named. It sums one count for
-    /// each commit that has pages waiting: its cost is in those commits, which the commits between checkpoints
-    /// bound, and not in the extents or the pages.
+    /// How many pages wait under the commits up to `oldest`, or under any if none is named, and not young: what
+    /// waits for a checkpoint. It sums one count for each commit that has pages waiting: its cost is in those commits,
+    /// which the commits between checkpoints bound, and not in the extents or the pages.
     #[must_use]
     pub fn waiting(&self, oldest: Option<u64>) -> u64 {
-        match oldest {
-            Some(oldest) => self.queued_pages.range(..=oldest).inspect(|_| self.look(1)).map(|(_, pages)| pages).sum(),
-            None => self.queued_pages.values().inspect(|_| self.look(1)).sum(),
-        }
+        let oldest = oldest.unwrap_or(YOUNG - 1);
+        self.queued_pages.range(..=oldest).inspect(|_| self.look(1)).map(|(_, pages)| pages).sum()
     }
 
     /// How many pages are free.

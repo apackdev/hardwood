@@ -26,7 +26,14 @@
 //! - **A plant.** A planted tree's pages are stamped with the commit that was newest as its load began, and the
 //!   plant's record in the journal names them until the journal is trimmed past it. One stopped using after the
 //!   newest checkpoint and stamped after it is young by the stamp, and given out, a replay of the plant reads it
-//!   written over. A link's extents are values, which keep today's rule, and are not modelled.
+//!   written over. The kernel holds it by the same word: the commit that plants raises it to itself, so no page of
+//!   the plant is young until a checkpoint at or after the plant is published. A link's extents are values, which
+//!   keep today's rule, and are not modelled.
+//!
+//! The word is cleared by a checkpointer only where it holds its own commit and what is published is at or past it.
+//! A checkpointer finds it has nothing to publish where another was published since its note, and that one may be
+//! older than its own commit, while the word holds a plant made since the older one was noted: cleared there, the
+//! plant is young under a checkpoint before it (hardwood-performance, in review of the code).
 //!
 //! The model: a tree of one page, which every commit writes again in a slot of the file that is free and stops
 //! using where it was, as the reply appended to writes its index's leaves again at every flush; slots enough for
@@ -58,7 +65,7 @@
 
 use crate::explore::{Parted, Whole};
 
-/// The rules, one field each. [`Protocol::DESIGN`] is all six; [`Protocol::MASTER`] is the kernel as it is, and
+/// The rules, one field each. [`Protocol::DESIGN`] is all seven; [`Protocol::MASTER`] is the kernel as it is, and
 /// [`Protocol::BEFORE`] the kernel before its first rule.
 #[derive(Clone, Copy, Debug)]
 pub struct Protocol {
@@ -74,22 +81,27 @@ pub struct Protocol {
     /// The commit a checkpoint is being taken of is held by a word of the lock file, for every checkpoint and not
     /// only the first, until a checkpoint is published.
     pub every_noted_commit_is_held: bool,
-    /// A page a record still in the journal names, a plant's, is never young.
-    pub a_page_a_record_names_is_not_young: bool,
+    /// The commit that plants raises the noted word to itself: a page of the plant is young only once a checkpoint at
+    /// or after it is published.
+    pub a_plant_raises_the_noted_word: bool,
     /// A publish clears the noted word only where it holds its own commit, and a note only raises it: of two being
     /// taken at once, the first published leaves the second's held.
     pub a_publish_clears_only_its_own_note: bool,
+    /// A checkpointer that has nothing to publish, another published since its note, clears its note only where what
+    /// is published is at or past its commit.
+    pub nothing_to_publish_clears_only_what_is_published: bool,
 }
 
 impl Protocol {
-    /// All six.
+    /// All seven.
     pub const DESIGN: Protocol = Protocol {
         every_commit_is_held_before_a_checkpoint: true,
         the_empty_database_is_held_until_the_second: true,
         young_pages_wait_for_readers_alone: true,
         every_noted_commit_is_held: true,
-        a_page_a_record_names_is_not_young: true,
+        a_plant_raises_the_noted_word: true,
         a_publish_clears_only_its_own_note: true,
+        nothing_to_publish_clears_only_what_is_published: true,
     };
 
     /// The kernel as it is: every page waits for the checkpoint before the newest, or with none before it for ever,
@@ -99,8 +111,9 @@ impl Protocol {
         the_empty_database_is_held_until_the_second: true,
         young_pages_wait_for_readers_alone: false,
         every_noted_commit_is_held: false,
-        a_page_a_record_names_is_not_young: false,
+        a_plant_raises_the_noted_word: false,
         a_publish_clears_only_its_own_note: false,
+        nothing_to_publish_clears_only_what_is_published: false,
     };
 
     /// The kernel before it held anything with no checkpoint: the newest held with none before it, and the first
@@ -155,10 +168,11 @@ struct Waiting {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Checkpointer {
     Idle,
-    /// It noted the commit under the writer lock, and is syncing the data file outside it.
-    Noted(u8),
+    /// It noted the commit under the writer lock, and is syncing the data file outside it; and the newest checkpoint
+    /// as it noted.
+    Noted(u8, Option<u8>),
     /// The sync returned, and it is to publish.
-    Synced(u8),
+    Synced(u8, Option<u8>),
 }
 
 /// What the system holds.
@@ -263,15 +277,14 @@ impl Young {
     }
 
     /// Whether the page that stops being used is young, by what the writer knows: its stamp and the lock file.
-    fn young(&self, system: &System, slot: usize, page: &Page) -> bool {
+    fn young(&self, system: &System, page: &Page) -> bool {
         if !self.protocol.young_pages_wait_for_readers_alone {
             return false;
         }
         // Before any checkpoint the empty database is what a recovery starts from, and every page is born after it.
         let empty = self.protocol.every_commit_is_held_before_a_checkpoint.then_some(0);
         let Some(after) = system.checkpoint.max(system.noted).or(empty) else { return false };
-        let named = system.records.iter().any(|(_, at, stamp)| *at == slot && *stamp == page.stamp);
-        page.stamp > after && !(self.protocol.a_page_a_record_names_is_not_young && named)
+        page.stamp > after
     }
 
     /// The commits that hold a page whose stretch they are in: what is so, not what the writer knows.
@@ -283,7 +296,7 @@ impl Young {
         // A checkpointer that would publish what it noted: one of an older commit than the newest checkpoint says
         // nothing new and publishes nothing.
         for checkpointer in system.checkpointer {
-            if let Checkpointer::Noted(at) | Checkpointer::Synced(at) = checkpointer
+            if let Checkpointer::Noted(at, _) | Checkpointer::Synced(at, _) = checkpointer
                 && system.checkpoint.is_none_or(|newest| at > newest)
             {
                 holders.push(at);
@@ -354,8 +367,8 @@ impl Parted for Young {
             match checkpointer {
                 Checkpointer::Idle if spent.checkpoints < self.checkpoints => actions.push(Action::Note(at)),
                 Checkpointer::Idle => {}
-                Checkpointer::Noted(_) => actions.push(Action::Synced(at)),
-                Checkpointer::Synced(_) => actions.push(Action::Publish(at)),
+                Checkpointer::Noted(..) => actions.push(Action::Synced(at)),
+                Checkpointer::Synced(..) => actions.push(Action::Publish(at)),
             }
             if *checkpointer != Checkpointer::Idle && spent.deaths < self.deaths {
                 actions.push(Action::Die(at));
@@ -376,7 +389,7 @@ impl Parted for Young {
                 let root = system.root;
                 let mut page = system.slots[root].expect("the tree has a page");
                 page.stopped = Some(seq);
-                let young = self.young(&system, root, &page);
+                let young = self.young(&system, &page);
                 system.slots[root] = Some(page);
                 system.waiting.push(Waiting { slot: root, stopped: seq, young });
                 system.slots[slot] = Some(Page { stamp, written: seq, stopped: None });
@@ -385,6 +398,9 @@ impl Parted for Young {
                 system.root = slot;
                 if let Action::Plant(_) = action {
                     system.records.push((seq, slot, stamp));
+                    if self.protocol.a_plant_raises_the_noted_word {
+                        system.noted = system.noted.max(Some(seq));
+                    }
                 }
                 system
             }
@@ -401,7 +417,7 @@ impl Parted for Young {
             }
             Action::Note(by) => {
                 let mut system = system.clone();
-                system.checkpointer[by] = Checkpointer::Noted(system.newest);
+                system.checkpointer[by] = Checkpointer::Noted(system.newest, system.checkpoint);
                 // Before the rule of the second, the first checkpoint's commit was held by a word as it was taken.
                 let first = !self.protocol.the_empty_database_is_held_until_the_second && system.checkpoint.is_none();
                 if self.protocol.every_noted_commit_is_held || first {
@@ -410,17 +426,24 @@ impl Parted for Young {
                 system
             }
             Action::Synced(by) => {
-                let Checkpointer::Noted(at) = system.checkpointer[by] else { unreachable!("it noted") };
+                let Checkpointer::Noted(at, before) = system.checkpointer[by] else { unreachable!("it noted") };
                 let mut system = system.clone();
-                system.checkpointer[by] = Checkpointer::Synced(at);
+                system.checkpointer[by] = Checkpointer::Synced(at, before);
                 system
             }
             Action::Publish(by) => {
-                let Checkpointer::Synced(at) = system.checkpointer[by] else { unreachable!("it synced") };
+                let Checkpointer::Synced(at, before) = system.checkpointer[by] else { unreachable!("it synced") };
                 let mut system = system.clone();
                 system.checkpointer[by] = Checkpointer::Idle;
                 let own = system.noted == Some(at);
-                if system.checkpoint.is_none_or(|newest| at > newest) {
+                // Another published since its note: it has nothing to publish, as the kernel finds, the one published
+                // perhaps older than its own.
+                if system.checkpoint != before {
+                    let past = system.checkpoint.is_some_and(|newest| newest >= at);
+                    if own && (past || !self.protocol.nothing_to_publish_clears_only_what_is_published) {
+                        system.noted = None;
+                    }
+                } else if system.checkpoint.is_none_or(|newest| at > newest) {
                     system.previous = system.checkpoint;
                     system.checkpoint = Some(at);
                     if own || !self.protocol.a_publish_clears_only_its_own_note {
@@ -522,6 +545,7 @@ mod tests {
             .always("no page is written over while held", holds::no_page_is_written_over_while_held)
     }
 
+    // holds: reclaim.young-waits-for-readers-alone
     #[test]
     fn a_young_page_is_given_out_again_and_nothing_held_is_written_over() {
         let report = safety(&RUN)
@@ -567,16 +591,39 @@ mod tests {
     /// A planted page is stamped before the commit that plants it, and is young by its stamp once stopped using:
     /// given out again, it is written over under the plant's record.
     #[test]
-    fn without_the_records_a_planted_page_is_written_over_under_its_record() {
-        let protocol = Protocol { a_page_a_record_names_is_not_young: false, ..Protocol::DESIGN };
+    fn without_the_plant_s_note_a_planted_page_is_written_over_under_its_record() {
+        let protocol = Protocol { a_plant_raises_the_noted_word: false, ..Protocol::DESIGN };
         let report = safety(&Young { protocol, deaths: 0, ..RUN }).run();
         let Finding::Broken { property, trace } = &report.finding else { panic!("{report}") };
         assert_eq!(*property, "no page is written over while held");
-        eprintln!("young: broken without the records, in {} steps", trace.steps.len());
+        eprintln!("young: broken without the plant's note, in {} steps", trace.steps.len());
+    }
+
+    /// Two checkpointers and a plant (hardwood-performance's input, in review of the code): one notes a commit, a
+    /// plant raises the word past it, the other notes the plant and syncs, the first publishes, and the second finds
+    /// it has nothing to publish. Cleared by the second, the word no longer holds the plant, whose page is young under
+    /// the first's checkpoint, and given out under the plant's record.
+    #[test]
+    fn a_checkpointer_with_nothing_to_publish_that_clears_its_note_lets_a_plant_be_written_over() {
+        let protocol = Protocol { nothing_to_publish_clears_only_what_is_published: false, ..Protocol::DESIGN };
+        let report = safety(&Young { protocol, plants: 1, ..TWO }).run();
+        let Finding::Broken { property, trace } = &report.finding else { panic!("{report}") };
+        assert_eq!(*property, "no page is written over while held");
+        eprintln!("young: broken by a note cleared with nothing to publish, in {} steps", trace.steps.len());
+    }
+
+    /// The same with the guard: two checkpointers and a plant hold.
+    // holds: reclaim.young-waits-for-readers-alone
+    #[test]
+    fn two_checkpointers_and_a_plant_hold() {
+        let report = safety(&Young { plants: 1, ..TWO }).run();
+        report.assert_holds();
+        eprintln!("young: two at once and a plant: {} states, depth {}", report.states, report.depth);
     }
 
     /// Two checkpointers at once: one takes the commit before, the other a later one, and every young page waits
     /// for what either would publish.
+    // holds: reclaim.young-waits-for-readers-alone
     #[test]
     fn two_checkpoints_taken_at_once_hold_what_each_would_publish() {
         let report = safety(&TWO)

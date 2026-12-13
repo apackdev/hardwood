@@ -22,7 +22,7 @@
 //! | 48 | where the durable number's record ends, as the journal's tail was when that number was noted: the segment in the top 24 bits and how far into it in the low 40; zero for the head of segment 0 |
 //! | 49 | where the newest checkpoint's commit's record ends, as word 48 is laid out |
 //! | 50 | where the record of the commit of the checkpoint before it ends |
-//! | 51 | no one's: it noted the first commit a checkpoint was taken of, before every commit was held until one is published |
+//! | 51 | the noted word: the newest commit a checkpoint is being taken of or a commit planted at, which no page stamped after the newest checkpoint and not after it is young while it is there; raised by a note and by a plant, and cleared only by the one whose commit it holds, all under the writer lock; zero for none |
 //! | 52 | which of the 64 entries are leased, a bit each |
 //! | 53 ..= 244 | the entries, three words each: whose, its extent's first page, and how many pages |
 //! | 245 | the membership word: added to by one by a process that makes a block of reader slots, before any slot in it is marked, and by one that forgets another's own lock file; set nowhere else, so it only grows |
@@ -82,8 +82,8 @@ pub const WAKE: usize = 47;
 const DURABLE_AT: usize = 48;
 const CHECKPOINT_AT: usize = 49;
 const PREVIOUS_AT: usize = 50;
-// Word 51 is no one's: it noted the first commit a checkpoint was taken of, held while nothing else was, and every
-// commit is held until one is published now.
+/// The noted word (young pages, `models/young.rs`).
+const NOTED: usize = 51;
 const LEASED: usize = 52;
 const ENTRIES: usize = 53;
 /// How many extents may be leased at once.
@@ -454,6 +454,28 @@ impl<S: Shared> LockFile<S> {
     pub fn store_checkpoints(&self, newest: Seq, previous: Seq) {
         self.shared.store(PREVIOUS, u64::from_le_bytes(previous.to_bytes()));
         self.shared.store(CHECKPOINT, u64::from_le_bytes(newest.to_bytes()));
+    }
+
+    /// The noted word: the newest commit a checkpoint is being taken of, or that planted a tree, and is held by it;
+    /// none for none. A page stamped after the newest checkpoint is young only where it is stamped after this too.
+    pub fn noted_word(&self) -> Seq {
+        Seq::from_bytes(self.shared.load(NOTED).to_le_bytes())
+    }
+
+    /// Raise the noted word to `seq`, where it is older: a note only raises it, so that of two checkpoints taken at
+    /// once, or a checkpoint and a plant, the newer is held by it. Under the writer lock.
+    pub fn raise_noted(&self, seq: Seq) {
+        if seq > self.noted_word() {
+            self.shared.store(NOTED, u64::from_le_bytes(seq.to_bytes()));
+        }
+    }
+
+    /// Clear the noted word where it holds `seq`, and leave it where it holds another's: a checkpointer clears its own
+    /// as it publishes or finds it has nothing to publish, and never one taken since. Under the writer lock.
+    pub fn clear_noted(&self, seq: Seq) {
+        if self.noted_word() == seq {
+            self.shared.store(NOTED, 0);
+        }
     }
 
     /// The entries that are leased: each entry's place, whose it is, and its extent.

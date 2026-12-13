@@ -641,14 +641,17 @@ fn a_value_freed_by_a_commit_not_yet_durable_is_not_written_over_before_any_chec
 // holds: replay.spares-staged-extents
 #[test]
 fn a_link_replayed_after_a_fall_back_and_a_crash_is_given_what_the_session_that_fell_back_gave_out() {
-    let value = |n: u8| (0..40_000_u32).map(|at| (at % 241) as u8 ^ n.wrapping_mul(29)).collect::<Vec<u8>>();
+    // The first twice as long as the second: the commits after the first is let go take pages of it (young pages),
+    // and the second is still given what is left of it.
+    let len = |n: u8| if n == 1 { 80_000_u64 } else { 40_000 };
+    let value = |n: u8| (0..len(n)).map(|at| (at % 241) as u8 ^ n.wrapping_mul(29)).collect::<Vec<u8>>();
     let put = |hold: &mut Hold<Process>, key: &[u8], bytes: &[u8]| {
         hold.transact(|db| db.put(TREE, key, bytes).map(|_| ())).expect("it is committed");
     };
     let staged = |hold: &mut Hold<Process>, n: u8| {
-        let lease = hold.lease(40_000_u64.div_ceil(PAGE)).expect("it is leased");
+        let lease = hold.lease(len(n).div_ceil(PAGE)).expect("it is leased");
         hold.fill(&lease, 0, &value(n)).expect("it is filled");
-        hold.sealed(&lease, 40_000).expect("it is sealed")
+        hold.sealed(&lease, len(n)).expect("it is sealed")
     };
     let machine = Machine::new();
     let mut one = Hold::make(machine.process(), PAGE as u32, WHICH, LEAST, 1).expect("it is made");
@@ -662,9 +665,8 @@ fn a_link_replayed_after_a_fall_back_and_a_crash_is_given_what_the_session_that_
     assert_eq!(one.lock_file().checkpoints(), (second, before));
     put(&mut one, b"c", &[3; 10]);
     let again = staged(&mut one, 2);
-    let pages = 40_000_u64.div_ceil(PAGE);
     let (at, was) = (again.page.get(), first.page.get());
-    assert!(at < was + pages && was < at + pages, "the extent is given out again: {at} and {was}");
+    assert!(at < was + len(1).div_ceil(PAGE) && was < at + len(2).div_ceil(PAGE), "given out again: {at} and {was}");
     one.transact(|db| db.link(TREE, b"k", again).map(|_| ())).expect("it is linked");
     put(&mut one, b"d", &[4; 10]);
     one.checkpoint().expect("it is taken").expect("there is something newer");

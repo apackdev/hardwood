@@ -12,6 +12,7 @@ use hardwood_format::leaf::Spill;
 use hardwood_format::seq::Seq;
 use hardwood_kernel::commit::{Error, Hold, Lease};
 use hardwood_kernel::journal::{Journal, LEAST};
+use hardwood_kernel::space::YOUNG;
 use hardwood_kernel::system::System;
 use hardwood_kernel::tree::At;
 use hardwood_sim::Syncing;
@@ -172,7 +173,10 @@ fn a_replay_gives_no_commit_what_a_link_ahead_names() {
         for round in 0..6_u8 {
             one.catch_up().expect("it follows");
             let end = one.tree().store().end();
-            let (_, spill) = staged(&mut one, round, 1025 + usize::from(round) * 1500);
+            // The first three of one page, which what a commit lets go young is, freed a page at a time; the last three
+            // of many, which lie past the end.
+            let len = if round < 3 { 1025 + usize::from(round) * 1000 } else { usize::from(round) * 60_000 };
+            let (_, spill) = staged(&mut one, round, len);
             low += usize::from(spill.page.get() < end);
             for n in 0..20 {
                 put(&mut one, n, 3 + round, 900);
@@ -433,4 +437,64 @@ fn values_that_lie_side_by_side_are_linked_in_one_write() {
     assert!(linked.is_ok(), "{linked:?}");
     assert_eq!(read(&mut one, b"earlier"), Some(value(1, first)));
     assert_eq!(read(&mut one, b"later"), Some(value(2, second)));
+}
+
+/// A lease is given pages a commit let go young, born after the newest checkpoint, and the value filled there is linked
+/// in the very next commit (hardwood-performance, in review of young pages). A recovery after a power loss replays the
+/// commits since the newest checkpoint and finds young what the session did: the extent is free to it as the link is
+/// replayed, and the value reads as it was filled.
+#[test]
+fn a_lease_given_pages_let_go_young_is_linked_in_the_next_commit_and_replayed() {
+    // Of one page: what is let go young is given out the commit after, so it lies free in runs of one.
+    let len = PAGE as usize - 100;
+    let mut reached = 0;
+    for seed in 0..8 {
+        let machine = Machine::new();
+        let mut one = made(&machine);
+        // Every extent that waits young, as each commit leaves it.
+        let mut young = Vec::new();
+        for round in 0..2u8 {
+            for n in 0..20 {
+                put(&mut one, n, round, 900);
+                young.extend(one.tree().space().queued().filter(|(at, _)| at & YOUNG != 0).map(|(_, extent)| extent));
+            }
+            one.checkpoint().expect("it is taken");
+        }
+        for round in 2..4u8 {
+            for n in 0..20 {
+                put(&mut one, n, round, 900);
+                young.extend(one.tree().space().queued().filter(|(at, _)| at & YOUNG != 0).map(|(_, extent)| extent));
+            }
+        }
+        // Half the rows deleted: the commit stops using more pages than it writes, all born since the newest
+        // checkpoint. The commit after it, of one row, frees what it let go and takes a page or two of it; the lease
+        // after that is given the rest.
+        one.transact(|db| (10..20u8).try_for_each(|n| db.delete(b"t", &[n]).map(|_| ()))).expect("it is committed");
+        young.extend(one.tree().space().queued().filter(|(at, _)| at & YOUNG != 0).map(|(_, extent)| extent));
+        put(&mut one, 30, 0, 10);
+        let end = one.tree().store().end();
+        let (_lease, spill) = staged(&mut one, 1, len);
+        reached += u32::from(spill.page.get() < end && within(&young, &spill));
+        link(&mut one, b"k", spill).expect("it is linked");
+        one.sync().expect("it is synced");
+        closed(&machine, one);
+        machine.restart(seed);
+        let mut again = Hold::open(machine.process(), WHICH, LEAST).expect("it is replayed");
+        assert_eq!(read(&mut again, b"k"), Some(value(1, len)), "seed {seed}");
+        assert!(!within(&free(&mut again), &spill), "seed {seed}");
+        // Two checkpoints on, what the replay had waiting is free: the extent is not, and the value is read whole
+        // after the commits given what is free.
+        for round in 0..2u8 {
+            for n in 0..20 {
+                put(&mut again, n, 10 + round, 900);
+            }
+            again.checkpoint().expect("it is taken");
+        }
+        for n in 0..20 {
+            put(&mut again, n, 12, 900);
+        }
+        assert!(!within(&free(&mut again), &spill), "seed {seed}: free after two checkpoints");
+        assert_eq!(read(&mut again, b"k"), Some(value(1, len)), "seed {seed}: after two checkpoints");
+    }
+    assert_eq!(reached, 8, "leases given pages let go young");
 }
