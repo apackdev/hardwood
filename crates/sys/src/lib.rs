@@ -78,6 +78,12 @@ pub struct Handle {
     asked: AtomicU64,
 }
 
+/// Scratch, never merged: the 4 KiB pages written to a file over 64 MiB since its last sync.
+static SCRATCH_WRITTEN: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+/// Scratch, never merged: of each such page as it was written, its number, the first byte of it (a page's kind) and
+/// bytes 8 to 16 (the commit that wrote it), and how many calls wrote them.
+static SCRATCH_KINDS: std::sync::Mutex<(Vec<(u64, u8, u64)>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
+
 impl Handle {
     /// Grow a file whose length is `file` to `len`: never shorter, and nothing done where it is that long already.
     fn grow_known(&mut self, file: u64, len: u64) -> Result<(), Fault> {
@@ -193,6 +199,19 @@ impl system::File for Handle {
         if !within && let Some(past) = Fault::past_the_end(at, bytes.len(), self.len()) {
             return Err(past);
         }
+        if self.known.load(Ordering::Acquire) > 64 << 20
+            && let Ok(mut written) = SCRATCH_WRITTEN.lock()
+        {
+            written.extend((at / 4096)..(at + bytes.len() as u64).div_ceil(4096));
+            if let Ok(mut kinds) = SCRATCH_KINDS.lock() {
+                kinds.1 += 1;
+                for (nth, page) in bytes.chunks(4096).enumerate() {
+                    let stamp =
+                        page.get(8..16).map_or(0, |stamp| u64::from_le_bytes(stamp.try_into().unwrap_or([0; 8])));
+                    kinds.0.push((at / 4096 + nth as u64, if at % 4096 == 0 { page[0] } else { 255 }, stamp));
+                }
+            }
+        }
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }
 
@@ -226,10 +245,82 @@ impl system::File for Handle {
     }
 
     fn sync(&mut self) -> Result<(), Fault> {
-        if !self.syncs {
-            return Ok(());
+        // Scratch, never merged: a file over 64 MiB is the data file, and a sync of it a checkpoint's.
+        let big = self.known.load(Ordering::Acquire) > 64 << 20;
+        let mut pages = Vec::new();
+        if big && let Ok(mut written) = SCRATCH_WRITTEN.lock() {
+            pages = std::mem::take(&mut *written);
         }
-        self.file.sync_all().map_err(|error| fault(&error))
+        let writes = pages.len();
+        if big && let Ok(mut kinds) = SCRATCH_KINDS.lock() {
+            let (mut each, calls) = std::mem::take(&mut *kinds);
+            // By the commit that wrote it, for the pages that say: how many commits, and the page writes of the
+            // commit that wrote most.
+            let mut by_commit: Vec<u64> =
+                each.iter().filter(|(_, kind, _)| (1..=4).contains(kind)).map(|each| each.2).collect();
+            by_commit.sort_unstable();
+            let commits = by_commit.chunk_by(|a, b| a == b).count();
+            let most = by_commit.chunk_by(|a, b| a == b).map(<[u64]>::len).max().unwrap_or(0);
+            let mut line = format!("ROW kinds: {calls} calls, {commits} commits stamped, the most of one {most};");
+            for (kind, name) in [(1, "leaf"), (2, "branch"), (3, "head"), (4, "space"), (0, "other")] {
+                let mut of: Vec<(u64, u64)> = each
+                    .iter()
+                    .filter(|each| if kind == 0 { !(1..=4).contains(&each.1) } else { each.1 == kind })
+                    .map(|each| (each.0, each.2))
+                    .collect();
+                let written = of.len();
+                of.sort_unstable();
+                of.dedup();
+                let in_commit = of.len();
+                of.dedup_by_key(|each| each.0);
+                line += &format!(" {name} {written} writes, {in_commit} of a page by a commit, {} pages;", of.len());
+            }
+            eprintln!("{line}");
+            // The commits that wrote over a thousand pages, and the rest: page writes against page-and-commit pairs.
+            let mut stamped: Vec<(u64, u64)> =
+                each.iter().filter(|(_, kind, _)| (1..=4).contains(kind)).map(|each| (each.2, each.0)).collect();
+            stamped.sort_unstable();
+            let (mut large, mut large_writes, mut large_pairs, mut rest_writes, mut rest_pairs) = (0, 0, 0, 0, 0);
+            let mut largest = Vec::new();
+            for commit in stamped.chunk_by(|a, b| a.0 == b.0) {
+                let pairs = 1 + commit.windows(2).filter(|pair| pair[0].1 != pair[1].1).count();
+                if commit.len() > 1000 {
+                    large += 1;
+                    large_writes += commit.len();
+                    large_pairs += pairs;
+                    largest.push((commit.len(), commit[0].0));
+                } else {
+                    rest_writes += commit.len();
+                    rest_pairs += pairs;
+                }
+            }
+            largest.sort_unstable();
+            largest.reverse();
+            largest.truncate(4);
+            eprintln!(
+                "ROW commits: over 1,000 page writes {large}, their writes {large_writes} on {large_pairs} pairs, the largest (writes, stamp) {largest:?}; the rest's writes {rest_writes} on {rest_pairs} pairs; stamps from {:?} to {:?}",
+                stamped.first().map(|first| first.0),
+                stamped.last().map(|last| last.0)
+            );
+            each.clear();
+        }
+        pages.sort_unstable();
+        pages.dedup();
+        let runs = pages.windows(2).filter(|pair| pair[0] + 1 != pair[1]).count() + usize::from(!pages.is_empty());
+        let mut stretches: Vec<u64> = pages.iter().map(|page| page / 4).collect();
+        stretches.dedup();
+        let began = std::time::Instant::now();
+        let done = if self.syncs { self.file.sync_all().map_err(|error| fault(&error)) } else { Ok(()) };
+        if big {
+            eprintln!(
+                "ROW checkpoint: {writes} page writes, {} distinct, {runs} runs, {} stretches of 16 KiB, the sync {:.1} ms, the file {} bytes",
+                pages.len(),
+                stretches.len(),
+                began.elapsed().as_secs_f64() * 1e3,
+                self.known.load(Ordering::Acquire)
+            );
+        }
+        done
     }
 
     fn syncs(&self) -> bool {
