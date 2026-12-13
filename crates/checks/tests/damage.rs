@@ -198,8 +198,10 @@ fn a_leaf_written_wrong_at_a_number_believed_before_is_summed_and_refused() {
     for seed in 0..SEEDS {
         let mut drawn = Drawn::new(seed);
         let mut db = Drawn3::made();
+        // Each commit checkpointed: before any checkpoint every commit is held, and nothing is used again.
         for _ in 0..2 + drawn.below(4) {
             db.drawn_commit(&mut drawn);
+            db.hold.checkpoint().expect("it is taken");
         }
         let mut reader = db.hold.read().expect("it starts");
         for (&(tree, key), &n) in &db.newest {
@@ -210,6 +212,7 @@ fn a_leaf_written_wrong_at_a_number_believed_before_is_summed_and_refused() {
         let mut found = None;
         for _ in 0..40 {
             db.drawn_commit(&mut drawn);
+            db.hold.checkpoint().expect("it is taken");
             // A number believed, written again since: the same page, another stamp. A page believed and not written
             // again is not summed again while it is believed, and is no case of this.
             let stamped = db.stamped();

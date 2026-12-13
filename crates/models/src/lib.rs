@@ -25,6 +25,7 @@
 //! - [`tracked`]: what a tracked read records, against what a commit says it changed.
 //! - [`mod@unit`]: a unit held across calls, read at a snapshot and checked as it becomes a write.
 //! - [`vouch`]: whose sync says a commit is durable, and a stretch no living process can vouch for.
+//! - [`young`]: a page written since the newest checkpoint given out again once no reader holds it.
 //!
 //! A model is in three parts ([`explore::Parted`]): what the system holds, what the checks keep to judge it by,
 //! and how much of a run's bounds is spent. A step of the protocol is given the first alone.
@@ -61,3 +62,4 @@ pub mod stands;
 pub mod tracked;
 pub mod unit;
 pub mod vouch;
+pub mod young;

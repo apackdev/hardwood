@@ -159,27 +159,7 @@ impl World {
 
     /// Every page before the end is the newest commit's, free or held out, or waiting, as the one at `which` says.
     fn accounted_for(&mut self, which: usize) {
-        let at = &self.at;
-        let hold = &mut self.live[which].hold;
-        if hold.catch_up().is_err() {
-            return;
-        }
-        let file = self.machine.bytes(Name::Data).expect("there is data");
-        let lock = hold.lock_file();
-        let words = lock.words(lock.state().in_use);
-        let newest = walk(&file, words.catalog).unwrap_or_else(|failed| panic!("{at}: {failed}"));
-        let db = hold.tree();
-        let space =
-            words.space.map(|spill| chain_pages(&file, spill, PAGE).unwrap_or_else(|failed| panic!("{at}: {failed}")));
-        let space = space.unwrap_or_default();
-        let mut said = Said { end: db.store().end(), free: db.space().free_and_out(), waiting: BTreeSet::new(), space };
-        for (_, (first, pages)) in db.space().queued() {
-            said.waiting.extend(first..first + pages);
-        }
-        for (_, child, level) in db.dropped().collect::<Vec<_>>() {
-            said.waiting.extend(pages_under(&file, &child, level).unwrap_or_else(|failed| panic!("{at}: {failed}")));
-        }
-        accounted(&newest, &[], &said).unwrap_or_else(|failed| panic!("{at}: {failed}"));
+        accounted_in(&self.machine, &mut self.live[which].hold, &self.at);
     }
 
     /// Every lease the lock file holds is a live process's: called once the gone's leases have been ended.
@@ -442,6 +422,30 @@ impl World {
     }
 }
 
+/// Every page before the end is the newest commit's, free or held out, or waiting, as `hold` says: nothing if it is
+/// told of a recovery as it follows.
+fn accounted_in(machine: &Machine, hold: &mut Hold<Process>, at: &str) {
+    if hold.catch_up().is_err() {
+        return;
+    }
+    let file = machine.bytes(Name::Data).expect("there is data");
+    let lock = hold.lock_file();
+    let words = lock.words(lock.state().in_use);
+    let newest = walk(&file, words.catalog).unwrap_or_else(|failed| panic!("{at}: {failed}"));
+    let db = hold.tree();
+    let space =
+        words.space.map(|spill| chain_pages(&file, spill, PAGE).unwrap_or_else(|failed| panic!("{at}: {failed}")));
+    let space = space.unwrap_or_default();
+    let mut said = Said { end: db.store().end(), free: db.space().free_and_out(), waiting: BTreeSet::new(), space };
+    for (_, (first, pages)) in db.space().queued() {
+        said.waiting.extend(first..first + pages);
+    }
+    for (_, child, level) in db.dropped().collect::<Vec<_>>() {
+        said.waiting.extend(pages_under(&file, &child, level).unwrap_or_else(|failed| panic!("{at}: {failed}")));
+    }
+    accounted(&newest, &[], &said).unwrap_or_else(|failed| panic!("{at}: {failed}"));
+}
+
 fn run(seed: u64, steps: u64) -> Seen {
     let mut seen = Seen::default();
     let seen = &mut seen;
@@ -589,4 +593,101 @@ fn replay_gives_no_commit_a_staged_extent_and_reads_what_was_linked_there_fallin
     assert!(seen.power_unsynced > 30 && seen.fell_back > 30 && seen.linked_after_recovery > 300, "{seen:?}");
     assert!(seen.replayed_links > 100 && seen.recovered_under_fills > 30 && seen.expired_with > 30, "{seen:?}");
     assert!(seen.refused_seals > 30, "{seen:?}");
+}
+
+/// Before any checkpoint: a value is linked and made durable, then put over in a commit that is not, and the commit
+/// after it takes pages. The power goes, and a crash may keep the put over it or lose it. A recovery replays from the
+/// empty database: the value reads as it was filled, or the put over it was kept. With nothing held before the first
+/// checkpoint the commit after the one that stopped using the value was given its extent, and a crash that lost the
+/// put over it left the link replayed naming that commit's pages: every other seed read `NotTheTree(Reserved)`.
+// holds: replay.spares-staged-extents
+#[test]
+fn a_value_freed_by_a_commit_not_yet_durable_is_not_written_over_before_any_checkpoint() {
+    let value = |n: u8| (0..40_000_u32).map(|at| (at % 241) as u8 ^ n.wrapping_mul(29)).collect::<Vec<u8>>();
+    let put = |hold: &mut Hold<Process>, key: &[u8], bytes: &[u8]| {
+        hold.transact(|db| db.put(TREE, key, bytes).map(|_| ())).expect("it is committed");
+    };
+    let staged = |hold: &mut Hold<Process>, n: u8| {
+        let lease = hold.lease(40_000_u64.div_ceil(PAGE)).expect("it is leased");
+        hold.fill(&lease, 0, &value(n)).expect("it is filled");
+        hold.sealed(&lease, 40_000).expect("it is sealed")
+    };
+    for seed in 0..16 {
+        let machine = Machine::new();
+        let mut one = Hold::make(machine.process(), PAGE as u32, WHICH, LEAST, 1).expect("it is made");
+        put(&mut one, b"a", &[1; 10]);
+        let spill = staged(&mut one, 1);
+        one.transact(|db| db.link(TREE, b"k", spill).map(|_| ())).expect("it is linked");
+        one.sync().expect("it is made durable");
+        put(&mut one, b"k", b"short");
+        put(&mut one, b"b", &[2; 10]);
+        let other = staged(&mut one, 2);
+        assert!(other.page != spill.page, "seed {seed}: the extent is leased again");
+        drop(one);
+        machine.restart(seed);
+        let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it is recovered");
+        let got = opened.tree().get(At::Newest, TREE, b"k").expect("it is read").expect("it is there");
+        assert!(got == value(1) || got == b"short", "seed {seed}: {} bytes", got.len());
+    }
+}
+
+/// A fall back, and a crash after it: the recovery holds what the session that fell back held. A value linked before
+/// the first of two checkpoints is put over, so once the second is published the session gives its extent out again,
+/// to a value linked after it. A third checkpoint lies, and the open falls back to the second, which stands alone: held
+/// before itself, the first commit after the put over is let go, and the replayed link takes its extent. The session
+/// writes, and the power goes before it takes another. The next recovery stands on the second too, and holds it alone
+/// as the epoch record says: held back to the empty database, as a record saying nothing is held before it would have
+/// it, what the put over freed would wait while the replayed link reached it.
+// holds: replay.spares-staged-extents
+#[test]
+fn a_link_replayed_after_a_fall_back_and_a_crash_is_given_what_the_session_that_fell_back_gave_out() {
+    let value = |n: u8| (0..40_000_u32).map(|at| (at % 241) as u8 ^ n.wrapping_mul(29)).collect::<Vec<u8>>();
+    let put = |hold: &mut Hold<Process>, key: &[u8], bytes: &[u8]| {
+        hold.transact(|db| db.put(TREE, key, bytes).map(|_| ())).expect("it is committed");
+    };
+    let staged = |hold: &mut Hold<Process>, n: u8| {
+        let lease = hold.lease(40_000_u64.div_ceil(PAGE)).expect("it is leased");
+        hold.fill(&lease, 0, &value(n)).expect("it is filled");
+        hold.sealed(&lease, 40_000).expect("it is sealed")
+    };
+    let machine = Machine::new();
+    let mut one = Hold::make(machine.process(), PAGE as u32, WHICH, LEAST, 1).expect("it is made");
+    put(&mut one, b"a", &[1; 10]);
+    let first = staged(&mut one, 1);
+    one.transact(|db| db.link(TREE, b"j", first).map(|_| ())).expect("it is linked");
+    put(&mut one, b"j", b"short");
+    let before = one.checkpoint().expect("it is taken").expect("there is something newer");
+    put(&mut one, b"b", &[2; 10]);
+    let second = one.checkpoint().expect("it is taken").expect("there is something newer");
+    assert_eq!(one.lock_file().checkpoints(), (second, before));
+    put(&mut one, b"c", &[3; 10]);
+    let again = staged(&mut one, 2);
+    let pages = 40_000_u64.div_ceil(PAGE);
+    let (at, was) = (again.page.get(), first.page.get());
+    assert!(at < was + pages && was < at + pages, "the extent is given out again: {at} and {was}");
+    one.transact(|db| db.link(TREE, b"k", again).map(|_| ())).expect("it is linked");
+    put(&mut one, b"d", &[4; 10]);
+    one.checkpoint().expect("it is taken").expect("there is something newer");
+    let lied = one.lock_file().root().map(|(page, _)| page.get()).expect("there is a tree");
+    put(&mut one, b"e", &[5; 10]);
+    one.sync().expect("it is made durable");
+    drop(one);
+    machine.restart(0);
+    let mut liar = machine.process();
+    let mut data = liar.data().expect("there is data");
+    data.write(lied * PAGE + 64, &[0x5A; 32]).expect("it is written");
+    data.sync().expect("it is synced");
+    drop((data, liar));
+    let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it falls back");
+    assert_eq!(opened.lock_file().checkpoints(), (second, second), "it stands alone");
+    accounted_in(&machine, &mut opened, "fallen back");
+    put(&mut opened, b"f", &[6; 10]);
+    opened.sync().expect("it is made durable");
+    drop(opened);
+    machine.restart(0);
+    let mut opened = Hold::open(machine.process(), WHICH, LEAST).expect("it is recovered");
+    assert_eq!(opened.lock_file().checkpoints(), (second, second), "it stands alone still");
+    accounted_in(&machine, &mut opened, "recovered after the fall back");
+    let got = opened.tree().get(At::Newest, TREE, b"k").expect("it is read").expect("it is there");
+    assert!(got == value(2), "{} bytes", got.len());
 }

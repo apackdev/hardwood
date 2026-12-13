@@ -3,7 +3,8 @@
 //! are punched, and the system holds less of the file; and what is kept reads back through the door once it is opened.
 //!
 //! Through the kernel's hold, since the door gives back at a checkpoint, and what a commit frees waits for the checkpoint
-//! after the next: here no checkpoint is taken, and what is freed is free at the next commit.
+//! after the next, and before any checkpoint for the first: here checkpoints are taken by hand, and a reader holds what
+//! a drop frees through them, since each gives back what is free once it is published.
 
 #![cfg(any(unix, windows))]
 
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use hardwood::Db;
 use hardwood_format::file::Header;
-use hardwood_kernel::commit::{GIVES_BACK, Hold};
+use hardwood_kernel::commit::{GIVES_BACK, Hold, Lease};
 use hardwood_kernel::journal::LEAST;
 use hardwood_kernel::tree::At;
 use hardwood_sys::Directory;
@@ -46,20 +47,41 @@ fn large(hold: &mut Hold<Directory>, tree: &[u8], with: u8) {
     }
 }
 
-fn kept(hold: &mut Hold<Directory>) {
+/// The rows kept, and room: a hundred pages, fewer than a checkpoint gives back, free and leased, so that no tree made
+/// after takes them, and the commits [`drop_tree`] makes write in them once it ends the lease.
+fn kept(hold: &mut Hold<Directory>) -> Lease {
     hold.transact(|db| (0..50u8).try_for_each(|key| db.put(b"kept", &[key], &[7; 300]).map(|_| ())))
         .expect("committed");
+    hold.transact(|db| (0..200u16).try_for_each(|key| db.put(b"room", &key.to_be_bytes(), &[2; 1800]).map(|_| ())))
+        .expect("committed");
+    hold.transact(|db| db.drop_tree(b"room").map(|_| ())).expect("it is committed");
+    settled(hold);
+    hold.lease(100).expect("it is leased")
 }
 
-fn drop_tree(hold: &mut Hold<Directory>, tree: &[u8]) {
-    hold.transact(|db| db.drop_tree(tree).map(|_| ())).expect("it is committed");
-    // What the drop freed is free by the commit after it, nothing holding the commits before; and what that commit
-    // stopped using, by the one after it. A commit that says so much of the space begins its chain again, and the
-    // chain before, written at the end of the file while the tree grew and nothing was free, waits under it: free by
-    // the one after that.
+/// Checkpoints, each with a commit after it, until what was committed before, and what the first of those commits
+/// stops using, is free: the first checkpoint holds the commit it is of, and from the second on the one before the
+/// newest is held.
+fn settled(hold: &mut Hold<Directory>) {
     for _ in 0..3 {
+        hold.checkpoint().expect("it is taken");
         hold.transact(|db| db.put(b"kept", b"after", b"it").map(|_| ())).expect("it is committed");
     }
+}
+
+fn drop_tree(hold: &mut Hold<Directory>, tree: &[u8], room: Lease) {
+    // What the commits since the tree was made stop using, the pages that end the file among them, is held by a reader
+    // through the checkpoints that settle the drop, and free by the commit after the reader ends: a checkpoint gives
+    // back what is free once it is published, and those commits would write in the pages at the end, the smallest
+    // that hold them, past the tree. They write in the room. A commit that says so much of the space begins its chain
+    // again, and the chain before, written at the end of the file while the tree grew and nothing was free, waits
+    // under it: settled with the rest.
+    let reader = hold.read().expect("it starts");
+    hold.end_lease(room).expect("it ends");
+    hold.transact(|db| db.drop_tree(tree).map(|_| ())).expect("it is committed");
+    settled(hold);
+    drop(reader);
+    hold.transact(|db| db.put(b"kept", b"after", b"it").map(|_| ())).expect("it is committed");
 }
 
 /// How many rows of `tree` read as [`large`] made them with `with`, and how many rows it has.
@@ -97,11 +119,11 @@ fn the_door_reads(dir: &Path) -> (usize, Option<Vec<u8>>) {
 fn the_free_pages_that_end_the_file_are_cut_off_it_and_a_write_grows_it_again() {
     let dir = fresh("cut");
     let mut hold = made(&dir);
-    kept(&mut hold);
+    let room = kept(&mut hold);
     large(&mut hold, b"a", 0xA1);
     let mut other = joined(&dir);
     assert_eq!(rows(&mut other, b"a", 0xA1), (ROWS.into(), ROWS.into()), "it knows the file as long as it was");
-    drop_tree(&mut hold, b"a");
+    drop_tree(&mut hold, b"a", room);
     let long = len(&dir);
     let given = hold.give_back(GIVES_BACK).expect("it gives back");
     let short = len(&dir);
@@ -128,10 +150,10 @@ fn the_free_pages_rows_are_kept_after_are_punched() {
     let dir = fresh("punch");
     let mut hold = made(&dir);
     large(&mut hold, b"a", 0xA1);
-    kept(&mut hold);
+    let room = kept(&mut hold);
     // A few rows find room in what the tree's writes left, and lie before its end: a tree as large lies after it.
     large(&mut hold, b"z", 0xD1);
-    drop_tree(&mut hold, b"a");
+    drop_tree(&mut hold, b"a", room);
     // The pages the space was said in while the tree was dropped and nothing else was free lie at the end, and are
     // free once the chain begins again: a few, which a give back of more than them leaves where they are.
     hold.catch_up().expect("it follows");
@@ -161,9 +183,9 @@ fn the_free_pages_rows_are_kept_after_are_punched() {
 fn the_free_pages_that_end_the_file_are_cut_off_where_there_are_as_many_as_are_given_back() {
     let dir = fresh("least");
     let mut hold = made(&dir);
-    kept(&mut hold);
+    let room = kept(&mut hold);
     large(&mut hold, b"a", 0xA1);
-    drop_tree(&mut hold, b"a");
+    drop_tree(&mut hold, b"a", room);
     hold.catch_up().expect("it follows");
     let end = hold.tree().store().end();
     let tail = hold.tree().space().free().last().filter(|(first, pages)| first + pages == end);

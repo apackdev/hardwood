@@ -113,21 +113,25 @@ fn what_the_checkpoint_before_the_newest_reads_is_held() {
     assert!(waiting.iter().any(|commit| *commit < newest), "{waiting:?}: nothing is held back by {previous:?}");
 }
 
+/// With one checkpoint the empty database is held, which a recovery whose one checkpoint does not verify replays from:
+/// what commits before it stopped using waits as well as what those after it did, and nothing is free again.
 #[test]
-fn with_one_checkpoint_it_is_held_itself() {
+fn with_one_checkpoint_the_empty_database_is_held() {
     let (_machine, mut hold) = made();
-    for n in 0..20u8 {
-        hold.transact(|db| db.put(b"t", &[n], &[0; 900])).expect("it is committed");
+    for round in 0..2u8 {
+        for n in 0..20u8 {
+            hold.transact(|db| db.put(b"t", &[n], &[round; 900])).expect("it is committed");
+        }
     }
     let only = hold.checkpoint().expect("it is taken").expect("there is something newer");
     for n in 0..40u8 {
         hold.transact(|db| db.put(b"t", &[n % 20], &[n; 900])).expect("it is committed");
     }
     let key = |seq: Seq| u64::from_le_bytes(seq.to_bytes());
-    let newest = key(hold.lock_file().committed());
     let waiting: Vec<_> = hold.tree().space().queued().map(|(commit, _)| commit).collect();
-    assert!(waiting.iter().all(|commit| *commit > key(only)), "{waiting:?} with {only:?} held");
-    assert!(waiting.iter().any(|commit| *commit < newest), "{waiting:?}: nothing is held back by {only:?}");
+    assert_eq!(hold.lock_file().checkpoints(), (only, Seq::NONE));
+    assert!(waiting.iter().any(|commit| *commit <= key(only)), "{waiting:?}: nothing before {only:?} is held back");
+    assert!(waiting.iter().any(|commit| *commit > key(only)), "{waiting:?}: nothing after {only:?} is held back");
 }
 
 /// A checkpoint is due once the journal since the newest one passes the bound, or once the pages waiting for one

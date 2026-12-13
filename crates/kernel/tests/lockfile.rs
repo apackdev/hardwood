@@ -212,8 +212,6 @@ fn each_number_is_its_word() {
     assert_eq!(lock.durable(), Seq::new(2, 1));
     assert_eq!(changed(&lock, |lock| lock.store_checkpoints(Seq::new(2, 1), Seq::new(1, 9))), [44, 45]);
     assert_eq!(lock.checkpoints(), (Seq::new(2, 1), Seq::new(1, 9)));
-    assert_eq!(changed(&lock, |lock| lock.store_first_noted(Seq::new(1, 4))), [51]);
-    assert_eq!(lock.first_noted(), Seq::new(1, 4));
     assert_eq!(changed(&lock, |lock| lock.store_epoch(2, true)), [46]);
     assert_eq!((lock.epoch(), all(&lock)[46]), (Some((2, true)), 2 | 1 << 32));
     lock.store_epoch(u32::MAX, false);
