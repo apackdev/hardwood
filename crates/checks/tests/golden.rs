@@ -222,6 +222,11 @@ fn the_bytes_of_a_leaf_every_value_of_which_is_here() {
     seal(&mut silent);
     assert!(Leaf::open(&silent).is_ok_and(|leaf| leaf.cells().all(|cell| cell.is_ok())));
     assert!(Leaf::whole(&silent).is_err());
+    // A leaf of no cells has no value elsewhere, and says so.
+    let mut empty = vec![0xEE_u8; PAGE];
+    leaf::Writer::new(&mut empty, Seq::new(2, 9), b"").expect("a page takes a leaf").finish();
+    assert_eq!(empty[..2], [1, 1]);
+    assert!(Leaf::whole(&empty).is_ok_and(|leaf| leaf.every_value_here() && leaf.is_empty()));
     // No other bit of the byte is a leaf's, and no bit of it is another kind's.
     for bit in 1..8 {
         let mut other = page.clone();
