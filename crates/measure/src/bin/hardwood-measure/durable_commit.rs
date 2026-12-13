@@ -18,7 +18,7 @@ pub fn work(_: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-pub use unix::{KEYS, PROCESSES, ROUNDS, SETTLING, Seal, Store, Taken, VALUE, read, taken, work};
+pub use unix::{KEYS, PROCESSES, ROUNDS, SETTLING, Seal, Taken, VALUE, read, taken, work};
 
 #[cfg(unix)]
 mod unix {
@@ -34,6 +34,7 @@ mod unix {
     use hardwood_measure::conditions::{Conditions, volume};
     use hardwood_measure::door::refused;
     use hardwood_measure::lmdb::Env;
+    use hardwood_measure::passes::Store;
     use hardwood_measure::record::Record;
     use hardwood_measure::timing::{Timing, say};
 
@@ -98,27 +99,18 @@ mod unix {
         }
     }
 
-    /// What is committed to: LMDB as elmdb v2 uses it, or the door.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Store {
-        Lmdb,
-        Door,
+    /// How a process started to commit beside this one is told which store to commit to, and how it reads it.
+    const NAMED: &str = "HARDWOOD_MEASURE_STORE";
+
+    fn named(store: Store) -> &'static str {
+        match store {
+            Store::Lmdb => "lmdb",
+            Store::Door => "door",
+        }
     }
 
-    impl Store {
-        /// How a process started to commit beside this one is told which, and how it reads it.
-        const NAMED: &str = "HARDWOOD_MEASURE_STORE";
-
-        fn said(self) -> &'static str {
-            match self {
-                Store::Lmdb => "lmdb",
-                Store::Door => "door",
-            }
-        }
-
-        fn heard() -> Store {
-            if std::env::var(Store::NAMED).as_deref() == Ok("door") { Store::Door } else { Store::Lmdb }
-        }
+    fn heard() -> Store {
+        if std::env::var(NAMED).as_deref() == Ok("door") { Store::Door } else { Store::Lmdb }
     }
 
     /// Where one writer commits.
@@ -226,7 +218,7 @@ mod unix {
                 .arg(WORKER)
                 .arg(dir)
                 .env("HARDWOOD_MEASURE_WRITER", id.to_string())
-                .env(Store::NAMED, store.said())
+                .env(NAMED, named(store))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?;
@@ -266,7 +258,7 @@ mod unix {
     pub fn work(dir: &Path) -> Result<(), String> {
         let id: u8 = std::env::var("HARDWOOD_MEASURE_WRITER").ok().and_then(|id| id.parse().ok()).unwrap_or(1);
         let worked = (|| -> io::Result<()> {
-            let mut writer = Writer::open(dir, id, Store::heard())?;
+            let mut writer = Writer::open(dir, id, heard())?;
             let mut out = io::stdout();
             writeln!(out, "ready")?;
             out.flush()?;
