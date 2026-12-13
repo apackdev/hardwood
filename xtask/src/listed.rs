@@ -1,6 +1,6 @@
 //! Every test file is compiled. A crate whose manifest turns `autotests` off builds only the `[[test]]` targets it
-//! names, so a file under its `tests/` that none of them names, as a target of its own or as a `#[path]` module of
-//! one, is never compiled and its tests never run, and nothing says so. This says so.
+//! names, so a file under its `tests/` that none of them names, as a target of its own or as a module of one, is
+//! never compiled and its tests never run, and nothing says so. This says so, by what `compiled.rs` finds.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::Outcome;
 
 /// Each crate under `crates/` whose manifest turns `autotests` off: every `tests/*.rs`, and every `tests/*/main.rs`,
-/// is a `[[test]]` target's path or a `#[path]` module of one.
+/// is a `[[test]]` target's path or a module of one.
 pub fn check(root: &Path) -> Outcome {
     let mut problems = Vec::new();
     let Ok(crates) = fs::read_dir(root.join("crates")) else {
@@ -23,45 +23,17 @@ pub fn check(root: &Path) -> Outcome {
             continue;
         }
         let name = dir.strip_prefix(root).unwrap_or(&dir).display().to_string().replace('\\', "/");
-        let listed = listed(&dir, &manifest);
+        let compiled = crate::compiled::of_crate(root, &name);
         for file in test_files(&dir) {
-            if !listed.contains(&file) {
+            if !compiled.contains_key(&format!("{name}/{file}")) {
                 problems.push(format!(
-                    "{name}/{file} is named by no [[test]] of {name}/Cargo.toml, as its path or a #[path] module of \
-                     one: with autotests off it is never compiled"
+                    "{name}/{file} is named by no [[test]] of {name}/Cargo.toml, as its path or a module of one: \
+                     with autotests off it is never compiled"
                 ));
             }
         }
     }
     if problems.is_empty() { Ok(()) } else { Err(problems) }
-}
-
-/// What the crate's `[[test]]` targets name, as paths from the crate's directory: each target's path, and each
-/// `#[path]` module of the file at it, which is from that file's directory.
-fn listed(dir: &Path, manifest: &str) -> BTreeSet<String> {
-    let mut listed = BTreeSet::new();
-    let mut in_test = false;
-    for line in manifest.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') {
-            in_test = line == "[[test]]";
-        } else if in_test && let Some(path) = quoted_after(line, "path") {
-            let from = Path::new(&path).parent().map(|parent| parent.display().to_string()).unwrap_or_default();
-            if let Ok(text) = fs::read_to_string(dir.join(&path)) {
-                for module in text.lines().filter_map(|line| quoted_after(line.trim(), "#[path")) {
-                    listed.insert(format!("{from}/{module}").replace('\\', "/"));
-                }
-            }
-            listed.insert(path.replace('\\', "/"));
-        }
-    }
-    listed
-}
-
-/// The string quoted on a line that begins `key` and then `=`: `path = "tests/all.rs"`, `#[path = "tree.rs"]`.
-fn quoted_after(line: &str, key: &str) -> Option<String> {
-    let rest = line.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?;
-    rest.split('"').next().map(str::to_string)
 }
 
 /// What cargo would make a test binary of with `autotests` on: `tests/*.rs`, and `tests/*/main.rs`.
