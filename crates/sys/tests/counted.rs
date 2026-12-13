@@ -644,7 +644,7 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         assert_eq!((as_rows, copied, held), (1, 3, 0), "put {round}: {work:?}");
         // A build with checks asks about twice as often, for its checks.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (580..=680, 320_000..=345_000) } else { (120..=155, 175_000..=195_000) };
+            if cfg!(debug_assertions) { (580..=680, 320_000..=345_000) } else { (115..=150, 175_000..=195_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -689,6 +689,9 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// W28's head with the figures re-read there: 202 a commit here (its 200 puts and two of the catalog's), 1,624 to
 /// 1,634, and 23,736 to 23,772 with checks; 4 a reply flush, 249 to 252; 39 a flush that folds, 1,518 to 1,537, and
 /// 5,114 to 5,158 with checks; 2 the large put, 120 to 137; and forty puts of one key 40 fewer, 147 to 158.
+/// Read: 1,624 to 1,634, 249 to 252, 1,518 to 1,537 and 153 to 158, as written. With checks 23,735 to 23,771 and 5,111
+/// to 5,155, one and three fewer than written. The large put 119 to 137: its first asks 3 fewer, which the plant
+/// had shown and was written as 2.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
