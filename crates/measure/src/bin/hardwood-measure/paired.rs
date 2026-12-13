@@ -21,10 +21,14 @@
 //!   nothing off the caller's thread. Two sides of one build leave each other the same, and are the floor.
 //! - A row made durable: a sync's time is the host's.
 
+use hardwood_measure::paired::{self, Pair};
+
 /// The first argument of a process started as a side.
 pub const SIDE: &str = "paired-side";
 /// The last argument of either where the trace's file is a hundredth of its size: a trial, and no reading.
 pub const SMALL: &str = "small";
+/// The first argument of the reading of what drivers printed.
+pub const READ: &str = "paired-read";
 /// The first argument of the driver.
 pub const DRIVER: &str = "paired";
 
@@ -40,6 +44,50 @@ pub fn drive(_: &[&str]) -> Result<(), String> {
 
 #[cfg(unix)]
 pub use unix::{drive, side};
+
+/// The pairs a driver printed into the file at `path`.
+fn printed(path: &str) -> Result<Vec<Pair>, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let mut pairs = Vec::new();
+    for line in text.lines().filter_map(|line| line.strip_prefix("PAIR ")) {
+        let words: Vec<&str> = line.split(' ').collect();
+        let pair = match words[..] {
+            [_, a, b, first, ..] => {
+                a.parse().ok().zip(b.parse().ok()).map(|(a, b)| Pair { a, b, a_first: first == "a" })
+            }
+            _ => None,
+        };
+        pairs.push(pair.ok_or_else(|| format!("{path}: `{line}` is not a pair"))?);
+    }
+    Ok(pairs)
+}
+
+/// `hardwood-measure paired-read <a against b> <a against itself>...`: from what drivers printed, whether `b` is
+/// read as another build than `a`, which it is only past everything `a` against itself gave, and by how much.
+pub fn read(args: &[&str]) -> Result<(), String> {
+    let [against, itself @ ..] = args else {
+        return Err("hardwood-measure paired-read <a against b> <a against itself>...".to_string());
+    };
+    let reading = paired::read(&printed(against)?).ok_or_else(|| format!("{against}: no pair is in it"))?;
+    let mut floor = Vec::new();
+    for path in itself {
+        let of_itself = paired::read(&printed(path)?).ok_or_else(|| format!("{path}: no pair is in it"))?;
+        match paired::gate(&of_itself).as_slice() {
+            [] => {}
+            failings => println!("FLOOR {path} is NOT as written: {}", failings.join("; ")),
+        }
+        println!(
+            "FLOOR {path}: median {:.4}, halves {:.4} and {:.4}",
+            of_itself.median, of_itself.halves[0], of_itself.halves[1]
+        );
+        floor.push(of_itself);
+    }
+    match paired::clears(&floor, reading.median) {
+        Some(by) => println!("CLEARS b over a is {:.4}, past the floor by {by:+.4}", reading.median),
+        None => println!("WITHIN b over a is {:.4}, within the floor: not read as another build", reading.median),
+    }
+    Ok(())
+}
 
 #[cfg(unix)]
 mod unix {

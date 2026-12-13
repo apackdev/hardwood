@@ -66,3 +66,41 @@ fn a_side_that_is_not_one_stops_the_driver() {
     assert!(!ran.status.success());
     assert!(String::from_utf8_lossy(&ran.stderr).contains("where it would say it is warm"));
 }
+
+#[test]
+fn what_drivers_printed_is_read_against_the_floor() {
+    let program = env!("CARGO_BIN_EXE_hardwood-measure");
+    let dir = std::env::temp_dir().join(format!("hardwood-paired-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("it is made");
+    // Sixty pairs each: `a` against itself at 0.99 and 1.01, and against `b` at 0.9 and at 1.0.
+    let file = |name: &str, b: u64| {
+        let lines: Vec<String> =
+            (0..60).map(|at| format!("PAIR {at} 1000 {b} {} 9 --", if at % 2 == 0 { "a" } else { "b" })).collect();
+        let path = dir.join(name);
+        std::fs::write(&path, format!("==== a row\n{}\nREAD a row\n", lines.join("\n"))).expect("it is written");
+        path.to_str().expect("a path of text").to_string()
+    };
+    let (low, high) = (file("low", 990), file("high", 1010));
+    let read = |against: &str| {
+        let ran = Command::new(program).args(["paired-read", against, &low, &high]).output().expect("it is run");
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8(ran.stdout).expect("it prints text")
+    };
+    let faster = read(&file("faster", 900));
+    assert!(faster.contains("CLEARS b over a is 0.9000, past the floor by -0.0900"), "{faster}");
+    assert!(faster.contains("median 0.9900") && faster.contains("median 1.0100"), "{faster}");
+    let same = read(&file("same", 1000));
+    assert!(same.contains("WITHIN b over a is 1.0000"), "{same}");
+    // A floor that is not as near to one as was written says so: sixty pairs at 1.2.
+    let far = file("far", 1200);
+    let ran = Command::new(program).args(["paired-read", &low, &far]).output().expect("it is run");
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("is NOT as written"), "{ran:?}");
+    // A file with no pair in it, and one that is not there, are refused.
+    std::fs::write(dir.join("none"), "READ nothing\n").expect("it is written");
+    for missing in ["none", "nowhere"] {
+        let path = dir.join(missing);
+        let ran = Command::new(program).args(["paired-read", path.to_str().expect("text"), &low]).output();
+        assert!(!ran.expect("it is run").status.success(), "{missing}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -26,7 +26,8 @@
 //!   speed claims of stage 5's gate. A record of one is written only if the claim holds.
 //! - `paired <a> <b> <row> <pairs>` (Unix): two builds of this program, at `<a>` and `<b>`, timed pair by pair on
 //!   the door for a row of `speed-step-and-reply` (`step`, `app` or `appended`), nothing synced. It is not one of
-//!   `all`, writes no record, and prints each pair and what the pairs say (`paired.rs`).
+//!   `all`, writes no record, and prints each pair and what the pairs say (`paired.rs`). `paired-read <a against
+//!   b> <a against itself>...` reads files of what it printed: whether `b` is past what `a` against itself gave.
 //! - `all`: every one of those that is a reading of this system, one after another, under one set of conditions.
 
 mod durable_commit;
@@ -113,6 +114,7 @@ fn main() -> ExitCode {
             Some(paired::side(row, Path::new(dir), true))
         }
         [driver, rest @ ..] if *driver == paired::DRIVER => Some(paired::drive(rest)),
+        [read, rest @ ..] if *read == paired::READ => Some(paired::read(rest)),
         _ => None,
     };
     if let Some(ran) = apart {

@@ -1,0 +1,77 @@
+name: paired
+
+# Times two builds of the door pair by pair on a hosted runner (`hardwood-measure paired`), for a piece too small
+# for `readings` to see: there one build's row, run twice, has differed from itself by more than the piece is.
+# It is started by hand, changes nothing in the repository, holds no secret and writes no record: what it reads is
+# in its log, each pair and what the pairs say.
+#
+# Each build is the commit this was started on with one ref merged into it, so both have this measure whatever
+# the ref has. For each row it reads `a` against itself, then `a` against `b`, then `a` against itself again: `b`
+# is read as another build only past everything the two readings of `a` against itself gave.
+on:
+  workflow_dispatch:
+    inputs:
+      a:
+        description: The ref build a is of, merged into the commit this is started on
+        default: master
+      b:
+        description: The ref build b is of, merged likewise
+        required: true
+      rows:
+        description: The rows to read, of step, app and appended
+        default: step app appended
+      pairs:
+        description: How many pairs of each row are kept
+        default: "960"
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      A: ${{ inputs.a }}
+      B: ${{ inputs.b }}
+      ROWS: ${{ inputs.rows }}
+      PAIRS: ${{ inputs.pairs }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build each
+        run: |
+          started=$(git rev-parse HEAD)
+          for side in a b; do
+            if [ "$side" = a ]; then ref="$A"; else ref="$B"; fi
+            git checkout --quiet --detach "$started"
+            git -c user.name=paired -c user.email=paired@invalid merge --no-edit --quiet "origin/$ref"
+            echo "build $side: $ref at $(git rev-parse "origin/$ref"), merged into $started as $(git rev-parse 'HEAD^{tree}')"
+            cargo build --release -p hardwood-measure
+            cp target/release/hardwood-measure "$RUNNER_TEMP/$side"
+          done
+      - name: Wait for the build's load to pass
+        run: |
+          cores=$(sysctl -n hw.ncpu)
+          for minute in $(seq 1 15); do
+            load=$(sysctl -n vm.loadavg | awk '{print $2}')
+            echo "minute $minute: load $load on $cores cores"
+            if awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load <= cores * 0.25) }'; then exit 0; fi
+            sleep 60
+          done
+          echo "the runner did not come quiet"
+      - name: Read
+        run: |
+          set -o pipefail
+          for row in $ROWS; do
+            turn=0
+            for other in a b a; do
+              turn=$((turn + 1))
+              echo "==== $row: a against $other"
+              "$RUNNER_TEMP/a" paired "$RUNNER_TEMP/a" "$RUNNER_TEMP/$other" "$row" "$PAIRS" | tee "$RUNNER_TEMP/$row-$turn"
+            done
+            echo "==== $row: b against the floor"
+            "$RUNNER_TEMP/a" paired-read "$RUNNER_TEMP/$row-2" "$RUNNER_TEMP/$row-1" "$RUNNER_TEMP/$row-3"
+          done
