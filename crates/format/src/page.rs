@@ -3,7 +3,7 @@
 //! | bytes | holds |
 //! | --- | --- |
 //! | 0 | the kind of page |
-//! | 1 | zero |
+//! | 1 | zero, but for a leaf's bit 0: every value of the leaf is in its cell ([`crate::leaf`]) |
 //! | 2..4 | how many entries it has |
 //! | 4..8 | CRC32C of the whole page, these four bytes taken as zero |
 //! | 8..16 | its stamp: the sequence number of the commit that wrote it |
@@ -86,7 +86,10 @@ impl Header {
             4 => Kind::Space,
             other => return Err(Malformed::PageKind(other)),
         };
-        if head[1] != 0 {
+        // A leaf says in bit 0 whether every value of it lies in its cell (W29); every other bit, and the byte of any
+        // other kind of page, is kept zero.
+        let flags = if kind == Kind::Leaf { crate::leaf::EVERY_VALUE_HERE } else { 0 };
+        if head[1] & !flags != 0 {
             return Err(Malformed::Reserved);
         }
         let entries = u16::from_le_bytes([head[2], head[3]]);

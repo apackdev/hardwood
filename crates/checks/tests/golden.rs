@@ -61,10 +61,10 @@ fn page_number(number: u64) -> PageNumber {
 // holds: format.golden
 #[test]
 fn the_bytes_of_the_data_file_s_header() {
-    assert_eq!(VERSION, 7, "these bytes are of version 7: a change of format changes them and the version");
+    assert_eq!(VERSION, 8, "these bytes are of version 8: a change of format changes them and the version");
     let mut bytes = [0_u8; 36];
     put(&mut bytes, 0, b"hardwood");
-    put(&mut bytes, 8, &[7, 0, 0, 0]); // version 7
+    put(&mut bytes, 8, &[8, 0, 0, 0]); // version 8
     put(&mut bytes, 12, &[0x00, 0x10, 0x00, 0x00]); // pages of 4096 bytes
     let database: [u8; 16] =
         [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF];
@@ -80,7 +80,7 @@ fn the_bytes_of_the_data_file_s_header() {
 /// A leaf of three cells under the prefix `key/`, written by the ninth commit of the second epoch.
 fn a_leaf() -> Vec<u8> {
     let mut page = vec![0_u8; PAGE];
-    put(&mut page, 0, &[1, 0]); // a leaf; a byte kept zero
+    put(&mut page, 0, &[1, 0]); // a leaf; not every value of it here
     put(&mut page, 2, &[3, 0]); // three cells
     put(&mut page, 8, &[9, 0, 0, 0, 2, 0, 0, 0]); // its stamp: place 9 of epoch 2
     put(&mut page, 16, &[4, 0]); // a prefix of four bytes
@@ -149,6 +149,88 @@ fn the_bytes_of_a_leaf() {
     }
     writer.finish();
     assert_eq!(written, page);
+}
+
+/// [`a_leaf`] without `key/b`: every value of it is here, its long key's rest elsewhere not counting.
+fn a_leaf_every_value_of_which_is_here() -> Vec<u8> {
+    let mut page = vec![0_u8; PAGE];
+    put(&mut page, 0, &[1, 1]); // a leaf; every value of it here
+    put(&mut page, 2, &[2, 0]); // two cells
+    put(&mut page, 8, &[9, 0, 0, 0, 2, 0, 0, 0]); // its stamp: place 9 of epoch 2
+    put(&mut page, 16, &[4, 0]); // a prefix of four bytes
+    put(&mut page, 18, b"key/");
+    put(&mut page, 22, &[0xF7, 0x0F]); // 4087
+    put(&mut page, 24, &[0xD3, 0x0D]); // 3539
+
+    put(&mut page, 4087, &[0x00, 1, 0, 3, 0]); // nothing elsewhere; one byte of key; three of value
+    put(&mut page, 4092, b"a");
+    put(&mut page, 4093, b"one");
+
+    // The cell of 512 of `c` and its value `v`, 548 bytes below the first.
+    put(&mut page, 3539, &[0x01, 0x00, 0x02, 1, 0]); // the key goes on elsewhere; 512 of it here; one of value
+    put(&mut page, 3544, &[b'c'; 512]);
+    put(&mut page, 4056, &[10, 0, 0, 0, 0, 0, 0, 0]); // ten bytes more
+    put(&mut page, 4064, &[9, 0, 0, 0, 0, 0]); // in page 9
+    put(&mut page, 4070, &[0x22; 16]);
+    put(&mut page, 4086, b"v");
+    seal(&mut page);
+    page
+}
+
+// holds: format.golden
+#[test]
+fn the_bytes_of_a_leaf_every_value_of_which_is_here() {
+    let page = a_leaf_every_value_of_which_is_here();
+    let long = [b'c'; 512];
+    let cells = [
+        Cell { key: Part::whole(b"a"), value: Part::whole(b"one") },
+        Cell {
+            key: Part {
+                here: &long,
+                rest: Some(Spill { len: 10, page: page_number(9), hash: [0x22; 16], head: false }),
+            },
+            value: Part::whole(b"v"),
+        },
+    ];
+
+    let leaf = Leaf::whole(&page).expect("it is a leaf, whole");
+    assert!(leaf.every_value_here());
+    let read: Vec<Cell<'_>> = leaf.cells().map(|cell| cell.expect("a cell")).collect();
+    assert_eq!(read, cells);
+
+    let mut written = vec![0xEE_u8; PAGE];
+    let mut writer = leaf::Writer::new(&mut written, Seq::new(2, 9), b"key/").expect("a page takes a leaf");
+    for cell in &cells {
+        writer.push(cell).expect("the cell fits");
+    }
+    writer.finish();
+    assert_eq!(written, page);
+
+    // The leaf with its second cell's value elsewhere, under a header that says every value is here, is refused at
+    // that cell; and the leaf not saying it, though none is elsewhere, is refused where it is believed whole.
+    let mut lying = a_leaf();
+    put(&mut lying, 1, &[1]);
+    seal(&mut lying);
+    let opened = Leaf::open(&lying).expect("its header and slots are read");
+    assert!(opened.cell(0).is_ok());
+    assert!(opened.cell(1).is_err());
+    assert!(Leaf::whole(&lying).is_err());
+    let mut silent = page.clone();
+    put(&mut silent, 1, &[0]);
+    seal(&mut silent);
+    assert!(Leaf::open(&silent).is_ok_and(|leaf| leaf.cells().all(|cell| cell.is_ok())));
+    assert!(Leaf::whole(&silent).is_err());
+    // No other bit of the byte is a leaf's, and no bit of it is another kind's.
+    for bit in 1..8 {
+        let mut other = page.clone();
+        put(&mut other, 1, &[1 | 1 << bit]);
+        seal(&mut other);
+        assert!(Leaf::open(&other).is_err(), "bit {bit}");
+    }
+    let mut branch = a_branch();
+    put(&mut branch, 1, &[1]);
+    seal(&mut branch);
+    assert!(Branch::open(&branch).is_err());
 }
 
 /// A branch of two entries whose tree keeps a sum, with no prefix, written by the ninth commit of the second
@@ -428,7 +510,7 @@ mod journal {
     fn the_bytes_of_a_segments_header() {
         let mut bytes = [0_u8; 44];
         put(&mut bytes, 0, b"hwjournl");
-        put(&mut bytes, 8, &[7, 0, 0, 0]); // version 7
+        put(&mut bytes, 8, &[8, 0, 0, 0]); // version 8
         // 12..16 zero
         put(&mut bytes, 16, &[0x5A; 16]); // the database
         put(&mut bytes, 32, &[7, 0, 0, 0, 0, 0, 0, 0]); // segment 7

@@ -6,6 +6,10 @@
 //! held to leaving the page as it was, refused for the prefix only where the writer would give another, and for room
 //! only where the cells do not fit. And the look: a page the writer laid is one [`Changing`] takes, and one laid
 //! under any other prefix is not.
+//!
+//! A leaf whose changes are not each finished, as a write's are not until it lays the leaf, is held between them to
+//! the writer's bytes but for its header's byte 1, stamp and checksum, and to never saying every value is here while
+//! one is elsewhere; and when it is finished, to the writer's bytes whole, that byte with them (W29).
 
 use hardwood_format::PageNumber;
 use hardwood_format::leaf::{Cell, Changing, Leaf, Limits, Part, Refused, Spill, Writer};
@@ -126,6 +130,17 @@ struct Outcomes {
     first: usize,
     last: usize,
     between: usize,
+    /// Leaves finished saying every value is here that, unfinished, did not say it: the last value elsewhere taken
+    /// out by a change before.
+    settled: usize,
+}
+
+/// Byte 1 of a page's header: what a leaf says of its values.
+const EVERY_VALUE_HERE: u8 = 1;
+
+/// The bytes of `page` but its header's byte 1, its checksum and its stamp.
+fn but_the_header(page: &[u8]) -> (u8, &[u8], &[u8]) {
+    (page[0], &page[2..4], &page[16..])
 }
 
 fn tally(counts: &mut [usize; 3], outcome: &Result<(), Refused>) {
@@ -175,6 +190,8 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
             }
         }
         let mut page = laid(&rows, size).expect("the rows fit");
+        // Every third seed finishes the leaf only after its last change, as a write does when it lays it.
+        let each = seed % 3 != 0;
         // Changes, one after another, each from the leaf the one before left.
         for _ in 0..1 + drawn.below(12) {
             let keys: Vec<Vec<u8>> = rows.iter().map(|(key, _)| key.clone()).collect();
@@ -236,9 +253,17 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
             let after_keys: Vec<Vec<u8>> = after.iter().map(|(key, _)| key.clone()).collect();
             match outcome {
                 Ok(()) => {
-                    changing.finish(STAMP);
                     let expected = laid(&after, size).unwrap_or_else(|| panic!("{what}: changed, and does not fit"));
-                    assert_eq!(page, expected, "{what}");
+                    if each {
+                        changing.finish(STAMP);
+                        assert_eq!(page, expected, "{what}");
+                    } else {
+                        drop(changing);
+                        assert_eq!(but_the_header(&page), but_the_header(&expected), "{what}");
+                        let elsewhere = after.iter().any(|(_, value)| matches!(value, Value::There(..)));
+                        assert!(!(elsewhere && page[1] & EVERY_VALUE_HERE != 0), "{what}: says every value is here");
+                        assert_eq!(page[1] & !EVERY_VALUE_HERE, 0, "{what}");
+                    }
                     assert_eq!(len, after.len(), "{what}");
                     match nth {
                         0 => outcomes.first += 1,
@@ -263,6 +288,12 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
                 }
             }
         }
+        if !each {
+            let said = page[1] & EVERY_VALUE_HERE != 0;
+            Changing::held(&mut page).expect("a leaf").finish(STAMP);
+            assert_eq!(page, laid(&rows, size).expect("the rows fit"), "seed {seed}: finished after its changes");
+            outcomes.settled += usize::from(!said && page[1] & EVERY_VALUE_HERE != 0);
+        }
     }
     eprintln!("changing: {outcomes:?}");
     // Each outcome a change can have, reached: a put over keeps its key and so its prefix, and a delete always has
@@ -275,6 +306,7 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
     // last cell is taken out in place only where its key is empty, and otherwise the leaf is laid again.
     assert!(outcomes.emptied >= 10, "{outcomes:?}");
     assert!(outcomes.first >= 200 && outcomes.last >= 200 && outcomes.between >= 200, "{outcomes:?}");
+    assert!(outcomes.settled >= 10, "{outcomes:?}");
 }
 
 /// The look: a leaf the writer laid under the prefix its keys give is one a change in place takes; under a shorter
