@@ -72,19 +72,16 @@ pub fn read(args: &[&str]) -> Result<(), String> {
     let mut floor = Vec::new();
     for path in itself {
         let of_itself = paired::read(&printed(path)?).ok_or_else(|| format!("{path}: no pair is in it"))?;
-        match paired::gate(&of_itself).as_slice() {
-            [] => {}
-            failings => println!("FLOOR {path} is NOT as written: {}", failings.join("; ")),
-        }
         println!(
             "FLOOR {path}: median {:.4}, halves {:.4} and {:.4}",
             of_itself.median, of_itself.halves[0], of_itself.halves[1]
         );
         floor.push(of_itself);
     }
-    match paired::clears(&floor, reading.median) {
-        Some(by) => println!("CLEARS b over a is {:.4}, past the floor by {by:+.4}", reading.median),
-        None => println!("WITHIN b over a is {:.4}, within the floor: not read as another build", reading.median),
+    match paired::taken(&floor, &reading) {
+        Ok(Some(by)) => println!("CLEARS b over a is {:.4}, past the floor by {by:+.4}", reading.median),
+        Ok(None) => println!("WITHIN b over a is {:.4}, within the floor: not read as another build", reading.median),
+        Err(why) => println!("NOT TAKEN b over a reads {:.4} and is not a reading: {}", reading.median, why.join("; ")),
     }
     Ok(())
 }

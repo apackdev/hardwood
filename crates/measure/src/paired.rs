@@ -40,6 +40,10 @@ pub struct Reading {
     pub follows: f64,
     /// The median of each [`BLOCK`] pairs, in the order run; a last block that is short is left out.
     pub blocks: Vec<f64>,
+    /// The same of the pairs `a` ran first in alone, and of those `b` ran first in.
+    pub order_blocks: [Vec<f64>; 2],
+    /// How many pairs are in the lesser half, and in the lesser order.
+    pub least: [usize; 2],
 }
 
 /// How many pairs a block is.
@@ -63,6 +67,10 @@ fn median(of: &[f64]) -> f64 {
         count if count % 2 == 1 => sorted[count / 2],
         count => f64::midpoint(sorted[count / 2 - 1], sorted[count / 2]),
     }
+}
+
+fn blocks(ratios: &[f64]) -> Vec<f64> {
+    ratios.as_chunks::<BLOCK>().0.iter().map(|block| median(block)).collect()
 }
 
 /// The value `share` of the way through `of` in order, between the two it falls between.
@@ -99,67 +107,133 @@ pub fn read(pairs: &[Pair]) -> Option<Reading> {
         spread: within(&from, 0.6827),
         beyond: ratios.iter().filter(|ratio| **ratio > 2.0 || **ratio < 0.5).count(),
         follows: if spread_of_all > 0.0 { with_the_next / spread_of_all } else { 0.0 },
-        blocks: ratios.as_chunks::<BLOCK>().0.iter().map(|block| median(block)).collect(),
+        blocks: blocks(&ratios),
+        order_blocks: [blocks(&order(true)), blocks(&order(false))],
+        least: [ratios.len() / 2, order(true).len().min(order(false).len())],
     })
 }
+
+/// The fewest pairs a half, or an order, is read from: of fewer, a median says too little to hold anything by.
+pub const LEAST: usize = 10;
 
 /// Three errors of the median of `count` pairs, at the spread that was written.
 fn limit(count: usize) -> f64 {
     3.0 * OF_A_MEDIAN * SIGMA / (count as f64).sqrt()
 }
 
+/// How many values there are, and how they spread about their mean.
+fn spread(of: &[f64]) -> (f64, f64) {
+    let count = of.len() as f64;
+    let mean = of.iter().sum::<f64>() / count;
+    (count, (of.iter().map(|one| (one - mean).powi(2)).sum::<f64>() / (count - 1.0)).sqrt())
+}
+
+/// Where `value` is not within `limit` of `of`, said as `what`. What is not a number is not within anything.
+fn held(failed: &mut Vec<String>, what: &str, value: f64, of: f64, limit: f64) {
+    if !((value - of).abs() <= limit) {
+        failed.push(format!("{what} is {value:.4}, over {limit:.4} from {of:.4}"));
+    }
+}
+
+/// Where a reading is not steady in itself, and with `to_one` not as near to one either.
+fn unsteady(reading: &Reading, to_one: bool) -> Vec<String> {
+    let mut failed = Vec::new();
+    if reading.least[0] < LEAST || reading.least[1] < LEAST {
+        failed.push(format!(
+            "its lesser half is of {} pairs and its lesser order of {}, and each is read from {LEAST} at least",
+            reading.least[0], reading.least[1]
+        ));
+        return failed;
+    }
+    if reading.follows > FOLLOWS {
+        // A pair says much of the next: pairs are not that many readings, and the blocks are held, by their own
+        // spread.
+        let [first, second] = &reading.order_blocks;
+        let halves = reading.blocks.split_at(reading.blocks.len() / 2);
+        if halves.0.len() < 2 || first.len() < 2 || second.len() < 2 {
+            failed.push(format!(
+                "a pair says {:.2} of the next, and there are too few blocks to hold it by: {} in all, {} and {} of \
+                 the orders",
+                reading.follows,
+                reading.blocks.len(),
+                first.len(),
+                second.len()
+            ));
+            return failed;
+        }
+        let (count, of_all) = spread(&reading.blocks);
+        let error = |of: f64, count: f64| 3.0 * OF_A_MEDIAN * of / count.sqrt();
+        let said = format!("a pair says {:.2} of the next, and by blocks ", reading.follows);
+        let (early, late) = (median(halves.0), median(halves.1));
+        // Each half by its own spread: a half that lies apart from the other would widen the spread of all.
+        let ((earlies, of_early), (lates, of_late)) = (spread(halves.0), spread(halves.1));
+        if to_one {
+            held(&mut failed, &format!("{said}the median"), median(&reading.blocks), 1.0, error(of_all, count));
+            held(&mut failed, &format!("{said}half 1"), early, 1.0, error(of_early, earlies));
+            held(&mut failed, &format!("{said}half 2"), late, 1.0, error(of_late, lates));
+        } else {
+            let apart = 3.0 * OF_A_MEDIAN * (of_early.powi(2) / earlies + of_late.powi(2) / lates).sqrt();
+            held(&mut failed, &format!("{said}half 2"), late, early, apart);
+        }
+        let ((firsts, of_first), (seconds, of_second)) = (spread(first), spread(second));
+        let apart = 3.0 * OF_A_MEDIAN * (of_first.powi(2) / firsts + of_second.powi(2) / seconds).sqrt();
+        held(&mut failed, &format!("{said}the order b first"), median(second), median(first), apart);
+        return failed;
+    }
+    let half = limit(reading.pairs / 2);
+    if to_one {
+        held(&mut failed, "the median", reading.median, 1.0, limit(reading.pairs));
+        held(&mut failed, "half 1", reading.halves[0], 1.0, half);
+        held(&mut failed, "half 2", reading.halves[1], 1.0, half);
+    } else {
+        held(&mut failed, "half 2", reading.halves[1], reading.halves[0], half);
+    }
+    held(&mut failed, "the order b first", reading.b_first, reading.a_first, half);
+    failed
+}
+
 /// Where a build read against itself is not as near to one as was written before any run: nothing where it is.
 ///
 /// Its median is held within three errors of one, each half within three of a half's, and its two orders within
 /// three of a half's of each other, an error being that of a median of as many pairs at [`SIGMA`]. Where a pair
-/// says more than [`FOLLOWS`] of the next, pairs are not that many readings, and the median is held instead within
-/// three errors of the blocks' own: of the median of as many blocks, spread as these are.
+/// says more than [`FOLLOWS`] of the next, pairs are not that many readings, and the same are held by blocks: the
+/// median of the blocks and of each half's within three errors of one, an error being those blocks' own spread
+/// over the root of how many; and the medians of each order's own blocks within three errors of each other. A half or
+/// an order of fewer than [`LEAST`] pairs is refused, and so is anything that is not a number.
 #[must_use]
 pub fn gate(itself: &Reading) -> Vec<String> {
-    let mut failed = Vec::new();
-    let half = limit(itself.pairs / 2);
-    if itself.follows > FOLLOWS && itself.blocks.len() > 1 {
-        let count = itself.blocks.len() as f64;
-        let mean = itself.blocks.iter().sum::<f64>() / count;
-        let spread = (itself.blocks.iter().map(|block| (block - mean).powi(2)).sum::<f64>() / (count - 1.0)).sqrt();
-        let limit = 3.0 * OF_A_MEDIAN * spread / count.sqrt();
-        let of_blocks = median(&itself.blocks);
-        if (of_blocks - 1.0).abs() > limit {
-            failed.push(format!(
-                "a pair says {:.2} of the next, and the median of {} blocks is {of_blocks:.4}, over {limit:.4} from 1",
-                itself.follows,
-                itself.blocks.len()
-            ));
-        }
-        return failed;
-    }
-    let limit = limit(itself.pairs);
-    if (itself.median - 1.0).abs() > limit {
-        failed.push(format!("the median is {:.4}, over {limit:.4} from 1", itself.median));
-    }
-    for (which, of_half) in itself.halves.iter().enumerate() {
-        if (of_half - 1.0).abs() > half {
-            failed.push(format!("half {} is {of_half:.4}, over {half:.4} from 1", which + 1));
-        }
-    }
-    if (itself.a_first - itself.b_first).abs() > half {
-        failed.push(format!("the orders are {:.4} and {:.4}, over {half:.4} apart", itself.a_first, itself.b_first));
-    }
-    failed
+    unsteady(itself, true)
 }
 
-/// By how much `median` lies outside everything builds read against themselves gave, their medians and their
-/// halves: under them as less than nothing, over them as more. Nothing where it lies among them, or where no
-/// build was read against itself.
-#[must_use]
-pub fn clears(floor: &[Reading], median: f64) -> Option<f64> {
+/// By how much one build against another lies outside everything a build against itself gave, the medians and
+/// the halves of each `floor`: under them as less than nothing, over them as more, and nothing where it lies among
+/// them.
+///
+/// # Errors
+/// Why the reading is not taken, which is said and nothing else: there is no floor; a floor fails its [`gate`];
+/// or `against` is not steady, its halves, or its orders, further from each other than a build against itself is
+/// held to. Its halves may be far from one by what the build changed, and not far from each other: where they
+/// are, the pairs were not warm.
+pub fn taken(floor: &[Reading], against: &Reading) -> Result<Option<f64>, Vec<String>> {
+    let mut refused: Vec<String> = Vec::new();
+    for (nth, itself) in floor.iter().enumerate() {
+        refused.extend(gate(itself).into_iter().map(|failing| format!("floor {}: {failing}", nth + 1)));
+    }
+    refused.extend(unsteady(against, false).into_iter().map(|failing| format!("a against b: {failing}")));
     let all = || floor.iter().flat_map(|reading| [reading.median, reading.halves[0], reading.halves[1]]);
-    let (least, most) = (all().reduce(f64::min)?, all().reduce(f64::max)?);
-    if median < least {
+    let (Some(least), Some(most)) = (all().reduce(f64::min), all().reduce(f64::max)) else {
+        refused.push("no build was read against itself".to_string());
+        return Err(refused);
+    };
+    if !refused.is_empty() {
+        return Err(refused);
+    }
+    let median = against.median;
+    Ok(if median < least {
         Some(median - least)
     } else if median > most {
         Some(median - most)
     } else {
         None
-    }
+    })
 }
