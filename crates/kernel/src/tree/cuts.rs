@@ -200,7 +200,7 @@ mod tests {
             let rows: Vec<Row> = keys
                 .iter()
                 .enumerate()
-                .map(|(at, key)| (key.clone(), Value::Here(vec![1; if at == 3 { last } else { limits.value }])))
+                .map(|(at, key)| (key.clone(), Value::Here(vec![1; if at == 3 { last } else { limits.value }].into())))
                 .collect();
             let cuts = leaf_cuts(rows.len(), |at| &rows[at], size, true);
             pages[cuts.len()] += 1;
