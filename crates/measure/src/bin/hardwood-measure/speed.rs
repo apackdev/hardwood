@@ -492,6 +492,10 @@ mod unix {
         type Error = io::Error;
 
         fn run(&mut self, on: Store, plan: &Plan) -> io::Result<Duration> {
+            // SCRATCH, never merged: LMDB alone, the door loaded and asked nothing.
+            if on == Store::Door && std::env::var_os("SCRATCH_ALONE").is_some() {
+                return Ok(Duration::from_nanos(1));
+            }
             self.both.timed(on, plan, self.sealed)
         }
 
@@ -504,6 +508,10 @@ mod unix {
         type Error = io::Error;
 
         fn run(&mut self, on: Store, reply: &Reply) -> io::Result<Duration> {
+            // SCRATCH, never merged: LMDB alone, the door loaded and asked nothing.
+            if on == Store::Door && std::env::var_os("SCRATCH_ALONE").is_some() {
+                return Ok(Duration::from_nanos(1));
+            }
             match on {
                 Store::Lmdb => self.both.elmdb.run(&reply.message)?,
                 Store::Door => drop(door::run(&self.both.db, &reply.message)?),
@@ -653,7 +661,9 @@ mod unix {
             let row = passes::alone(&mut Asked { both: &mut both, sealed }, [&halves[0], &halves[1]], STEP_SETTLING)?;
             Ok((Timing::of(row.lmdb), Timing::of(row.door)))
         };
+        eprintln!("ROW ==== begins: the step, nothing synced");
         let (step_lmdb, step_door) = steps(false).map_err(failed)?;
+        eprintln!("ROW ==== begins: the step, durable");
         let (step_lmdb_sealed, step_door_sealed) = steps(true).map_err(failed)?;
         let stepped = Sizes::of(&lmdb_dir, &door_dir).map_err(failed)?;
 
@@ -672,9 +682,13 @@ mod unix {
             let row = passes::alone(&mut Asked { both: &mut both, sealed }, [&halves[0], &halves[1]], REPLY_SETTLING)?;
             Ok((Timing::of(row.lmdb), Timing::of(row.door)))
         };
+        eprintln!("ROW ==== begins: the app's reply, nothing synced");
         let (app_lmdb, app_door) = replies(true, false).map_err(failed)?;
+        eprintln!("ROW ==== begins: the app's reply, durable");
         let (app_lmdb_sealed, app_door_sealed) = replies(true, true).map_err(failed)?;
+        eprintln!("ROW ==== begins: the reply appended to, nothing synced");
         let (plain_lmdb, plain_door) = replies(false, false).map_err(failed)?;
+        eprintln!("ROW ==== begins: the reply appended to, durable");
         let (plain_lmdb_sealed, plain_door_sealed) = replies(false, true).map_err(failed)?;
 
         // The reply as the exemplar writes one on the door: each flush a commit that appends what arrived to the
@@ -699,6 +713,7 @@ mod unix {
             }
             Ok(Timing::of(samples))
         };
+        eprintln!("ROW ==== begins: the exemplar");
         both.rest().map_err(failed)?;
         let exemplar = appended(&both.db, false).map_err(wrong)?;
         both.rest().map_err(failed)?;

@@ -229,6 +229,11 @@ impl system::File for Handle {
         if !self.syncs {
             return Ok(());
         }
+        // SCRATCH, never merged: a file over 64 MiB is the data file, and a sync of it a checkpoint's.
+        let known = self.known.load(Ordering::Acquire);
+        if known > 64 << 20 {
+            eprintln!("ROW checkpoint: the file {known} bytes");
+        }
         self.file.sync_all().map_err(|error| fault(&error))
     }
 

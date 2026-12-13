@@ -54,15 +54,20 @@ pub fn alone<T, P: Pair<T>>(pair: &mut P, halves: [&[T]; 2], settling: usize) ->
     let mut row = Row::default();
     for (half, on) in [(0, Store::Lmdb), (0, Store::Door), (1, Store::Door), (1, Store::Lmdb)] {
         pair.rest()?;
+        // SCRATCH, never merged: each pass's own median.
+        let mut pass = Vec::new();
         for (at, what) in halves[half].iter().enumerate() {
             let took = pair.run(on, what)?;
             if at >= settling {
+                pass.push(took);
                 match on {
                     Store::Lmdb => row.lmdb.push(took),
                     Store::Door => row.door.push(took),
                 }
             }
         }
+        pass.sort_unstable();
+        eprintln!("ROW pass: {on:?} half {half}: median {:?} of {}", pass.get(pass.len() / 2), pass.len());
     }
     Ok(row)
 }

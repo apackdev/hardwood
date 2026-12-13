@@ -29,23 +29,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Build
-        run: cargo build --release -p hardwood-measure
-      - name: Wait for the build's load to pass
-        run: |
-          cores=$(sysctl -n hw.ncpu)
-          for minute in $(seq 1 15); do
-            load=$(sysctl -n vm.loadavg | awk '{print $2}')
-            echo "minute $minute: load $load on $cores cores"
-            if awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load <= cores * 0.25) }'; then exit 0; fi
-            sleep 60
-          done
-          echo "the runner did not come quiet: the next step refuses to record unless it was started with loaded"
+          fetch-depth: 0
       - name: Read
         env:
           READING: ${{ inputs.reading }}
           LOADED: ${{ inputs.loaded && '--loaded' || '' }}
-        run: cargo run --release -p hardwood-measure -- "$READING" --record $LOADED
+        run: |
+          # Scratch, never merged: the measure as master has it (b23f562) against each store in passes of its own,
+          # and LMDB alone, by turns on one runner. The checkpoint line of `crates/sys` is given to the old one too.
+          git worktree add ../old b23f5629718cf38929a6745366134349a2c9444e
+          git diff b23f5629718cf38929a6745366134349a2c9444e HEAD -- crates/sys | git -C ../old apply
+          (cd ../old && cargo build --release -p hardwood-measure)
+          cargo build --release -p hardwood-measure
+          for turn in old new alone alone new old; do
+            echo "ROW ==== turn: $turn"
+            case "$turn" in
+              old) ../old/target/release/hardwood-measure "$READING" $LOADED || true ;;
+              new) ./target/release/hardwood-measure "$READING" $LOADED || true ;;
+              alone) SCRATCH_ALONE=1 ./target/release/hardwood-measure "$READING" $LOADED || true ;;
+            esac
+          done
       - name: Print the records
         if: always()
         run: |
