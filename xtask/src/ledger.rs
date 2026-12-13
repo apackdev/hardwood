@@ -5,6 +5,10 @@
 //! holds a claim carries a `// holds: <claim>` line, and where that file sits says what kind of evidence it is; a
 //! reading is a file in `records/` named for its claim. So the ledger cannot say a claim is held when nothing holds
 //! it, and removing the test that held it takes the claim back to open.
+//!
+//! A mark counts only in a file the compiler reads (`compiled.rs`). One in a file no target compiles is over a test
+//! that never runs: it holds nothing, and it is a problem, so that a file left out of its crate's targets cannot
+//! keep a claim held.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -121,10 +125,23 @@ pub struct Mark {
     pub only: Option<String>,
 }
 
-/// What a file's own `#![cfg(..)]` has between its brackets, if the file has one.
-fn compiled_only(text: &str) -> Option<String> {
-    let inner = text.lines().find_map(|line| line.trim().strip_prefix("#![cfg("))?;
-    Some(inner.strip_suffix(")]")?.trim().to_string())
+/// Each `// holds:` line of a file: where it is, and the claim it names.
+fn marks<'a>(path: &'a str, text: &'a str) -> impl Iterator<Item = (String, &'a str)> {
+    text.lines().enumerate().filter_map(move |(number, line)| {
+        line.trim().strip_prefix(MARK).map(|id| (format!("{path}:{}", number + 1), id.trim()))
+    })
+}
+
+/// Where a file is compiled, from the `cfg`s of the `mod` lines on the way to it and its own `#![cfg(..)]`: each
+/// must hold, so more than one is all of them.
+fn only(cfgs: &[String], own: Vec<String>) -> Option<String> {
+    let mut all: Vec<String> = cfgs.to_vec();
+    all.extend(own.into_iter().filter(|own| !cfgs.contains(own)));
+    match all.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        _ => Some(format!("all({})", all.join(", "))),
+    }
 }
 
 /// Whether a `cfg` holds on the system this is running on: of the ones a ledger may name.
@@ -150,10 +167,15 @@ impl Found {
     /// Every mark under `root`.
     pub fn read(root: &Path) -> io::Result<Found> {
         let mut found = Found::default();
+        let compiled = crate::compiled::compiled(root);
         for scanned in ["crates", "fuzz"] {
             for path in files(root, scanned)? {
                 if path.ends_with(".rs") {
-                    found.source(&path, &fs::read_to_string(root.join(&path))?);
+                    let text = fs::read_to_string(root.join(&path))?;
+                    match compiled.get(&path) {
+                        Some(cfgs) => found.source(&path, &text, cfgs),
+                        None => found.uncompiled(&path, &text),
+                    }
                 }
             }
         }
@@ -163,12 +185,10 @@ impl Found {
         Ok(found)
     }
 
-    /// The marks of one source file.
-    fn source(&mut self, path: &str, text: &str) {
-        let only = compiled_only(text);
-        for (number, line) in text.lines().enumerate() {
-            let Some(id) = line.trim().strip_prefix(MARK) else { continue };
-            let (id, at) = (id.trim(), format!("{path}:{}", number + 1));
+    /// The marks of one source file that is compiled where `cfgs` hold, by the `mod` lines on the way to it.
+    fn source(&mut self, path: &str, text: &str, cfgs: &[String]) {
+        let only = only(cfgs, crate::compiled::own(text));
+        for (at, id) in marks(path, text) {
             if id.is_empty() {
                 self.strays.push(format!("{at}: a `{MARK}` line names no claim"));
                 continue;
@@ -179,6 +199,17 @@ impl Found {
                 }
                 None => self.strays.push(format!("{at}: `{id}` is marked held in a file that is no kind of evidence")),
             }
+        }
+    }
+
+    /// The marks of a source file no target compiles: none holds anything, and each is a problem, since the test
+    /// under it never runs.
+    fn uncompiled(&mut self, path: &str, text: &str) {
+        for (at, id) in marks(path, text) {
+            self.strays.push(format!(
+                "{at}: `{id}` is marked held in a file no target compiles, as a target of its crate or a module of \
+                 one: what is under it never runs"
+            ));
         }
     }
 
@@ -501,12 +532,109 @@ mod tests {
     fn found(sources: &[(&str, &str)], records: &[&str]) -> Found {
         let mut found = Found::default();
         for (path, text) in sources {
-            found.source(path, text);
+            found.source(path, text, &[]);
         }
         for path in records {
             found.record(path);
         }
         found
+    }
+
+    /// A repository with these files, written to a directory of its own under the build's.
+    fn repository(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/xtask-ledger").join(name);
+        let _ = fs::remove_dir_all(&root);
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("it is in a directory")).expect("the directory is made");
+            fs::write(path, text).expect("written");
+        }
+        root
+    }
+
+    #[test]
+    fn a_mark_in_a_file_no_target_compiles_holds_nothing_and_is_a_problem() {
+        let manifest = "[package]\nautotests = false\n\n[[test]]\nname = \"all\"\npath = \"tests/all.rs\"\n";
+        let root = repository(
+            "uncompiled",
+            &[
+                ("crates/checks/Cargo.toml", manifest),
+                ("crates/checks/tests/all.rs", "#[path = \"run.rs\"]\nmod run;\n"),
+                ("crates/checks/tests/run.rs", "// holds: commit.prefix\n#[test]\nfn it() {}\n"),
+                ("crates/checks/tests/left.rs", "// holds: commit.prefix\n#[test]\nfn it() {}\n"),
+            ],
+        );
+        let found = Found::read(&root).expect("the tree is read");
+        let paths: Vec<&str> = found.marks.iter().map(|mark| mark.path.as_str()).collect();
+        assert_eq!(paths, ["crates/checks/tests/run.rs"]);
+        assert_eq!(found.strays.len(), 1, "{:?}", found.strays);
+        assert!(
+            found.strays[0].starts_with(
+                "crates/checks/tests/left.rs:1: `commit.prefix` is marked held in a file no target compiles"
+            ),
+            "{:?}",
+            found.strays
+        );
+    }
+
+    #[test]
+    fn a_mark_in_a_module_compiled_only_somewhere_is_held_only_there() {
+        let lib = "#[cfg(unix)]\nmod unix;\n#[cfg(test)]\nmod tested;\n";
+        let root = repository(
+            "somewhere",
+            &[
+                ("crates/probes/Cargo.toml", "[package]\n"),
+                ("crates/probes/src/lib.rs", lib),
+                ("crates/probes/src/unix.rs", "#![cfg(target_os = \"linux\")]\n// holds: os.lock\n"),
+                ("crates/probes/src/tested.rs", "#![cfg(debug_assertions)]\n// holds: os.lock\n"),
+            ],
+        );
+        let found = Found::read(&root).expect("the tree is read");
+        let only: Vec<(&str, Option<&str>)> =
+            found.marks.iter().map(|mark| (mark.path.as_str(), mark.only.as_deref())).collect();
+        assert_eq!(
+            only,
+            [
+                ("crates/probes/src/tested.rs", None),
+                ("crates/probes/src/unix.rs", Some("all(unix, target_os = \"linux\")")),
+            ]
+        );
+        assert!(found.strays.is_empty(), "{:?}", found.strays);
+    }
+
+    #[test]
+    fn a_file_is_held_only_where_all_of_its_own_cfgs_hold_however_they_are_laid_out() {
+        let lib = "mod spread;\nmod two;\nmod hidden;\nmod applied;\nmod plain;\n";
+        // An inner `cfg` as rustfmt lays out a long one, and two of them (found by better-lmdb on #431). One in a
+        // comment or in a string at the head of a file is not one.
+        let spread = "#![cfg(all(\n    target_os = \"linux\",\n    target_arch = \"x86_64\"\n))]\n// holds: os.lock\n";
+        let two = "#![cfg(unix)]\n#![cfg(target_os = \"linux\")]\n// holds: os.lock\n";
+        let hidden = "/*\n#![cfg(windows)]\n*/\n#![doc = \"\n#![cfg(windows)]\n\"]\n// holds: os.lock\n";
+        let root = repository(
+            "inner",
+            &[
+                ("crates/probes/Cargo.toml", "[package]\n"),
+                ("crates/probes/src/lib.rs", lib),
+                ("crates/probes/src/spread.rs", spread),
+                ("crates/probes/src/two.rs", two),
+                ("crates/probes/src/hidden.rs", hidden),
+                ("crates/probes/src/applied.rs", "#![cfg_attr(unix, cfg(target_os = \"linux\"))]\n// holds: os.lock\n"),
+                ("crates/probes/src/plain.rs", "#![cfg_attr(not(test), no_std)]\n// holds: os.lock\n"),
+            ],
+        );
+        let found = Found::read(&root).expect("the tree is read");
+        let only: Vec<(&str, Option<&str>)> =
+            found.marks.iter().map(|mark| (mark.path.as_str(), mark.only.as_deref())).collect();
+        assert_eq!(
+            only,
+            [
+                ("crates/probes/src/applied.rs", Some("cfg_attr(unix, cfg(target_os = \"linux\"))")),
+                ("crates/probes/src/hidden.rs", None),
+                ("crates/probes/src/plain.rs", None),
+                ("crates/probes/src/spread.rs", Some("all( target_os = \"linux\", target_arch = \"x86_64\" )")),
+                ("crates/probes/src/two.rs", Some("all(unix, target_os = \"linux\")")),
+            ]
+        );
     }
 
     const MODELLED: &[Claim] = &[claim("commit.prefix", &[Need { by: 0, evidence: Evidence::Model }])];

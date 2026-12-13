@@ -6,6 +6,7 @@
 
 mod check;
 mod claims;
+mod compiled;
 mod layers;
 mod ledger;
 mod listed;
