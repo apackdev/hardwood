@@ -24,28 +24,29 @@ jobs:
   read:
     # Apple Silicon: the system `os.barrier-fsync-cost.macos` and `page.size` are claims about.
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Build
-        run: cargo build --release -p hardwood-measure
-      - name: Wait for the build's load to pass
-        run: |
-          cores=$(sysctl -n hw.ncpu)
-          for minute in $(seq 1 15); do
-            load=$(sysctl -n vm.loadavg | awk '{print $2}')
-            echo "minute $minute: load $load on $cores cores"
-            if awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load <= cores * 0.25) }'; then exit 0; fi
-            sleep 60
-          done
-          echo "the runner did not come quiet: the next step refuses to record unless it was started with loaded"
+          fetch-depth: 0
       - name: Read
         env:
           READING: ${{ inputs.reading }}
           LOADED: ${{ inputs.loaded && '--loaded' || '' }}
-        run: cargo run --release -p hardwood-measure -- "$READING" --record $LOADED
+        run: |
+          # Scratch, never merged: the measure in passes on master (3526f40) against the same with W13, W27 and W28,
+          # by turns on one runner.
+          git worktree add ../base 3526f40a13f07979f57202d473d14984fabde168
+          (cd ../base && cargo build --release -p hardwood-measure)
+          cargo build --release -p hardwood-measure
+          for turn in base with base with; do
+            echo "ROW ==== turn: $turn"
+            case "$turn" in
+              base) ../base/target/release/hardwood-measure "$READING" $LOADED || true ;;
+              with) ./target/release/hardwood-measure "$READING" $LOADED || true ;;
+            esac
+          done
       - name: Print the records
         if: always()
         run: |
