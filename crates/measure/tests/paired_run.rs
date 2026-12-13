@@ -91,10 +91,15 @@ fn what_drivers_printed_is_read_against_the_floor() {
     assert!(faster.contains("median 0.9900") && faster.contains("median 1.0100"), "{faster}");
     let same = read(&file("same", 1000));
     assert!(same.contains("WITHIN b over a is 1.0000"), "{same}");
-    // A floor that is not as near to one as was written says so: sixty pairs at 1.2.
+    // Past a floor that is not as near to one as was written nothing is read, and why is said: sixty pairs at 1.2.
     let far = file("far", 1200);
     let ran = Command::new(program).args(["paired-read", &low, &far]).output().expect("it is run");
-    assert!(String::from_utf8_lossy(&ran.stdout).contains("is NOT as written"), "{ran:?}");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        said.contains("NOT TAKEN b over a reads 0.9900 and is not a reading: floor 1: the median is 1.2000"),
+        "{said}"
+    );
+    assert!(!said.contains("CLEARS") && !said.contains("WITHIN"), "{said}");
     // A file with no pair in it, and one that is not there, are refused.
     std::fs::write(dir.join("none"), "READ nothing\n").expect("it is written");
     for missing in ["none", "nowhere"] {

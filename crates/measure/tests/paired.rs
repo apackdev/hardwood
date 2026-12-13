@@ -93,6 +93,9 @@ fn how_much_a_pair_s_ratio_says_of_the_next_is_read() {
     // All the same: nothing follows from nothing, and it is said as none.
     let reading = read(&pairs(&[1.0; 50])).expect("there are pairs");
     assert!(near(reading.follows, 0.0), "{reading:?}");
+    // And all the same at a ratio whose sum is not exact, which leaves a spread of rounding alone.
+    let reading = read(&pairs(&[0.99; 60])).expect("there are pairs");
+    assert!(near(reading.follows, 0.0), "{reading:?}");
 }
 
 #[test]

@@ -106,7 +106,12 @@ pub fn read(pairs: &[Pair]) -> Option<Reading> {
         b_first: median(&order(false)),
         spread: within(&from, 0.6827),
         beyond: ratios.iter().filter(|ratio| **ratio > 2.0 || **ratio < 0.5).count(),
-        follows: if spread_of_all > 0.0 { with_the_next / spread_of_all } else { 0.0 },
+        // Ratios all the same spread by nothing but the rounding of their mean, which is not a spread to divide by.
+        follows: if spread_of_all > f64::EPSILON * mean * mean * ratios.len() as f64 {
+            with_the_next / spread_of_all
+        } else {
+            0.0
+        },
         blocks: blocks(&ratios),
         order_blocks: [blocks(&order(true)), blocks(&order(false))],
         least: order(true).len().min(order(false).len()),
