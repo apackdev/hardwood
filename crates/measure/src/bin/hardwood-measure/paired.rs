@@ -161,7 +161,8 @@ mod unix {
             let plan = things.elmdb.plan_of_a_load(&commit).map_err(failed)?;
             door::run(&db, &plan).map_err(failed)?;
         }
-        for _ in 0..WARMING_STEPS {
+        // A trial warms by a twentieth: it is of the taking of turns, and no time it prints is read.
+        for _ in 0..if small { WARMING_STEPS / 20 } else { WARMING_STEPS } {
             let plan = things.elmdb.plan(&things.trace.step()).map_err(failed)?;
             door::run(&db, &plan).map_err(failed)?;
         }
