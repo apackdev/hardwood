@@ -756,6 +756,10 @@ mod tests {
                 seen[4] +=
                     usize::from(mark.run.iter().zip(&laid.run).any(|(one, other)| !Rc::ptr_eq(&one.page, &other.page)));
                 holds(&laid, &rows, size, &what);
+                // What its rows hash to moves with each change, whatever the row replaced was: in its cell, lying
+                // elsewhere, or held beside the leaf with a stand-in in its cell (W27).
+                let summed = rows.iter().fold(0u128, |hash, (key, value)| hash.wrapping_add(value.lift(key)));
+                assert_eq!(laid.hash(), summed, "{what}: the hash");
             }
         }
         // Changes in place, buffers cut in two and gone, runs past a page, marks kept, changes left to rows.
