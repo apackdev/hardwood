@@ -664,6 +664,10 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// by ten. Read: 3,674 to 3,684 in release, eighteen a row put, which is what the pieces that follow bring down;
 /// and 3,624 to 3,633 with W24, the root's separators read into one buffer. With W13's first part a row's value is
 /// shared where it was copied, which was not written before it: 3,228 to 3,238, some 400 fewer.
+///
+/// With W27, the row a change replaces hashed where it lies: a commit here puts over 202 rows that are there, and
+/// each built the row's key and copied its value only to hash what the row had added. Written before: two asks
+/// fewer a row, 404 a commit, 2,824 to 2,834; and the same 404 fewer in a build with checks, 24,938 to 24,974.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
@@ -680,7 +684,7 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    let often = if cfg!(debug_assertions) { 25_320..=25_400 } else { 3_215..=3_250 };
+    let often = if cfg!(debug_assertions) { 24_930..=24_980 } else { 2_820..=2_840 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
