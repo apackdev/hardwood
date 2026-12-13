@@ -35,7 +35,8 @@ is what to know before changing it. Nothing of the kernel is built: stage 0 of `
   passes before any code implements it.
 - **What holds a claim is found, never declared.** A check that holds a claim carries `// holds: <claim>` above it,
   in the directory that is its kind of evidence. Nothing anywhere says a claim is held, verified or done except
-  `docs/claims.md`, which is generated.
+  `docs/claims.md`, which is generated. A mark counts only in a file a target of its crate compiles, as the target
+  or a module of one: in any other it holds nothing and fails `cargo xtask claims`.
 - **The kernel is built alone.** Nothing of elmdb runs on it before the last gate of `docs/plan.md`, and nothing
   here is shaped to fit elmdb v2: no adapter to its `KvStore`, no second backend, no interim format. elmdb meets
   the kernel once, as v3, after v2 has landed on LMDB.
