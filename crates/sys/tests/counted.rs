@@ -719,20 +719,27 @@ fn edge_keys(from: u64, to: u64) -> [Vec<u8>; 2] {
 /// With W25, the pages a write still has pushed and sorted once where each was inserted into a set, 268 to 290
 /// asks where 288 to 310 were asked: under 297 was written.
 ///
-/// With every commit held until a checkpoint is published before the newest (#428), and none taken here: nothing a
-/// flush stops using is given out again, so a flush's pages are laid past the end of the file, in two writes where four
-/// to nine were made into what the flush before had let go. And what waits only grows, which the chain of what a commit
-/// says of the space shows (`tree/chain.rs`): a flush writes one page of it, and once its pages after its whole are as
-/// many as the whole was, writes the whole again. So a flush is ten pages, or nine and the whole, and the whole of `w`
-/// pages is written again `w + 1` flushes after it was: 11 pages at flushes 3, 6 and 9, 12 at 12, 16, 20 and 24, and 15
-/// by flush 61. A flush that writes the whole asks 282 to 300 times for 364,520 to 501,544 bytes, by how long the whole
-/// is. A build with checks holds what a commit changed of the space to the space compared whole, at every commit, and
-/// what it asks for rises with what waits: 21 asks and about 2,500 bytes more a flush.
-#[test]
-fn a_reply_flush_as_the_app_writes_it_asks_for_twelve_times_what_it_writes() {
-    const MESSAGE: u64 = 10_000;
-    const FOLD: usize = 32;
-    let dir = fresh("counted-reply");
+/// With every commit held until a checkpoint is published before the newest (#428), and none taken here, nothing a
+/// flush stopped using was given out again: a flush laid its pages past the end of the file in two writes, ten pages
+/// longer a flush, and what waited only grew, the chain of what a commit says of the space (`tree/chain.rs`) writing
+/// its whole again at 11 pages by flush 3 and 15 by flush 61.
+///
+/// With young pages (#433) a page born since the newest checkpoint, or since the empty database where there is none,
+/// waits for the readers alone: a flush lays its pages where the flush before let its own go, in four to seven writes,
+/// and the file is no longer after it. Only a fold makes the file longer, by five pages and by two. Nothing waits long
+/// enough for the chain's whole to grow, so every settled flush is ten pages, and what it asks for is what it asked
+/// before #428: 274 to 290 times for 314,960 to 344,856 bytes.
+/// A reply's flushes as the app writes them, over the load the tests of them share: whether each folds, how long the
+/// text was, what the commit read and wrote, the first page never given out before it and after, and the work it did
+/// (pages turned into rows, pages copied out of the file, pages held to their structure, asks and bytes asked). A
+/// checkpoint is taken before every flush `checkpointed` says, and is not counted.
+type Flushed = (bool, u64, Read, (u64, u64), (u64, u64, u64, u64, u64));
+
+const MESSAGE: u64 = 10_000;
+const FOLD: usize = 32;
+
+fn reply_flushes(name: &str, flushes: usize, checkpointed: impl Fn(usize) -> bool) -> Vec<Flushed> {
+    let dir = fresh(name);
     let counts = Arc::new(Counts::default());
     let directory = Directory::open(&dir).expect("it is there").without_sync();
     let system = Counted { directory, counts: Arc::clone(&counts) };
@@ -756,7 +763,10 @@ fn a_reply_flush_as_the_app_writes_it_asks_for_twelve_times_what_it_writes() {
     let mut text: Vec<u8> = Vec::new();
     let mut segments: Vec<u64> = Vec::new();
     let mut each = Vec::new();
-    for flush in 0..(2 * FOLD as u64) {
+    for flush in 0..flushes as u64 {
+        if checkpointed(flush as usize) {
+            hold.checkpoint().expect("it is taken");
+        }
         let more = vec![flush as u8; 78];
         text.extend_from_slice(&more);
         let segment = 1_000_000 + flush;
@@ -765,6 +775,7 @@ fn a_reply_flush_as_the_app_writes_it_asks_for_twelve_times_what_it_writes() {
         let before = counts.read();
         let tree = hold.tree();
         let was = (tree.pages_as_rows(), tree.store().pages_read(), tree.store().structures_held(), asks());
+        let end = tree.store().end();
         hold.transact(|db| {
             db.get(At::Writing, b"rows", &row)?;
             db.put(b"rows", &row_key("segment", segment), &more)?;
@@ -796,61 +807,98 @@ fn a_reply_flush_as_the_app_writes_it_asks_for_twelve_times_what_it_writes() {
             asks().0 - was.3.0,
             asks().1 - was.3.1,
         );
-        each.push((folds, text.len() as u64, counts.read().since(before), work));
+        let ends = (end, tree.store().end());
+        each.push((folds, text.len() as u64, counts.read().since(before), ends, work));
     }
-    // The first two flushes, and the two after a fold, make the segments' and the links' places again; every one
-    // between is the same.
-    // The chain's whole: how many pages it was when it was last written in a settled flush, and the flush it is due
-    // in again. A flush that is not settled, or folds, writes other pages than the settled ten: where the whole fell
-    // due in one, how long it was is not read off it, and when it is next due is not known.
-    let (mut whole, mut due, mut times): (Option<u64>, Option<usize>, u32) = (None, None, 0);
-    for (flush, (folds, text, commit, (as_rows, copied, held, asks, asked))) in each.iter().copied().enumerate() {
-        if flush % FOLD < 2 || folds {
-            if due == Some(flush) {
-                due = None;
+    drop(hold);
+    let _ = std::fs::remove_dir_all(&dir);
+    each
+}
+
+/// What a reply's flush writes, does and asks for: the journal's bytes, the pages turned into rows and copied, and
+/// how often and for how much the allocator is asked. A flush that folds is 15 or 16 pages; one that does not is 10.
+/// With checkpoints behind it a flush's pages lie in more runs, what it is given having been let go by more than the
+/// flush before it, and a run is a buffer asked for (W21): up to 318 asks where 290 were, and 364,200 bytes.
+fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
+    let (folds, text, commit, _, (as_rows, copied, held, asks, asked)) = flushed;
+    let (pages, journal) = (commit.to_data / u64::from(PAGE), commit.bytes - commit.to_data);
+    assert_eq!(commit.to_data % u64::from(PAGE), 0, "flush {flush}");
+    // A build with checks asks more than twice as often, for its checks.
+    let checked = cfg!(debug_assertions);
+    let (often, bytes) = match (folds, checked, checkpointed) {
+        (false, false, false) => (250..=296, 290_000..=365_000),
+        (false, false, true) => (250..=330, 290_000..=380_000),
+        (false, true, false) => (1_850..=2_650, 760_000..=890_000),
+        (false, true, true) => (1_850..=2_650, 760_000..=915_000),
+        (true, false, false) => (2_150..=2_330, 720_000..=770_000),
+        (true, false, true) => (2_150..=2_330, 720_000..=800_000),
+        (true, true, false) => (5_700..=5_950, 1_540_000..=1_610_000),
+        (true, true, true) => (5_700..=5_950, 1_540_000..=1_665_000),
+    };
+    if folds {
+        assert!((15..=16).contains(&pages), "flush {flush}: {pages} pages");
+        assert_eq!(journal, text + 5_003, "flush {flush}");
+        assert_eq!((as_rows, copied, held), (7, 12, 0), "flush {flush}");
+    } else {
+        assert_eq!(pages, 10, "flush {flush}");
+        assert_eq!(journal, 300, "flush {flush}");
+        // None held to its structure, the store having laid what the flush reads (W26): two were.
+        assert_eq!((as_rows, copied, held), (5, 9, 0), "flush {flush}");
+    }
+    assert!(often.contains(&asks), "flush {flush}: {asks} asks");
+    assert!(bytes.contains(&asked), "flush {flush}: {asked} bytes asked");
+}
+
+#[test]
+fn a_reply_flush_as_the_app_writes_it_asks_for_twelve_times_what_it_writes() {
+    let each = reply_flushes("counted-reply", 2 * FOLD, |_| false);
+    for (flush, flushed) in each.iter().copied().enumerate() {
+        let (folds, _, commit, (before, after), _) = flushed;
+        // Laid where the flush before let its own go, and the file no longer for it: only a fold has more to lay than
+        // was let go, five pages at the most.
+        assert!(after - before <= if folds { 5 } else { 0 }, "flush {flush}: {each:#?}");
+        // The first two flushes, and the two after a fold, make the segments' and the links' places again; every one
+        // between is the same.
+        if flush % FOLD < 2 {
+            continue;
+        }
+        let writes = if folds { 7..=8 } else { 4..=7 };
+        assert!(writes.contains(&commit.writes), "flush {flush}: {each:#?}");
+        a_flush_is_as_counted(flush, false, flushed);
+    }
+}
+
+/// The flush above with checkpoints behind it, one before every eighth flush and, again, before every fifth.
+///
+/// A page a flush stops using that the newest checkpoint's tree has is not young: it waits until a checkpoint is
+/// published before which nothing reads it, the second after. So the first flush after a checkpoint lets go what the
+/// checkpoint has and lays its own afresh, and every flush after it in the window lays where the one before let go.
+/// Written before the run: the file ten pages longer after each of the first two checkpoints and no longer after
+/// the third, which gives back what the first held; a flush ten pages as it is with none taken. Read: nine or ten pages
+/// and one after each of the first two, five at the first fold and one or two after it, 26 or 27 in all over 96 flushes
+/// and none of it in the last 32, in which a fold and four checkpoints or six fall. With nothing young every flush's
+/// ten pages wait for two checkpoints, and the file is longer by what two windows let go: 155 pages at every eighth.
+#[test]
+fn a_reply_flush_with_checkpoints_behind_it_makes_the_file_no_longer() {
+    for every in [8, 5] {
+        let each = reply_flushes("counted-reply-checkpointed", 3 * FOLD, |flush| flush % every == 0);
+        for (flush, flushed) in each.iter().copied().enumerate() {
+            let (_, _, commit, (before, after), _) = flushed;
+            // What a flush lays is not what the window before it laid: a page the newest checkpoint has is not given
+            // out, so the flush after each of the first two checkpoints lays past the end.
+            if flush == 1 || flush == every + 1 {
+                assert!((9..=10).contains(&(after - before)), "every {every}, flush {flush}: {each:#?}");
             }
-            if !folds {
+            if flush >= 2 * FOLD {
+                assert_eq!(after, before, "every {every}, flush {flush}: {each:#?}");
+            }
+            if flush % FOLD < 2 {
                 continue;
             }
+            assert!((2..=9).contains(&commit.writes), "every {every}, flush {flush}: {each:#?}");
+            a_flush_is_as_counted(flush, true, flushed);
         }
-        let (pages, journal) = (commit.to_data / u64::from(PAGE), commit.bytes - commit.to_data);
-        assert_eq!(commit.to_data % u64::from(PAGE), 0, "flush {flush}: {each:#?}");
-        // Laid past the end, in two writes, nothing being let go before a checkpoint.
-        assert_eq!(commit.writes, 2, "flush {flush}: {each:#?}");
-        let again = !folds && pages != 10;
-        // A build with checks asks more than twice as often, for its checks.
-        let checked = cfg!(debug_assertions);
-        let (often, bytes) = match (folds, again, checked) {
-            (false, false, false) => (250..=296, 290_000..=395_000),
-            (false, true, false) => (270..=310, 350_000..=520_000),
-            (false, false, true) => (1_850..=2_650, 760_000..=1_090_000),
-            (false, true, true) => (1_850..=2_700, 860_000..=1_370_000),
-            (true, _, false) => (2_150..=2_330, 720_000..=770_000),
-            (true, _, true) => (5_700..=5_950, 1_540_000..=1_810_000),
-        };
-        if folds {
-            assert!((15..=16).contains(&pages), "flush {flush}: {each:#?}");
-            assert_eq!(journal, text + 5_003, "flush {flush}: {each:#?}");
-            assert_eq!((as_rows, copied, held), (7, 12, 0), "flush {flush}: {each:#?}");
-        } else {
-            // Ten pages, or nine and the chain's whole: written again when it is due and at no other flush, and no
-            // shorter than it was, nor longer by more than a page.
-            if let Some(due) = due {
-                assert_eq!(again, flush == due, "flush {flush}, the whole due at {due}: {each:#?}");
-            }
-            if again {
-                let now = pages - 9;
-                assert!(whole.is_none_or(|was| (was..=was + 1).contains(&now)), "flush {flush}: {whole:?}: {each:#?}");
-                (whole, due, times) = (Some(now), Some(flush + now as usize + 1), times + 1);
-            }
-            assert_eq!(journal, 300, "flush {flush}: {each:#?}");
-            // None held to its structure, the store having laid what the flush reads (W26): two were.
-            assert_eq!((as_rows, copied, held), (5, 9, 0), "flush {flush}: {each:#?}");
-        }
-        assert!(often.contains(&asks), "flush {flush}: {asks} asks: {each:#?}");
-        assert!(bytes.contains(&asked), "flush {flush}: {asked} bytes asked: {each:#?}");
+        let (first, last) = (each[0].3.0, each[each.len() - 1].3.1);
+        assert!((26..=27).contains(&(last - first)), "every {every}: {} pages longer: {each:#?}", last - first);
     }
-    // The whole was written again in thirteen settled flushes, and had come to six pages.
-    assert_eq!((times, whole), (13, Some(6)), "{each:#?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
