@@ -65,10 +65,11 @@ pub struct Protocol {
     pub the_empty_database_is_tried_if_the_journal_is_whole: bool,
     /// Of the records of one commit, the last counts and no other.
     pub the_last_of_a_commit_counts: bool,
-    /// With none published, every commit is held, and so the one a checkpoint is being taken of.
-    pub every_commit_is_held_before_the_first: bool,
     /// With none before the newest, the empty database is held, and every commit with it, and not the newest: the
-    /// journal is whole. A replay here reads no page, so nothing here shows it is needed: `young.rs` and the kernel's
+    /// journal is whole. With none published it is held with the rule or without it, and so the commit the first is
+    /// being taken of: nothing is before the empty database. A field of its own said so, and was withdrawn (better-lmdb,
+    /// in review of #428): turned off, it let go of everything while none was published, which no rule taken away
+    /// makes, the kernel's held checkpoint being the one before the newest and nothing else. A replay here reads no page, so nothing here shows it is needed: `young.rs` and the kernel's
     /// `plants.rs` do. It makes three rules no run here can tell from their absence, as their tests say.
     pub the_empty_database_is_held_until_the_second: bool,
     /// All but the newest are verified whole.
@@ -86,7 +87,6 @@ impl Protocol {
         a_fall_back_stands_on_what_it_took: true,
         the_empty_database_is_tried_if_the_journal_is_whole: true,
         the_last_of_a_commit_counts: true,
-        every_commit_is_held_before_the_first: true,
         the_empty_database_is_held_until_the_second: true,
         the_others_are_verified_whole: true,
     };
@@ -335,7 +335,7 @@ impl Stands {
     }
 
     /// What nothing from may be reused: the checkpoint before the newest, or with none the empty database, which holds
-    /// every commit. Without the rule, the newest with none before it, and nothing with none at all.
+    /// every commit. Without the rule, the newest with none before it, and with none at all the empty database the same.
     fn floor(&self, system: &System) -> u8 {
         if self.protocol.the_empty_database_is_held_until_the_second {
             system.previous
@@ -346,8 +346,7 @@ impl Stands {
 
     /// Whether nothing holds a checkpoint's pages.
     fn unheld(&self, system: &System, of: u8, passed_over: bool) -> bool {
-        let nothing_is_held = system.newest == 0 && !self.protocol.every_commit_is_held_before_the_first;
-        passed_over || of < self.floor(system) || nothing_is_held
+        passed_over || of < self.floor(system)
     }
 
     fn may_publish(&self, system: &System, taking: Taking) -> bool {
@@ -799,17 +798,6 @@ mod tests {
         };
         let found = refused_or_wrong(without, RUN);
         assert_eq!(found, "a recovery finds a checkpoint");
-    }
-
-    /// With nothing held before there is a checkpoint, commits made as the first is taken write over its pages, and it
-    /// is published, and the next has it before it.
-    #[test]
-    fn the_first_checkpoint_not_held_as_it_is_taken_is_published_written_over() {
-        let found = refused_or_wrong(|rules| rules.every_commit_is_held_before_the_first = false, RUN);
-        assert_ne!(found, "holds");
-        assert!(
-            ["a recovery finds a checkpoint", "no recovery starts from what is written over"].contains(&found.as_str())
-        );
     }
 
     /// A checkpointer dies before publishing, and what of it is read to verify it as the newest would be is there yet.
