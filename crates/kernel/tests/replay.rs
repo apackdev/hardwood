@@ -132,7 +132,7 @@ fn what_a_write_did_is_what_it_says_and_a_mark_gone_back_to_takes_it_back() {
     assert_eq!(db.done().map(<[Done]>::len), Ok(5), "a mark let go keeps what was done");
     db.rollback(mark).expect("it is set");
     let made = Done::Create { tree: b"t".to_vec(), layout: Default::default() };
-    let put = Done::Put { tree: b"t".to_vec(), key: b"k".to_vec(), value: b"v".to_vec() };
+    let put = Done::Put { tree: b"t".to_vec(), key: b"k".to_vec(), value: b"v"[..].into() };
     assert_eq!(db.done(), Ok(&[made, put][..]));
     db.commit().expect("it is committed");
     assert!(db.done().is_err(), "no write is open");
@@ -144,7 +144,7 @@ fn what_a_write_did_is_what_it_says_and_a_mark_gone_back_to_takes_it_back() {
 #[test]
 fn a_key_put_again_is_said_once_as_it_was_last_done() {
     let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
-    let put = |key: &[u8], value: &[u8]| Done::Put { tree: b"t".to_vec(), key: key.to_vec(), value: value.to_vec() };
+    let put = |key: &[u8], value: &[u8]| Done::Put { tree: b"t".to_vec(), key: key.to_vec(), value: value.into() };
     db.begin().expect("no write is open");
     db.put(b"t", b"k", b"1").expect("a write is open");
     db.put(b"t", b"j", b"1").expect("a write is open");

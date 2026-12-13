@@ -98,12 +98,13 @@ impl<F: File> Db<F> {
     /// memory and what of it lay in pages of its own left there. Nothing is a change.
     fn grown(&mut self, was: Option<&Value>, bytes: &[u8]) -> Result<Value, Error> {
         if bytes.is_empty() {
-            return Ok(was.cloned().unwrap_or(Value::Here(Vec::new())));
+            return Ok(was.cloned().unwrap_or(Value::Here(Shared::default())));
         }
-        let none = Value::Here(Vec::new());
+        let none = Value::Here(Shared::default());
         let mut grown = match was.unwrap_or(&none) {
             Value::Here(here) if here.len() + bytes.len() <= Limits::of(self.store.page_size()).value => {
-                return Ok(Value::Here([here, bytes].concat()));
+                // One buffer of the two, asked for once at their length.
+                return Ok(Value::Here(here.iter().chain(bytes).copied().collect()));
             }
             Value::Here(here) => Grown::of(here),
             Value::There(spill) => self.reopened(spill)?,
@@ -328,8 +329,10 @@ impl<F: File> Db<F> {
     /// Say what the write that is open did.
     fn did(&mut self, done: Done) {
         let Some(write) = self.write.as_mut() else { return };
-        if let Done::Put { key, value, .. } | Done::Append { key, bytes: value, .. } = &done {
-            self.brought += key.len() + value.len();
+        match &done {
+            Done::Put { key, value, .. } => self.brought += key.len() + value.len(),
+            Done::Append { key, bytes, .. } => self.brought += key.len() + bytes.len(),
+            _ => {}
         }
         match &done {
             // Puts and deletes of keys apart, with nothing else between, come to the same whatever their order: one of
@@ -589,6 +592,8 @@ impl<F: File> Db<F> {
             let spill = self.staged(value)?;
             return self.link(tree, key, spill);
         }
+        // The put's one copy of its value: the row the write holds and what it says it did share it (W13).
+        let value: Shared = value.into();
         // A tree is made by what is put into it, and only once the put is done.
         let was = self.changing(tree, true, |db, held| {
             if !held.takes(value.len() as u64) {
@@ -600,11 +605,11 @@ impl<F: File> Db<F> {
                 None => db.empty_leaf(),
             };
             // Nothing is changed until the leaf is reached, and a page read on the way is the page it was.
-            let was = db.change(&mut root, height, key, Some(Value::Here(value.to_vec())));
+            let was = db.change(&mut root, height, key, Some(Value::Here(value.clone())));
             (held.root, held.height) = (Some(root), height);
             was
         })?;
-        self.did(Done::Put { tree: tree.to_vec(), key: key.to_vec(), value: value.to_vec() });
+        self.did(Done::Put { tree: tree.to_vec(), key: key.to_vec(), value });
         Ok(was.unwrap_or(false))
     }
 
@@ -858,7 +863,7 @@ impl<F: File> Db<F> {
                 Some(root) => root,
                 None => db.empty_leaf(),
             };
-            let was = db.change(&mut root, height, &epoch.to_be_bytes(), Some(Value::Here(value.to_vec())));
+            let was = db.change(&mut root, height, &epoch.to_be_bytes(), Some(Value::Here(value[..].into())));
             (held.root, held.height) = (Some(root), height);
             was
         })?;

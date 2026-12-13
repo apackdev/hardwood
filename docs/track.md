@@ -1402,6 +1402,35 @@ encoding asks for nothing of that size.
 under 100; bytes asked for, some 350,000 to under 80,000. The record's encoding stays a copy, and the entry says
 so. `crates/sys/tests/counted.rs` holds today's figures and is changed to hold these.
 
+**Built, its first part (2026-12-13, by the measurer, the owner having said the piece is the measurer's).** The
+figures above were written when a put asked some 500 times for 350,000 bytes; by this date, W14, W21, W24 and W26
+behind it, a put of the 18,800-byte text asked 135 to 151 times for 257,552 to 262,504 bytes, and copied its value
+whole five times: `write.rs` for the row the write holds, `laid.rs` for the row held beside the leaf, `write.rs` for
+what was done, `commit.rs` for the list of what was done, and `laid.rs` as the leaf is built. `Value::Here` and
+`Done::Put` now hold one `Shared`, an `Rc` of the bytes the put copied, and the other four count it. **Written
+before it** (`c8356fa`, the test changed first and seen to fail in both builds): four asks and 75,200 bytes fewer,
+131 to 147 asks for 182,000 to 187,500 bytes, the pages and the journal's bytes unmoved. **Read:** 131 to 147 asks
+for 182,540 to 187,452 bytes. A build with checks was written the same 75,200 fewer and asks 165,000 fewer, its
+checks having copied the value too: missed. **Not written before:** a commit that writes every leaf asks some 400
+times fewer, 3,228 to 3,238 where 3,605 to 3,650, a row's value shared where it was copied. **Found on the way:** an
+`Rc` made for a row with no value, which is most of an index, cost a flush that folds 150 asks more than before the
+piece; no bytes are held as nothing. Four mutants by hand, each failing two count tests in both builds: what was
+done copying the value, the row the write holds copying it, a shared value copied when cloned, and no bytes asked
+for as a buffer.
+
+**A defect of the piece, found by CI and not by its writer or its reader (2026-12-13):** `Load::held`, what a load
+says it holds to the byte, counted a value by its length where it had counted a vector's capacity; a shared buffer
+is asked for at two words more, to the next whole word, and
+`what_a_load_says_it_holds_is_what_dropping_it_gives_back` failed at its first row, 269 said and 292 given back.
+`Shared::asked` says it and `held` uses it. So the piece costs a load 16 to 23 bytes for each row it holds with a
+value, which is said here and was not.
+
+**What it is in time:** little. The four copies are 75 KB of a flush that takes 24 ms for 7,500 acts; the piece is
+for the count and is not what the reply rows wait for, as this track said. **Its second part is not built:** the
+value's pages laid straight into one buffer of the run's length, which takes the five pages of `out_bytes` (20,480
+bytes, five asks) and leaves the run's own buffer. Written for it now: five asks and 20,480 bytes fewer for the same
+put, 126 to 142 asks for 162,000 to 167,000 bytes.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system

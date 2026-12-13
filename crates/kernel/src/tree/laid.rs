@@ -341,7 +341,7 @@ impl Buffer {
         let cell = self.cell(nth);
         match cell.value.rest {
             Some(spill) => Value::There(spill),
-            None => Value::Here(cell.value.here.to_vec()),
+            None => Value::Here(cell.value.here.into()),
         }
     }
 
@@ -693,7 +693,7 @@ mod tests {
                 let len = if drawn.below(40) == 0 { limits.key + 8 } else { drawn.below(6) };
                 key.extend((0..len).map(|_| b'a' + drawn.below(4) as u8));
                 let value = match drawn.below(30) {
-                    0 => Value::Here(vec![7; limits.value + 1]),
+                    0 => Value::Here(vec![7; limits.value + 1].into()),
                     3 => Value::There(Spill {
                         len: 1 + drawn.below(limits.value) as u64,
                         page: PageNumber::new(5).expect("a page"),
@@ -707,7 +707,7 @@ mod tests {
                         hash: [1; 16],
                         head: false,
                     }),
-                    _ => Value::Here(vec![drawn.below(256) as u8; drawn.below(40)]),
+                    _ => Value::Here(vec![drawn.below(256) as u8; drawn.below(40)].into()),
                 };
                 // Puts first, so the leaf grows past a page; then deletes, so its buffers empty and go.
                 let keep = if step < 150 { drawn.below(4) != 0 } else { drawn.below(4) == 0 };
@@ -748,10 +748,12 @@ mod tests {
     /// change copying the page).
     #[test]
     fn an_unshared_buffer_is_changed_where_it_lies() {
-        let rows: Vec<Row> = (0..10_u8).map(|n| (vec![b'k', n * 2], Value::Here(vec![n; 8]))).collect();
+        let rows: Vec<Row> = (0..10_u8).map(|n| (vec![b'k', n * 2], Value::Here(vec![n; 8].into()))).collect();
         let mut laid = Laid::lay(&rows, 1024).expect("it fits");
         let mut copied = 0;
-        for (n, value) in [(1_u8, Some(Value::Here(vec![1; 8]))), (4, Some(Value::Here(vec![2; 8]))), (2, None)] {
+        for (n, value) in
+            [(1_u8, Some(Value::Here(vec![1; 8].into()))), (4, Some(Value::Here(vec![2; 8].into()))), (2, None)]
+        {
             assert_eq!(Rc::strong_count(&laid.run[0].page), 1, "held by nothing else");
             let before = Rc::as_ptr(&laid.run[0].page);
             let key = vec![b'k', n];
