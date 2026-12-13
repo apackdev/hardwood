@@ -101,6 +101,18 @@ pub type Bytes = Vec<u8>;
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Shared(Option<Rc<[u8]>>);
 
+impl Shared {
+    /// How many bytes the allocator was asked for, to the byte: nothing for no bytes, and else the two counts a
+    /// shared buffer begins with and its bytes, to the next whole word.
+    #[must_use]
+    pub fn asked(&self) -> usize {
+        match &self.0 {
+            None => 0,
+            Some(bytes) => (2 * size_of::<usize>() + bytes.len()).next_multiple_of(align_of::<usize>()),
+        }
+    }
+}
+
 /// Looked for by its bytes: it is ordered and equal as they are, no bytes being held one way only.
 impl core::borrow::Borrow<[u8]> for Shared {
     fn borrow(&self) -> &[u8] {

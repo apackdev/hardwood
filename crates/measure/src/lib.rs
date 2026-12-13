@@ -17,6 +17,7 @@ pub mod elmdb_v2;
 pub mod heap;
 pub mod layout;
 pub mod lmdb;
+pub mod passes;
 pub mod record;
 pub mod timing;
 pub mod trace;

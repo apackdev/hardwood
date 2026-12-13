@@ -108,7 +108,7 @@ impl Load {
         let row = |(key, value): &Row| {
             key.capacity()
                 + match value {
-                    Value::Here(bytes) => bytes.len(),
+                    Value::Here(bytes) => bytes.asked(),
                     Value::There(_) | Value::Grown(_) => 0,
                 }
         };
