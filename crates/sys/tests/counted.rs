@@ -671,6 +671,8 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// Read: 2,824 to 2,834, as written; with checks 24,936 to 24,972, 406 fewer. Written that no other count moves,
 /// and missed: a reply flush that folds asks some 140 times fewer, 2,055 to 2,074. The plant that counted replacing
 /// changes was read once after every flush had run and not flush by flush, so the folds' were not seen.
+/// Corrected: a reply flush that does not fold asks 8 fewer too, 264 to 267, and the large put 5 or 6 fewer, 125 to
+/// 142; both were taken as unmoved.
 ///
 /// With W28, a put's tree and key held once and shared: a put or a delete cloned the tree's name and the key for what
 /// was done, cloned both again to look in the keys done since the mark, and the commit cloned both again with the
@@ -679,10 +681,8 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// 23,974 with checks. A reply flush puts 3 keys and asks 11 to 13 fewer, 259 to 265; one that folds does 101, some
 /// 500 fewer, 1,550 to 1,575, and 5,150 to 5,195 with checks; the large put 3 fewer, 128 to 144.
 /// Read: every-leaf 1,826 to 1,836 and 23,938 to 23,974, as written; a flush that folds 1,557 to 1,576 and 5,153 to
-/// 5,197, 498 fewer; a reply flush 11 fewer and the large put 3 fewer, as written, but from other figures than were
-/// written as today's: W27 had taken 8 from a reply flush and 5 or 6 from the large put, which its record said were
-/// unmoved, by the same plant read wrongly. So a reply flush asks 253 to 256 (264 to 267 before W28, 272 to 275
-/// before W27), and the large put 122 to 139 (125 to 142, 131 to 147).
+/// 5,197, 498 fewer; a reply flush 11 fewer, 253 to 256, and the large put 3 fewer, 122 to 139, as written. What was
+/// written as today's for those two was not: it was theirs before W27 (see the correction above).
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
