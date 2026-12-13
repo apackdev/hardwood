@@ -41,6 +41,10 @@ pub(super) struct Buffer {
     placing: Rc<BTreeSet<Bytes>>,
     /// How many of its cells were read, in a build with checks: what [`Db::cells_read`] counts from.
     reads: Reads,
+    /// Whether a change took a value that lay elsewhere out of it since it was laid or read (W29): its page may then
+    /// have none elsewhere and not say so, and it is settled as it is written. Of any other, what the page says of
+    /// its values is so.
+    took: bool,
 }
 
 /// A count a build with checks keeps and no other does.
@@ -51,6 +55,13 @@ impl Reads {
     fn one(&self) {
         #[cfg(debug_assertions)]
         self.0.set(self.0.get() + 1);
+    }
+
+    fn many(&self, count: usize) {
+        #[cfg(debug_assertions)]
+        self.0.set(self.0.get() + count as u64);
+        #[cfg(not(debug_assertions))]
+        let _ = count;
     }
 
     fn so_far(&self) -> u64 {
@@ -135,7 +146,14 @@ impl Buffer {
             Leaf::open(&page).is_ok_and(|leaf| leaf.laid()),
             "a leaf held laid is laid as the writer lays it"
         );
-        Buffer { page, held: Rc::default(), rests: Rc::new(rests), placing: Rc::default(), reads: Reads::default() }
+        Buffer {
+            page,
+            held: Rc::default(),
+            rests: Rc::new(rests),
+            placing: Rc::default(),
+            reads: Reads::default(),
+            took: false,
+        }
     }
 
     /// The page the writer lays for `rows` in a page of `size`, if they fit one: every value in its cell or where it
@@ -185,6 +203,7 @@ impl Buffer {
             rests: Rc::new(rests),
             placing: Rc::new(placing),
             reads: Reads::default(),
+            took: false,
         })
     }
 
@@ -289,6 +308,7 @@ impl Buffer {
     ) -> (Vec<u8>, u32) {
         let mut page = self.page.to_vec();
         let mut changing = Changing::held(&mut page).expect("it is laid");
+        self.settle(&mut changing);
         for &(nth, spill) in keys {
             changing.place_key(nth, spill).expect("a stand-in is a key's rest elsewhere");
         }
@@ -382,9 +402,12 @@ impl Buffer {
 
     /// Its cells whose values are not in them, each with the spill it has: every cell read once, the leaf opened
     /// once for all of them.
+    ///
+    /// Of a leaf that says every value of it is here, no cell is read (W29).
     fn lying(&self) -> impl Iterator<Item = (usize, Spill)> + '_ {
         let leaf = self.leaf();
-        (0..leaf.len()).filter_map(move |nth| {
+        let cells = if leaf.every_value_here() { 0 } else { leaf.len() };
+        (0..cells).filter_map(move |nth| {
             self.reads.one();
             leaf.cell(nth).expect("its cells are cells").value.rest.map(|spill| (nth, spill))
         })
@@ -454,17 +477,18 @@ impl Buffer {
                     Err(nth) => changing.put(nth, &cell),
                 };
                 let moved = changing.moved();
-                tried.map(|()| moved)
+                tried.map(|()| (moved, changing.took_elsewhere()))
             }
             (Ok(nth), None) => {
                 let mut changing = Changing::held(Rc::make_mut(&mut self.page)).expect("it is laid");
                 let tried = changing.delete(nth);
                 let moved = changing.moved();
-                tried.map(|()| moved)
+                tried.map(|()| (moved, changing.took_elsewhere()))
             }
         };
         match tried {
-            Ok(moved) => {
+            Ok((moved, took)) => {
+                self.took |= took;
                 if let Some(rest) = rest.filter(|rest| !self.rests.contains_key(&rest.hash)) {
                     Rc::make_mut(&mut self.rests).insert(rest.hash, key[ends..].to_vec());
                 }
@@ -502,8 +526,18 @@ impl Buffer {
     /// Its page as the commit writes it: its bytes, under the commit's stamp, summed by `sum`. And the checksum.
     pub(super) fn written(&self, stamp: Seq, sum: impl Fn(u32, &[u8]) -> u32) -> (Vec<u8>, u32) {
         let mut page = self.page.to_vec();
-        let checksum = Changing::held(&mut page).expect("it is laid").finish_by(stamp, sum);
+        let mut changing = Changing::held(&mut page).expect("it is laid");
+        self.settle(&mut changing);
+        let checksum = changing.finish_by(stamp, sum);
         (page, checksum)
+    }
+
+    /// Settle what the page being written says of its values, if a change took a value elsewhere out of it (W29):
+    /// the cells up to the first whose value lies elsewhere are read, and counted. Of any other, none is.
+    fn settle(&self, changing: &mut Changing<'_>) {
+        if self.took {
+            self.reads.many(changing.settle());
+        }
     }
 }
 

@@ -802,20 +802,27 @@ impl<F: File> Db<F> {
 
     /// Hold a leaf to what turning it into rows holds it to, and refuse what that refuses, in its order: each cell to
     /// the page, the pages a value lies in elsewhere to the file, and the rest of a key that lies elsewhere read and
-    /// held to its hash. Each key is read once, and kept until the one after it is held to come after it.
+    /// held to its hash. Each key is read once, and kept until the one after it is held to come after it. And what
+    /// its header says of its values to what its cells have (W29).
     fn believe_leaf(&mut self, leaf: &Leaf<'_>) -> Result<(), Error> {
         let size = self.store.page_size() as u64;
-        let mut before: Option<Held<'_>> = None;
+        let (mut before, mut elsewhere): (Option<Held<'_>>, bool) = (None, false);
         for cell in leaf.cells() {
             let cell = cell?;
             if let Some(rest) = cell.value.rest {
                 self.store.holds(rest.page, if rest.head { size } else { rest.len })?;
+                elsewhere = true;
             }
             let key = self.held(&cell.key)?;
             if before.is_some_and(|before| before.bytes() >= key.bytes()) {
                 return Err(Error::NotTheTree(Malformed::Reserved));
             }
             before = Some(key);
+        }
+        // A leaf none of whose values lies elsewhere says so (W29): one that does not has two ways to be written. One
+        // that says it while a value lies elsewhere was refused at that cell.
+        if !elsewhere && !leaf.every_value_here() {
+            return Err(Error::NotTheTree(Malformed::Reserved));
         }
         Ok(())
     }
