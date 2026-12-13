@@ -214,6 +214,7 @@ fn the_bytes_of_a_leaf_every_value_of_which_is_here() {
     let opened = Leaf::open(&lying).expect("its header and slots are read");
     assert!(opened.cell(0).is_ok());
     assert!(opened.cell(1).is_err());
+    assert!(opened.cell_here(1).is_err() && opened.key(1).is_err() && opened.cell_here(0).is_ok());
     assert!(Leaf::whole(&lying).is_err());
     let mut silent = page.clone();
     put(&mut silent, 1, &[0]);
