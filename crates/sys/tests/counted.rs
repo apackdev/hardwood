@@ -603,6 +603,11 @@ fn a_read_that_writes_nothing_ends_by_reading_the_journal_and_asks_nothing_of_it
 /// times, and one of 32 KiB; 19 of a page's size, 81,744 bytes, two for each page written; 124 of 128 to 255 bytes,
 /// 66 of 64 to 127 and 214 of under 16. The allocator's figures move by a few a put, so they are held to a range;
 /// a build with checks asks twice as often, some 1,030 times for 570,000 bytes, and is held to its own.
+///
+/// With W13's first part, the value held once and shared: of the five whole copies a put made of its value (the put's
+/// own, the leaf's held row, what was done, the list of what was done copied at the commit, and the value read back
+/// as the leaf is built), the put's own is left. Written before: four asks and 75,200 bytes fewer, 131 to 147 asks
+/// for 182,000 to 187,500 bytes where 135 to 151 for 257,500 to 262,500; the pages and the journal's bytes unmoved.
 #[test]
 fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
     const TEXT: usize = 18_800;
@@ -637,7 +642,7 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         assert_eq!((as_rows, copied, held), (1, 3, 0), "put {round}: {work:?}");
         // A build with checks asks about twice as often, for its checks.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (590..=690, 460_000..=520_000) } else { (125..=175, 240_000..=290_000) };
+            if cfg!(debug_assertions) { (580..=680, 400_000..=435_000) } else { (120..=155, 175_000..=195_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
