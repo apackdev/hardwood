@@ -350,8 +350,8 @@ impl Buffer {
         );
         match cell.value.rest {
             None => lift(key, cell.value.here),
-            Some(_) if !self.held.is_empty() && self.held.contains_key(key) => self.held[key].lift(key),
-            Some(spill) => lift_hashed(key, &spill.hash),
+            // One held beside the leaf, its cell's spill a stand-in, is hashed as it is held.
+            Some(spill) => self.held.get(key).map_or_else(|| lift_hashed(key, &spill.hash), |held| held.lift(key)),
         }
     }
 

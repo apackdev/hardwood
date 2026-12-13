@@ -1424,6 +1424,25 @@ value's pages laid straight into one buffer of the run's length, which takes the
 bytes, five asks) and leaves the run's own buffer. Written for it now: five asks and 20,480 bytes fewer for the same
 put, 126 to 142 asks for 162,000 to 167,000 bytes.
 
+**W27. The row a change replaces is hashed where it lies (2026-12-13, by the measurer).** Found reading
+`Laid::change` for the hash a desk's sample put under it (4.2% of the reply appended to, at a tenth of the shape):
+to take out of a leaf's hash what the replaced row had added, it built the row's key (`Buffer::key`, a concat) and
+copied its value (`Buffer::value`), and hashed those. The key is the one the place was found by, and the value's
+bytes lie in the cell, or are held beside the leaf, or are named by their hash. **Written before it** (`8f5bed2`,
+the test changed first and seen to fail in both builds; replacing changes counted by a plant, reversed): two asks
+fewer a row replaced, 404 a commit of the every-leaf case, 2,824 to 2,834 in release and 24,938 to 24,974 with
+checks; no other count moves. **Read:** 2,824 to 2,834 in release, as written; 24,936 to 24,972 with checks, 406
+fewer. **Missed: a reply flush that folds asks some 140 times fewer**, 2,055 to 2,074 where about 2,200, and why:
+the plant's counter was read once after every flush had run and not flush by flush, so the folds' replacing changes
+were laid to the flushes before them. A reply flush that does not fold makes none and is unmoved. **Mutants, six by
+hand:** the key built again and the value copied again fail the count cases in both builds; nothing taken out of the
+hash, and a value in its cell hashed as a long one's hash, fail seven count cases with checks and a kernel case.
+**One survived every case:** a value held beside the leaf hashed as its stand-in, whose hash is zeros. No case
+compared a leaf's hash with its rows' after a change; the randomized leaf case now does, after every change, and the
+mutant fails it. A sixth, the held values looked for without first asking whether any is held, no case could tell,
+so the asking is removed. **In time: not read.** It is one hash and two asks of each replacing put; the reading is
+the next run of the rows on CI.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system
