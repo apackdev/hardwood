@@ -46,8 +46,8 @@ jobs:
           READING: ${{ inputs.reading }}
           LOADED: ${{ inputs.loaded && '--loaded' || '' }}
         run: |
-          # Scratch: each store timed with what the other left unwritten written first, by turns.
-          for turn in plain lmdb door plain; do
+          # Scratch: LMDB timed with the door doing nothing once loaded, by turns with both.
+          for turn in plain alone plain alone; do
             echo "ROW ==== turn: $turn"
             if [ "$turn" = plain ]; then
               cargo run --release -p hardwood-measure -- "$READING" $LOADED || true

@@ -503,6 +503,10 @@ mod unix {
             if self.apart.as_deref() == Some("door") {
                 self.seal.seal(self.env)?;
             }
+            // SCRATCH: LMDB alone, the door doing nothing once it is loaded.
+            if self.apart.as_deref() == Some("alone") {
+                return Ok(Duration::from_nanos(1));
+            }
             let began = Instant::now();
             let commit = door::run(&self.db, plan)?;
             if sealed {
@@ -518,6 +522,9 @@ mod unix {
         fn both(&mut self, commit: &Commit) -> io::Result<()> {
             let plan = self.elmdb.plan(commit)?;
             self.elmdb.run(&plan)?;
+            if self.apart.as_deref() == Some("alone") {
+                return Ok(());
+            }
             door::run(&self.db, &plan).map(|_| ())
         }
 
@@ -604,6 +611,10 @@ mod unix {
         }
         both.seal.seal(&env).map_err(failed)?;
         both.db.wait_durable(both.db.committed()).map_err(door_failed)?;
+        // SCRATCH: nothing of the door's load is left for the system to write back while LMDB is timed alone.
+        if both.apart.as_deref() == Some("alone") {
+            synced_whole(&both.door_dir).map_err(failed)?;
+        }
         let loaded = Sizes::of(&lmdb_dir, &door_dir).map_err(failed)?;
 
         let mut steps = |sealed: bool| -> io::Result<(Timing, Timing)> {
