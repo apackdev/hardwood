@@ -22,15 +22,29 @@ permissions:
 
 jobs:
   read:
-    # Apple Silicon: the system `os.barrier-fsync-cost.macos` and `page.size` are claims about.
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
+    env:
+      A: master
+      B: kernel/w28-latest-by-tree-then-key
+      ROWS: step app appended
+      PAIRS: "960"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Build
-        run: cargo build --release -p hardwood-measure
+          fetch-depth: 0
+      - name: Build each
+        run: |
+          started=$(git rev-parse HEAD)
+          for side in a b; do
+            if [ "$side" = a ]; then ref="$A"; else ref="$B"; fi
+            git checkout --quiet --detach "$started"
+            git -c user.name=paired -c user.email=paired@invalid merge --no-edit --quiet "origin/$ref"
+            echo "build $side: $ref at $(git rev-parse "origin/$ref"), merged into $started as $(git rev-parse 'HEAD^{tree}')"
+            cargo build --release -p hardwood-measure
+            cp target/release/hardwood-measure "$RUNNER_TEMP/$side"
+          done
       - name: Wait for the build's load to pass
         run: |
           cores=$(sysctl -n hw.ncpu)
@@ -40,16 +54,17 @@ jobs:
             if awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load <= cores * 0.25) }'; then exit 0; fi
             sleep 60
           done
-          echo "the runner did not come quiet: the next step refuses to record unless it was started with loaded"
+          echo "the runner did not come quiet"
       - name: Read
-        env:
-          READING: ${{ inputs.reading }}
-          LOADED: ${{ inputs.loaded && '--loaded' || '' }}
-        run: cargo run --release -p hardwood-measure -- "$READING" --record $LOADED
-      - name: Print the records
-        if: always()
         run: |
-          git status --short records
-          echo "-----BEGIN RECORDS-----"
-          git ls-files --others --modified --exclude-standard records | tar -czf - -T - | base64 -b 76
-          echo "-----END RECORDS-----"
+          set -o pipefail
+          for row in $ROWS; do
+            turn=0
+            for other in a b a; do
+              turn=$((turn + 1))
+              echo "==== $row: a against $other"
+              "$RUNNER_TEMP/a" paired "$RUNNER_TEMP/a" "$RUNNER_TEMP/$other" "$row" "$PAIRS" | tee "$RUNNER_TEMP/$row-$turn"
+            done
+            echo "==== $row: b against the floor"
+            "$RUNNER_TEMP/a" paired-read "$RUNNER_TEMP/$row-2" "$RUNNER_TEMP/$row-1" "$RUNNER_TEMP/$row-3"
+          done
