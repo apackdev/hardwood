@@ -1482,6 +1482,16 @@ hand, all failing a case:** a put reading what was there, the copy made only whe
 down that it reads (four count cases); an append given nothing (eleven of the kernel's `appends` cases); a branch
 passing down that it does not read (one). **In time: not read.**
 
+**W31. A tree the write has is kept under the name it had (2026-12-13, by the measurer).** Found by listing the size
+of each ask of a put done again (a plant in `counted.rs`'s allocator, reversed): beside the value's own, one ask of
+the tree's name's length. `changing`, the one way a tree is changed, takes the tree out of the write's trees and
+puts it back, and put it back under a copy of its name. It is now taken out with the name it was kept under
+(`remove_entry`) and put back under that. **Written before it** (`W30`'s head re-read, sources touched; three count
+cases failing first in both builds): 199 asks fewer a commit of the every-leaf case, 98 a flush that folds, 1 a
+reply flush, none the large put, 40 for forty more puts of a key. **Read:** 1,425 to 1,435 and 23,536 to 23,572 with
+checks; 1,420 to 1,439 and 5,013 to 5,057; 119 to 137; 113 to 118: each as written. **Mutants** are named in its
+pull request. **In time: not read.**
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system

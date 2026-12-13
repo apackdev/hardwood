@@ -698,6 +698,7 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// W30's head: 199 fewer a commit here, 1,425 to 1,435, and 23,536 to 23,572 with checks; 98 a flush that folds,
 /// 1,420 to 1,439, and 5,013 to 5,057 with checks; 1 a reply flush, 248 to 251; none the large put, 119 to 137;
 /// and forty more puts of one key 40 fewer, 113 to 118.
+/// Read: each as written, in both builds.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
