@@ -66,12 +66,12 @@ pub struct Protocol {
     /// Of the records of one commit, the last counts and no other.
     pub the_last_of_a_commit_counts: bool,
     /// With none before the newest, the empty database is held, and every commit with it, and not the newest: the
-    /// journal is whole. With none published it is held with the rule or without it, and so the commit the first is
-    /// being taken of: nothing is before the empty database. A field of its own said so, and was withdrawn
-    /// (better-lmdb's mutant run over #428): turned off, it let go of everything while none was published, which no
-    /// rule taken away makes, the kernel's held checkpoint being the one before the newest and nothing else. A replay
-    /// here reads no page, so nothing here shows it is needed: `young.rs` and the kernel's `plants.rs` do. It makes
-    /// three rules no run here can tell from their absence, as their tests say.
+    /// journal is whole. A replay here reads no page, so nothing here shows it is needed: `young.rs` and the kernel's
+    /// `plants.rs` do. It makes three rules no run here can tell from their absence, as their tests say. With none
+    /// published it is held with the rule or without it, and so the commit the first is being taken of: nothing is
+    /// before the empty database. A field of its own said so, and was withdrawn (better-lmdb's mutant run over #428):
+    /// turned off, it let go of everything while none was published, which no rule taken away makes, the kernel's held
+    /// checkpoint being the one before the newest and nothing else.
     pub the_empty_database_is_held_until_the_second: bool,
     /// All but the newest are verified whole.
     pub the_others_are_verified_whole: bool,
