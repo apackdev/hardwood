@@ -178,6 +178,7 @@ fn a_leaf_every_value_of_which_is_here() -> Vec<u8> {
 }
 
 // holds: format.golden
+// holds: format.a-leaf-says-every-value-here
 #[test]
 fn the_bytes_of_a_leaf_every_value_of_which_is_here() {
     let page = a_leaf_every_value_of_which_is_here();
