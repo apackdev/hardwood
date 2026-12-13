@@ -1402,6 +1402,57 @@ encoding asks for nothing of that size.
 under 100; bytes asked for, some 350,000 to under 80,000. The record's encoding stays a copy, and the entry says
 so. `crates/sys/tests/counted.rs` holds today's figures and is changed to hold these.
 
+**Built, its first part (2026-12-13, by the measurer, the owner having said the piece is the measurer's).** The
+figures above were written when a put asked some 500 times for 350,000 bytes; by this date, W14, W21, W24 and W26
+behind it, a put of the 18,800-byte text asked 135 to 151 times for 257,552 to 262,504 bytes, and copied its value
+whole five times: `write.rs` for the row the write holds, `laid.rs` for the row held beside the leaf, `write.rs` for
+what was done, `commit.rs` for the list of what was done, and `laid.rs` as the leaf is built. `Value::Here` and
+`Done::Put` now hold one `Shared`, an `Rc` of the bytes the put copied, and the other four count it. **Written
+before it** (`c8356fa`, the test changed first and seen to fail in both builds): four asks and 75,200 bytes fewer,
+131 to 147 asks for 182,000 to 187,500 bytes, the pages and the journal's bytes unmoved. **Read:** 131 to 147 asks
+for 182,540 to 187,452 bytes. A build with checks was written the same 75,200 fewer and asks 165,000 fewer, its
+checks having copied the value too: missed. **Not written before:** a commit that writes every leaf asks some 400
+times fewer, 3,228 to 3,238 where 3,605 to 3,650, a row's value shared where it was copied. **Found on the way:** an
+`Rc` made for a row with no value, which is most of an index, cost a flush that folds 150 asks more than before the
+piece; no bytes are held as nothing. Four mutants by hand, each failing two count tests in both builds: what was
+done copying the value, the row the write holds copying it, a shared value copied when cloned, and no bytes asked
+for as a buffer.
+
+**A defect of the piece, found by CI and not by its writer or its reader (2026-12-13):** `Load::held`, what a load
+says it holds to the byte, counted a value by its length where it had counted a vector's capacity; a shared buffer
+is asked for at two words more, to the next whole word, and
+`what_a_load_says_it_holds_is_what_dropping_it_gives_back` failed at its first row, 269 said and 292 given back.
+`Shared::asked` says it and `held` uses it. So the piece costs a load 16 to 23 bytes for each row it holds with a
+value, which is said here and was not.
+
+**What it is in time:** little. The four copies are 75 KB of a flush that takes 24 ms for 7,500 acts; the piece is
+for the count and is not what the reply rows wait for, as this track said. **Its second part is not built:** the
+value's pages laid straight into one buffer of the run's length, which takes the five pages of `out_bytes` (20,480
+bytes, five asks) and leaves the run's own buffer. Written for it now: five asks and 20,480 bytes fewer for the same
+put, 126 to 142 asks for 162,000 to 167,000 bytes.
+
+**W27. The row a change replaces is hashed where it lies (2026-12-13, by the measurer).** Found reading
+`Laid::change` for the hash a desk's sample put under it (4.2% of the reply appended to, at a tenth of the shape):
+to take out of a leaf's hash what the replaced row had added, it built the row's key (`Buffer::key`, a concat) and
+copied its value (`Buffer::value`), and hashed those. The key is the one the place was found by, and the value's
+bytes lie in the cell, or are held beside the leaf, or are named by their hash. **Written before it** (`8f5bed2`,
+the test changed first and seen to fail in both builds; replacing changes counted by a plant, reversed): two asks
+fewer a row replaced, 404 a commit of the every-leaf case, 2,824 to 2,834 in release and 24,938 to 24,974 with
+checks; no other count moves. **Read:** 2,824 to 2,834 in release, as written; 24,936 to 24,972 with checks, 406
+fewer. **Missed: a reply flush that folds asks some 140 times fewer**, 2,055 to 2,074 where about 2,200, and why:
+the plant's counter was read once after every flush had run and not flush by flush, so the folds' replacing changes
+were laid to the flushes before them. **Corrected (2026-12-13, found by W28): a reply flush that does not fold, and
+the large put, were written here as unmoved, and are not.** Read at this piece's head, in release: a reply flush 264
+to 267 asks where 272 to 275, and the large put 125 to 142 where 131 to 147. The same plant, read wrongly; both are
+within the ranges the cases held them to, which is why no case said so. **Mutants, six by hand:** the key built
+again and the value copied again fail the count cases in both builds; nothing taken out of the hash, and a value in
+its cell hashed as a long one's hash, fail seven count cases with checks and a kernel case. **One survived every
+case:** a value held beside the leaf hashed as its stand-in, whose hash is zeros. No case compared a leaf's hash
+with its rows' after a change; the randomized leaf case now does, after every change, and the mutant fails it. A
+sixth, the held values looked for without first asking whether any is held, no case could tell, so the asking is
+removed. **In time: not read.** It is one hash and two asks of each replacing put; the reading is the next run of
+the rows on CI.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system

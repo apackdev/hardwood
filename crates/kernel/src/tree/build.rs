@@ -1577,7 +1577,7 @@ impl<F: File> Db<F> {
             };
             let mut bytes = [0; catalog::Entry::MOST];
             let len = entry.write(&mut bytes)?;
-            self.change(&mut catalog, height, name, Some(Value::Here(bytes[..len].to_vec())))?;
+            self.change(&mut catalog, height, name, Some(Value::Here(bytes[..len].into())))?;
         }
         self.refence(&mut catalog, height, true)?;
         let (root, height, gave_way) = self.write_tree(&catalog, height, seq, Layout::default())?;
