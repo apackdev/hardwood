@@ -129,6 +129,10 @@ mod unwinds;
 mod vouched;
 #[path = "walked.rs"]
 mod walked;
+// How often a write is weighed is a count a build with checks keeps (`Db::weighings`).
+#[cfg(debug_assertions)]
+#[path = "weighed.rs"]
+mod weighed;
 #[path = "whole.rs"]
 mod whole;
 #[path = "young.rs"]

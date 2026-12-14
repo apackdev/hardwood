@@ -13,6 +13,14 @@ impl<F: File> Db<F> {
         }
     }
 
+    /// A leaf that holds nothing, made in the write that is open for a tree that has none: what it is in memory is
+    /// brought into the write, as a page read is.
+    fn leaf_made(&mut self) -> Node {
+        let leaf = self.empty_leaf();
+        self.brought += in_memory(&leaf, self.store.page_size());
+        leaf
+    }
+
     /// Change a node that is in memory, reading it there first if it is a page. Whether the key was there.
     pub(super) fn change(
         &mut self,
@@ -62,6 +70,9 @@ impl<F: File> Db<F> {
                         (Err(at), Some(value)) => rows.insert(at, (key.to_vec(), value)),
                         (Err(_), None) => {}
                     }
+                    // Rows are whole keys, where a page has what they share once: what they are more in memory
+                    // than the leaf was is brought.
+                    self.brought += bytes_of(&rows).saturating_sub(held);
                     *node = Node::Leaf(Rc::new(rows), read.clone());
                 }
                 Ok(place.found())
@@ -69,6 +80,15 @@ impl<F: File> Db<F> {
             Node::Leaf(rows, _) => {
                 let found = rows.binary_search_by(|(held, _)| held.as_slice().cmp(key));
                 let value = with(self, found.ok().map(|at| &rows[at].1))?;
+                // What the row is more in memory than it was is brought, as a leaf held as bytes brings what it
+                // grows by: a value appended to in pages of its own has its last page in memory, where it had none.
+                if let Some(value) = &value {
+                    let (key_bytes, was) = match found {
+                        Ok(at) => (0, rows[at].1.in_memory()),
+                        Err(_) => (key.len(), 0),
+                    };
+                    self.brought += key_bytes + value.in_memory().saturating_sub(was);
+                }
                 // What is shared with a mark is copied here, the first time it is changed after the mark.
                 let rows = Rc::make_mut(rows);
                 let after = match found {
@@ -89,8 +109,11 @@ impl<F: File> Db<F> {
             Node::Branch(entries, _) => {
                 let entries = Rc::make_mut(entries);
                 if entries.is_empty() {
-                    // Everything under it was cut out. What is put goes into a way down made for it.
-                    entries.push((Sep::Own(Vec::new()), self.nothing(level - 1)));
+                    // Everything under it was cut out. What is put goes into a way down made for it, which is
+                    // brought into the write as what is read is.
+                    let made = self.nothing(level - 1);
+                    self.brought += in_memory(&made, self.store.page_size());
+                    entries.push((Sep::Own(Vec::new()), made));
                 }
                 let at = Self::under(entries, key);
                 self.change_with(&mut entries[at].1, level - 1, key, reads, with)
@@ -203,8 +226,11 @@ impl<F: File> Db<F> {
             *node = self.load_noted(child, level)?;
         }
         // A cut changes a leaf's rows as a whole.
-        if let Node::Laid(..) = node {
+        if let Node::Laid(laid, _) = node {
+            let held = laid.bytes();
             *node = node.clone().by_rows();
+            // Rows are whole keys, where a page has what they share once: what they are more in memory is brought.
+            self.brought += in_memory(node, self.store.page_size()).saturating_sub(held);
         }
         match node {
             Node::Page(_) | Node::Laid(..) => unreachable!("it was read into memory, as rows"),
@@ -382,19 +408,41 @@ impl<F: File> Db<F> {
         self.hold_to_bound();
     }
 
-    /// Hold the write that is open to its bound, once enough has been brought in to be worth the count.
+    /// Hold the write that is open to its bound, once enough has been brought in to be worth the count, and only if
+    /// what it has could be past the bound.
     fn hold_to_bound(&mut self) {
         // Counting is a walk of every row the write has, so it waits for an eighth of the bound to be brought in, or
-        // a page: it is then a few steps for each row brought, and what the write has passes the bound by that and
-        // by what one operation brings, and no more.
+        // a page: what the write has passes the bound by that and by what one operation brings, and no more.
         let page = self.store.page_size();
-        if self.brought >= (self.bound.saturating_mul(page) / 8).max(page) {
-            self.brought = 0;
-            if self.held_pages() > self.bound {
-                // A spill is for memory: one the system refuses leaves the write as it was, to try again.
-                let _ = self.spill_write();
-            }
+        if self.brought < (self.bound.saturating_mul(page) / 8).max(page) {
+            return;
         }
+        // What it has is no more than it had when it was last counted and what has been brought in since: every
+        // byte a write comes to have in memory is counted where it is brought. So a write those two do not take
+        // past the bound is not past it, and is not walked to see (W36).
+        if let Some(weighed) = self.weighed
+            && weighed.saturating_mul(page).saturating_add(self.brought) <= self.bound.saturating_mul(page)
+        {
+            debug_assert!(
+                self.held_pages() <= weighed + self.brought.div_ceil(page),
+                "a write last counted at {weighed} pages has {} with {} bytes brought since",
+                self.held_pages(),
+                self.brought
+            );
+            return;
+        }
+        self.brought = 0;
+        #[cfg(debug_assertions)]
+        {
+            self.weighings += 1;
+        }
+        let mut held = self.held_pages();
+        // A spill is for memory: one the system refuses leaves the write as it was, to try again. One made leaves
+        // its trees as pages, and counting those is a step for each tree.
+        if held > self.bound && self.spill_write().is_ok() {
+            held = self.held_pages();
+        }
+        self.weighed = Some(held);
     }
 
     /// How many pages what the write that is open has in memory would fill: none outside one. For a check of the
@@ -635,7 +683,7 @@ impl<F: File> Db<F> {
             let height = held.height.max(1);
             let mut root = match held.root.take() {
                 Some(root) => root,
-                None => db.empty_leaf(),
+                None => db.leaf_made(),
             };
             // Nothing is changed until the leaf is reached, and a page read on the way is the page it was.
             let was = db.change(&mut root, height, key, Some(Value::brought(value.clone())));
@@ -679,7 +727,7 @@ impl<F: File> Db<F> {
             let (height, layout) = (held.height.max(1), held.layout);
             let mut root = match held.root.take() {
                 Some(root) => root,
-                None => db.empty_leaf(),
+                None => db.leaf_made(),
             };
             let was = db.change_with(&mut root, height, key, true, |db, was| {
                 let value = db.grown(was, bytes)?;
@@ -823,7 +871,7 @@ impl<F: File> Db<F> {
             let height = held.height.max(1);
             let mut root = match held.root.take() {
                 Some(root) => root,
-                None => db.empty_leaf(),
+                None => db.leaf_made(),
             };
             let was = db.change(&mut root, height, key, Some(Value::There(value)));
             (held.root, held.height) = (Some(root), height);
@@ -894,7 +942,7 @@ impl<F: File> Db<F> {
             let height = held.height.max(1);
             let mut root = match held.root.take() {
                 Some(root) => root,
-                None => db.empty_leaf(),
+                None => db.leaf_made(),
             };
             let was = db.change(&mut root, height, &epoch.to_be_bytes(), Some(Value::Here(value[..].into())));
             (held.root, held.height) = (Some(root), height);
@@ -975,6 +1023,8 @@ impl<F: File> Db<F> {
         write.marks.truncate(mark);
         let Mark { trees, done, spilled, read, passed } = write.marks.pop().unwrap_or_default();
         write.trees = trees;
+        // What it has now is what it had at the mark, which no count since says: it is counted at its next look.
+        self.weighed = None;
         write.done.truncate(done);
         write.latest.clear();
         // A mark's trees are in memory and reach nothing spilled after it: that is free now.
