@@ -1866,6 +1866,36 @@ kept with no lease, is the kernel as it was, and only a count tells it. Two live
 - *Room for any number of changes is kept*: no case had a write longer than the bound. The count case now has
   one, and the mark after it asks for room again.
 
+**W47, tried and not kept: a leaf written from where it lies, under a header beside it.** A commit copies each
+leaf it writes, the page whole into room asked for, to write sixteen bytes of header into the copy. By the profile
+of this piece's build that copy and its room were 2.4 and about 1.5 parts in 100 of a reply appended to. W47 made
+the header beside the page and gave the file the page as two parts, the header and the rest as it lies, by the
+call W43 made. Written before (`dfc0545b`): the commit of five hundred leaves asks 5,590 to 5,612 times for
+3,270,000 to 3,330,000 bytes where 6,104 for 5,348,065; and cycles fewer in 100, a step 1 to 1.8, a reply as the
+app writes one 1.8 to 3, a reply appended to 3 to 4.5.
+
+| | Written | Read, cycles | Read, instructions |
+| --- | --- | --- | --- |
+| The count | 5,590 to 5,612 asks, 3.27 to 3.33 MB | 5,604 asks, 3,319,745 bytes | |
+| A step | 1 to 1.8 | 0.4 more | 0.5 fewer |
+| A reply as the app writes one | 1.8 to 3 | the same | 0.6 fewer |
+| A reply appended to | 3 to 4.5 | 0.1 more | 0.9 fewer |
+
+The count is as written and the time is not there. A profile of W47's build beside this one's says where it went,
+of a reply appended to, in 100 of the door's time: the build 16.0 then 13.7, so the copy and its room are gone;
+the page's sum 4.9 then 6.9; the system's write of the runs 9.8 then 11.4. The copy was where a leaf's bytes were
+brought near the processor at commit, some two microseconds a page, and the sum, taken next over the copy, found
+them there. With no copy the sum brings them. And a page given to the system as two parts costs it more than as
+one: of a step and of the app's reply, where most pages are written alone, a leaf alone went by `pwritev` with two
+parts where it went by `pwrite`, and the two calls together are 24.0 then 23.8 and 20.2 then 22.7.
+
+What I had wrong: I read the samples under the copy as the copy's cost. What a commit owes for a leaf is to read
+its bytes once for the sum and to hand them to the system once, and whichever comes first pays for bringing them.
+The copy came first. `build.rs`, `laid.rs`, `store.rs` and the format are as they were; the branch is
+`kernel/leaf-where-it-lies`, not opened. What the two profiles agree on is the room: filling a room asked for
+(2.3 to 3.3), giving rooms back (3.4), and the allocator's slow path, all of page-sized rooms asked for and let
+go every flush. That is the next trial.
+
 **W45 read again in the same run**, against W43: 1.0, 2.6 and 0.4 fewer cycles for a step, the app's reply and a
 reply appended to (0.9, 2.4 and 1.2 the first time), on 0.4, 3.5 and -0.2 fewer instructions. The reply it is
 for holds. A step reads one in a hundred fewer both times, which I did not write and have not found the reason
