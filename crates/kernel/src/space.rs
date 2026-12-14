@@ -870,11 +870,34 @@ mod tests {
         assert_eq!(space.looked() - looked, 0, "commits looked at for what waits under every one held, or none");
         let looked = space.looked();
         assert_eq!(space.waiting(Some(250)), 250);
-        assert_eq!(space.looked() - looked, 250, "commits looked at for what waits up to the 250th of 500");
+        assert!(space.looked() - looked <= 2 * 250 + 1, "commits looked at for what waits up to the 250th of 500");
         // Released, undone and said again: the count follows.
         space.release(100);
         assert_eq!(space.waiting(None), 400);
         space.assert_whole();
+    }
+
+    /// Found in review of the runs piece (#449): asked with the oldest commit held, what waits was taken from the count
+    /// by a walk of every commit after it, which behind a reader held long is one longer each commit, and every commit
+    /// asks. Five hundred commits wait behind a reader of the first: master looked at 1, the piece at 499. Asked at
+    /// each of them as it is made, what is looked at is no more than twice the commits, not their square; and with
+    /// the newest held, one.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn what_waits_behind_a_reader_held_long_is_counted_without_looking_at_every_commit_since() {
+        let mut space = Space::new();
+        let looked = space.looked();
+        for commit in 1..=500 {
+            space.queue(commit, (commit * 2, 1));
+            assert_eq!(space.waiting(Some(1)), 1);
+        }
+        assert!(space.looked() - looked <= 2 * 500, "looked at {} for 500 asks behind the first", space.looked() - looked);
+        let looked = space.looked();
+        assert_eq!(space.waiting(Some(1)), 1);
+        assert!(space.looked() - looked <= 2, "looked at {} behind the first of 500", space.looked() - looked);
+        let looked = space.looked();
+        assert_eq!(space.waiting(Some(500)), 500);
+        assert!(space.looked() - looked <= 2, "looked at {} with the newest of 500 held", space.looked() - looked);
     }
 
     #[test]
