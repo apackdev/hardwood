@@ -82,9 +82,13 @@ fn by_instruction(before: u32, input: &[u8]) -> u32 {
     let mut crc = !before;
     let (eights, rest) = input.as_chunks::<8>();
     for eight in eights {
+        #[cfg(test)]
+        tests::STEPS.with(|steps| steps.set(steps.get() + 1));
         crc = __crc32cd(crc, u64::from_le_bytes(*eight));
     }
     for byte in rest {
+        #[cfg(test)]
+        tests::STEPS.with(|steps| steps.set(steps.get() + 1));
         crc = __crc32cb(crc, *byte);
     }
     !crc
@@ -99,10 +103,14 @@ fn by_instruction(before: u32, input: &[u8]) -> u32 {
     let mut crc = !before;
     let (eights, rest) = input.as_chunks::<8>();
     for eight in eights {
+        #[cfg(test)]
+        tests::STEPS.with(|steps| steps.set(steps.get() + 1));
         // The instruction's sum is 32 bits in a 64-bit register, the upper half zero going in and coming out.
         crc = _mm_crc32_u64(u64::from(crc), u64::from_le_bytes(*eight)) as u32;
     }
     for byte in rest {
+        #[cfg(test)]
+        tests::STEPS.with(|steps| steps.set(steps.get() + 1));
         crc = _mm_crc32_u8(crc, *byte);
     }
     !crc
@@ -116,10 +124,20 @@ mod tests {
 
     use super::{Instruction, crc32c};
 
+    /// The steps the instruction took for `sums`, each waiting for the one before.
+    fn steps(sums: impl FnOnce()) -> u64 {
+        let before = STEPS.with(Cell::get);
+        sums();
+        STEPS.with(Cell::get) - before
+    }
+
     thread_local! {
         /// How many sums the instruction has taken on this thread, which is this test's: nothing a sum says
         /// tells which took it.
         pub(super) static TAKEN: Cell<u64> = const { Cell::new(0) };
+        /// How many steps the instruction's sums have taken on this thread, each waiting for the one before: a
+        /// step of three words at once is one, a word alone is one, and so is a byte.
+        pub(super) static STEPS: Cell<u64> = const { Cell::new(0) };
     }
 
     /// Bytes that are the same on every run.
@@ -184,6 +202,40 @@ mod tests {
             assert_eq!(crc32c(crc32c(0, first), rest), whole, "split at {split}");
             assert_eq!(crc32c(hash::crc32c(0, first), rest), whole, "the format's carried on here, at {split}");
             assert_eq!(hash::crc32c(crc32c(0, first), rest), whole, "this one carried on there, at {split}");
+        }
+    }
+
+    /// A page is summed three words at a step. The instruction answers three cycles after it is asked and a
+    /// processor begins one every cycle, so a sum whose every word waits for the word before is three cycles a word
+    /// with two in three of the processor idle. The 4,088 bytes after the four that carry a page's sum are three
+    /// runs of 170 words and a word: 171 steps, and not 511. The four bytes before and the four of zeros in their
+    /// place are a byte at a step.
+    #[test]
+    fn a_page_is_summed_three_words_at_a_step() {
+        if Instruction::here().is_none() {
+            return;
+        }
+        let page = bytes(0x9A6E, 4096);
+        let mut sum = 0;
+        let taken = steps(|| sum = crc32c(crc32c(crc32c(0, &page[..4]), &[0; 4]), &page[8..]));
+        assert_eq!(sum, hash::crc32c(hash::crc32c(hash::crc32c(0, &page[..4]), &[0; 4]), &page[8..]));
+        assert_eq!(taken, 4 + 4 + 170 + 1);
+        // A page of 16 KiB: twelve runs and seven words.
+        let page = bytes(0x9A6F, 16384);
+        assert_eq!(steps(|| _ = crc32c(0, &page[8..])), 4 * 170 + 7);
+    }
+
+    /// Whatever is long enough to be three runs is taken three words at a step: an input's steps are a third of
+    /// its words, and what three of the shortest run leave over, which is under 48 words and 7 bytes.
+    #[test]
+    fn every_length_is_summed_in_a_third_of_its_words_and_what_three_short_runs_leave() {
+        if Instruction::here().is_none() {
+            return;
+        }
+        let bytes = bytes(0x57E9, 3 * 4096 + 9);
+        for len in 0..=bytes.len() {
+            let taken = steps(|| _ = crc32c(0, &bytes[..len])) as usize;
+            assert!(taken <= len / 24 + 47 + 7, "{len} bytes took {taken} steps");
         }
     }
 
