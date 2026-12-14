@@ -2,6 +2,10 @@
 //! has in memory, so a write is weighed only when what it has could be past the bound: no more than it had when it
 //! was last weighed and what has been brought in since.
 
+use std::ops::Bound;
+
+use hardwood_format::PageNumber;
+use hardwood_format::leaf::Spill;
 use hardwood_kernel::tree::{At, Db};
 use hardwood_sim::Sim;
 
@@ -10,6 +14,8 @@ const PAGE: u32 = 4096;
 /// The bound the cases set, in pages: a write is let bring an eighth of it between two looks at what it has.
 const BOUND: usize = 64;
 const ROWS: usize = 20_000;
+
+const ALL: (Bound<Vec<u8>>, Bound<Vec<u8>>) = (Bound::Unbounded, Bound::Unbounded);
 
 fn key(n: usize) -> Vec<u8> {
     format!("row/{n:06}").into_bytes()
@@ -27,12 +33,16 @@ fn grown() -> Db<Sim> {
     for from in (0..ROWS).step_by(5_000) {
         commit(&mut db, |db| {
             for n in from..from + 5_000 {
-                db.put(b"t", &key(n), &[n as u8; 100]).expect("a write is open");
+                put(db, b"t", &key(n), &[n as u8; 100]);
             }
         });
     }
     db.set_bound(BOUND);
     db
+}
+
+fn put(db: &mut Db<Sim>, tree: &[u8], key: &[u8], value: &[u8]) {
+    db.put(tree, key, value).expect("a write is open");
 }
 
 /// Change the `n`th of rows a hundred apart, which is a row of a leaf no other of them is in: the leaf is brought
@@ -134,4 +144,128 @@ fn a_write_gone_back_to_a_mark_is_weighed_anew() {
         };
         assert_eq!(changed(&mut db, n), Some(vec![with; 100]), "row {n}");
     }
+}
+
+/// A key of 496 bytes, all but its last six shared with every other: a leaf of such keys has what they share once,
+/// and as rows has it once a row, some four times the page.
+fn long_key(n: usize) -> Vec<u8> {
+    let mut key = vec![b'k'; 490];
+    key.extend(format!("{n:06}").into_bytes());
+    key
+}
+
+/// What a write has in memory at the most over `steps`, looked at after each.
+fn most(db: &mut Db<Sim>, steps: impl IntoIterator<Item = usize>, mut step: impl FnMut(&mut Db<Sim>, usize)) -> usize {
+    let mut most = 0;
+    for n in steps {
+        step(db, n);
+        most = most.max(db.held_pages());
+    }
+    most
+}
+
+/// Each place a write comes to have more in memory counts it as brought, or the write is let past its bound unseen.
+/// The five cases from here are those places, one each. A build with checks stops at the first look that is left
+/// out with more in memory than was counted, and any build has the write past its bound.
+///
+/// A tree made in a write is a leaf laid for it, a page: two hundred trees of a row each are held to the bound.
+#[test]
+fn a_leaf_made_for_a_tree_that_has_none_is_brought() {
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    db.set_bound(BOUND);
+    db.begin().expect("no write is open");
+    let most = most(&mut db, 0..200, |db, n| {
+        assert_eq!(db.put(format!("tree/{n:03}").as_bytes(), b"k", b"v"), Ok(false));
+    });
+    assert!(!db.spilled_pages().is_empty(), "it spilled");
+    assert!(most <= BOUND + BOUND / 8 + 2, "it had {most} pages in memory at the most, under a bound of {BOUND}");
+    db.commit().expect("it is committed");
+    assert_eq!(db.get(At::Newest, b"tree/199", b"k"), Ok(Some(b"v".to_vec())));
+}
+
+/// A tree of more than a leaf with everything cut out of it by a range is a branch of nothing, and a put into it
+/// makes a way down, a page for each level: a hundred such trees are held to the bound. The range is from the key
+/// of no bytes on, which is every key: a range with no bounds at all takes the tree's root away and reads nothing.
+#[test]
+fn a_way_down_made_under_a_branch_cut_empty_is_brought() {
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    let tree = |n: usize| format!("tree/{n:03}").into_bytes();
+    for from in (0..100).step_by(10) {
+        commit(&mut db, |db| {
+            for n in from..from + 10 {
+                (0..80).for_each(|row| put(db, &tree(n), &key(row), &[row as u8; 100]));
+            }
+        });
+    }
+    db.set_bound(BOUND);
+    db.begin().expect("no write is open");
+    let most = most(&mut db, 0..100, |db, n| {
+        assert_eq!(db.delete_range(&tree(n), &(Bound::Included(Vec::new()), Bound::Unbounded)), Ok(80));
+        assert_eq!(db.put(&tree(n), b"k", b"v"), Ok(false));
+    });
+    assert!(!db.spilled_pages().is_empty(), "it spilled");
+    assert!(most <= BOUND + BOUND / 8 + 3, "it had {most} pages in memory at the most, under a bound of {BOUND}");
+    db.commit().expect("it is committed");
+    assert_eq!(db.count(At::Newest, &tree(99), &ALL), Ok(1));
+}
+
+/// A value a cell could hold, linked as one that lies elsewhere, is a row no leaf holds, and its leaf is held as
+/// rows from then on (its commit is refused): rows are whole keys, here some four pages of them where the leaf was
+/// one, and the write is weighed as having them.
+#[test]
+fn a_leaf_turned_into_rows_by_a_change_is_brought_as_its_rows() {
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    commit(&mut db, |db| {
+        (0..25).for_each(|n| put(db, b"t", &long_key(n), &[n as u8; 100]));
+    });
+    db.set_bound(8);
+    db.begin().expect("no write is open");
+    let short = Spill { len: 100, page: PageNumber::new(9).expect("not page 0"), hash: [7; 16], head: false };
+    assert_eq!(db.link(b"t", &long_key(3), short), Ok(true));
+    assert_eq!(db.held_pages(), 4, "twenty-five rows of 596 bytes and more");
+    // Its next look is at the next thing it does.
+    assert_eq!(db.put(b"u", b"k", b"v"), Ok(false));
+    assert_eq!(db.weighings(), 0, "five pages, under a bound of 8");
+}
+
+/// A value in pages of its own, appended to in a leaf held as rows, has its last page in memory where it had
+/// nothing: forty of them appended to are held to the bound.
+#[test]
+fn a_value_come_to_be_more_in_memory_in_a_leaf_held_as_rows_is_brought() {
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    db.write_by_rows(true);
+    commit(&mut db, |db| {
+        (0..40).for_each(|n| put(db, b"t", &key(n), &vec![n as u8; 6_000]));
+    });
+    db.set_bound(8);
+    db.begin().expect("no write is open");
+    let most = most(&mut db, 0..40, |db, n| assert_eq!(db.append(b"t", &key(n), b"x"), Ok(true)));
+    assert!(!db.spilled_pages().is_empty(), "it spilled");
+    assert!(most <= 8 + 1 + 2, "it had {most} pages in memory at the most, under a bound of 8");
+    db.commit().expect("it is committed");
+    let mut whole = vec![39; 6_000];
+    whole.push(b'x');
+    assert_eq!(db.get(At::Newest, b"t", &key(39)), Ok(Some(whole)));
+}
+
+/// A leaf a write holds as its page's bytes is turned into rows where a range is cut from it: whole keys, some four
+/// pages where the leaf was one. Thirty leaves put into and then cut from are held to the bound.
+#[test]
+fn a_leaf_turned_into_rows_by_a_cut_is_brought_as_its_rows() {
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    commit(&mut db, |db| {
+        (0..1_000).for_each(|n| put(db, b"t", &long_key(n), &[n as u8; 100]));
+    });
+    db.set_bound(BOUND);
+    db.begin().expect("no write is open");
+    // Rows thirty apart are a leaf apart or nearly: one changed, and the row after it cut out.
+    let most = most(&mut db, 0..30, |db, n| {
+        assert_eq!(db.put(b"t", &long_key(n * 30), &[0; 100]), Ok(true));
+        let one = (Bound::Included(long_key(n * 30 + 1)), Bound::Included(long_key(n * 30 + 1)));
+        assert_eq!(db.delete_range(b"t", &one), Ok(1));
+    });
+    assert!(!db.spilled_pages().is_empty(), "it spilled");
+    assert!(most <= BOUND + BOUND / 8 + 5, "it had {most} pages in memory at the most, under a bound of {BOUND}");
+    db.commit().expect("it is committed");
+    assert_eq!(db.count(At::Newest, b"t", &ALL), Ok(970));
 }
