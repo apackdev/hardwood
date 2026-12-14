@@ -40,6 +40,7 @@ struct Asked;
 thread_local! {
     static ASKS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static ROOMS: Cell<u64> = const { Cell::new(0) };
+    static MOST: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Whether an ask is for a page's room: a page's bytes, and no more beside them than a count of who holds them.
@@ -52,6 +53,7 @@ fn is_a_page_s(size: usize) -> bool {
 unsafe impl GlobalAlloc for Asked {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let _ = ASKS.try_with(|asks| asks.set((asks.get().0 + 1, asks.get().1 + layout.size() as u64)));
+        let _ = MOST.try_with(|most| most.set(most.get().max(layout.size() as u64)));
         if is_a_page_s(layout.size()) {
             let _ = ROOMS.try_with(|rooms| rooms.set(rooms.get() + 1));
         }
@@ -66,6 +68,7 @@ unsafe impl GlobalAlloc for Asked {
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let _ = ASKS.try_with(|asks| asks.set((asks.get().0 + 1, asks.get().1 + size as u64)));
+        let _ = MOST.try_with(|most| most.set(most.get().max(size as u64)));
         if is_a_page_s(size) {
             let _ = ROOMS.try_with(|rooms| rooms.set(rooms.get() + 1));
         }
@@ -80,6 +83,11 @@ static ALLOCATOR: Asked = Asked;
 /// How many times this thread has asked the allocator, and for how many bytes.
 fn asks() -> (u64, u64) {
     ASKS.with(Cell::get)
+}
+
+/// The most bytes this thread has asked the allocator for at once since it last asked this, which forgets it.
+fn most_asked_at_once() -> u64 {
+    MOST.with(|most| most.replace(0))
 }
 
 /// How many times this thread has asked the allocator for a page's room.
@@ -235,6 +243,16 @@ impl File for Tallied {
             self.counts.to_data.fetch_add(bytes.len() as u64, Relaxed);
         }
         self.asking_mut(|handle| handle.write(at, bytes))
+    }
+
+    fn write_parts(&mut self, at: u64, parts: &[&[u8]]) -> Result<(), Fault> {
+        let bytes = parts.iter().map(|part| part.len() as u64).sum::<u64>();
+        self.counts.writes.fetch_add(1, Relaxed);
+        self.counts.bytes.fetch_add(bytes, Relaxed);
+        if self.data {
+            self.counts.to_data.fetch_add(bytes, Relaxed);
+        }
+        self.asking_mut(|handle| handle.write_parts(at, parts))
     }
 
     fn grow(&mut self, len: u64) -> Result<(), Fault> {
@@ -838,6 +856,37 @@ fn a_branch_copied_after_a_savepoint_asks_for_no_numbers_of_its_own() {
     // 190 to 203 more. Read: 196 more, nine branches copied, in either build.
     assert_eq!((each[0], each[2]), (120, 120), "{each:?}");
     assert_eq!((each[1], each[3]), (316, 316), "{each:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run of pages is written from where its pages lie (W43). A commit asked for room as long as each run of pages
+/// it wrote, copied every page of the run there and wrote that: a third copy of each page in memory, and an ask
+/// as long as the run.
+///
+/// Five hundred leaves of a tree, a row of each put over, in one write: the commit writes them and the branches
+/// over them, some two megabytes, to the end of a file with nothing free in it.
+#[test]
+fn a_run_of_pages_is_written_from_where_they_lie() {
+    let dir = fresh("counted-run-where-it-lies");
+    let counts = Arc::new(Counts::default());
+    let directory = Directory::open(&dir).expect("it is there").without_sync();
+    let system = Counted { directory, counts: Arc::clone(&counts) };
+    let mut hold = Hold::make(system, PAGE, WHICH, LEAST, 1).expect("it is made");
+    hold.transact(|db| (0..20_000).try_for_each(|n| db.put(b"t", &key(n), &[7; 100]).map(|_| ()))).expect("it loads");
+    let (was, wrote, _) = (asks(), counts.read(), most_asked_at_once());
+    hold.transact(|db| (0..20_000).step_by(40).try_for_each(|n| db.put(b"t", &key(n), &[1; 100]).map(|_| ())))
+        .expect("it is committed");
+    let (asked, most, written) = (asks().1 - was.1, most_asked_at_once(), counts.read());
+    let (to_data, calls) = (written.to_data - wrote.to_data, written.writes - wrote.writes);
+    // 512 pages in one run, one call for them and one for the journal's record, before and after.
+    assert_eq!((to_data, calls), (512 * u64::from(PAGE), 2), "what the commit wrote, and in how many calls");
+    // As it is, one ask is of the run's two megabytes, and a build without checks asks for 7,438,817 bytes in all.
+    // Written before the change: no ask of a quarter of the run, and 2,097,152 bytes fewer, 5,341,665 and what
+    // saying where 512 pages lie takes, under 5,360,000.
+    assert!(most < to_data / 4, "{most} bytes asked for at once, for a run of {to_data}");
+    if !cfg!(debug_assertions) {
+        assert!((5_300_000..5_360_000).contains(&asked), "{asked} bytes asked for");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
