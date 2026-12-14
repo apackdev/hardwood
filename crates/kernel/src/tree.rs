@@ -3291,30 +3291,57 @@ mod tests {
 
     /// A branch held as its page that comes first under its parent once all before it hold nothing is fenced anew as
     /// one read entry by entry is: its first child, a branch the write did not read, is read in and written again to
-    /// hold the fence, and so on down (W39).
+    /// hold the fence, and so on down (W39). Of a tall tree whose separators lie whole in their pages, which those of
+    /// [`tall`] do not: a branch of that tree is never held as its page. Each key is a prefix as long as a page takes
+    /// and nearly as much again, so a branch holds few.
     #[test]
     #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
     fn a_branch_held_as_its_page_that_comes_first_and_the_branches_down_its_first_entries_hold_the_fence() {
-        for depth in 1..=3 {
-            let mut db = tall();
-            let height = root_entries(&mut db).1;
-            let (entries, level) = first_down(&mut db, depth);
-            assert!(entries.len() > 1 && level >= 3, "{depth}: a branch of two entries or more, over branches");
-            let Node::Page(second) = &entries[1].1 else { panic!("a branch read has pages under it") };
-            let (under, _) = entries_of(&mut db, &second.child, level);
-            assert!(under.len() > 1, "{depth}: a branch of two entries or more");
-            // A key under the second entry of the branch's second child: the write reads that child, and not its
-            // first.
-            let within = (0..40_000).map(long).find(|key| key[..] >= under[1].0[..]).expect("a key is under it");
-            db.begin().expect("it begins");
-            assert_eq!(db.put(b"t", &within, &[9; 8]), Ok(true));
-            let first = (0..40_000).map(long).filter(|key| key[..] < entries[1].0[..]);
-            first.for_each(|key| assert_eq!(db.delete(b"t", &key), Ok(true)));
-            db.commit().expect("it is committed");
-            assert_eq!(root_entries(&mut db).1, height, "{depth}: the root did not give way");
-            assert!(fenced_down(&mut db) >= 5, "{depth}");
-            assert_eq!(db.get(At::Newest, b"t", &within), Ok(Some(vec![9; 8])));
+        let key = |n: u32| [vec![0x41; 1008], n.to_be_bytes().to_vec()].concat();
+        const KEYS: u32 = 12_000;
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        for n in 0..KEYS {
+            db.put(b"t", &key(n), &[7; 8]).expect("it is put");
         }
+        db.commit().expect("it is committed");
+        // The first branch down the first entries that has three entries or more: with its first child holding
+        // nothing it does not give way, were it the root.
+        let (height, mut depth) = (root_entries(&mut db).1, 0);
+        let (mut entries, mut level) = first_down(&mut db, depth);
+        while entries.len() < 3 && level > 3 {
+            depth += 1;
+            (entries, level) = first_down(&mut db, depth);
+        }
+        assert!(entries.len() > 2 && level >= 3, "a branch of three entries or more, over branches of branches");
+        let Node::Page(second) = &entries[1].1 else { panic!("a branch read has pages under it") };
+        let (under, _) = entries_of(&mut db, &second.child, level);
+        assert!(under.len() > 1, "a branch of two entries or more");
+        // A key under the second entry of the branch's second child: the write reads that child, and not its first.
+        let within = (0..KEYS).map(key).find(|key| key[..] >= under[1].0[..]).expect("a key is under it");
+        db.begin().expect("it begins");
+        assert_eq!(db.put(b"t", &within, &[9; 8]), Ok(true));
+        let write = db.write.as_ref().expect("a write is open");
+        let held = write.trees.get(&b"t"[..]).and_then(Option::as_ref).expect("the write has the tree");
+        // The branches down the first entries are under a fence of no bytes, which shares no prefix with their other
+        // separators: those go on elsewhere, and the branch is held entry by entry. Its second child is its page.
+        let child = |node: &'_ Node, nth: usize| match node {
+            Node::Branch(entries, _) => entries[nth].1.clone(),
+            Node::Over(over, _) => over.at(nth).expect("the write read the child").clone(),
+            _ => panic!("the write has a branch there"),
+        };
+        let mut branch = held.root.clone().expect("it has a root");
+        for _ in 0..depth {
+            branch = child(&branch, 0);
+        }
+        assert!(matches!(child(&branch, 1), Node::Over(..)), "the second child, which the write read, is its page");
+        let first = (0..KEYS).map(key).filter(|key| key[..] < entries[1].0[..]);
+        first.for_each(|key| assert_eq!(db.delete(b"t", &key), Ok(true)));
+        db.commit().expect("it is committed");
+        assert_eq!(root_entries(&mut db).1, height, "the root did not give way");
+        assert!(fenced_down(&mut db) >= 3);
+        assert_eq!(db.get(At::Newest, b"t", &within), Ok(Some(vec![9; 8])));
+        assert_eq!(db.count(At::Newest, b"t", &(Bound::Unbounded, Bound::Unbounded)).map(|rows| rows > 0), Ok(true));
     }
 
     /// A root of two entries is one of more than one: with a row put over under it, it stands, written over at the
