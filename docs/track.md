@@ -2484,6 +2484,75 @@ of a point read on this format, with the pages above the leaf kept and the leaf 
 | R9 | A scan that allocates nothing for a row | A scan toward 2 to 3 ms |
 | R10 | The whole program optimised together | Read after the rest; nothing on the door as it stands |
 
+### W37. A leaf a write changes is copied into memory once, and a page read takes the room of one let go of
+
+**2026-12-14, by the measurer.** Two changes to what reading a page into memory costs beside the copy of it, from
+the profiles of the three rows with nothing synced. In a reply as the app writes one, reading pages is 8.6 parts
+in 100 (1,542 of 17,971 samples): the sum 3.1, the copy out of the file 2.1, and filling the page's room with
+zeros before the copy 1.4. Under a leaf's first change is a second copy of the page, at most 0.8 (147 samples).
+
+- **A leaf the open write reads to change is the write's from there.** The page was shared with what the reader
+  keeps, so the write's first change of it copied all of it (`Rc::make_mut` under `Laid::change`): a room asked
+  for and 4 KiB copied, for every leaf a write changes. What is kept now lets go of the page as the write takes
+  it (`Db::taken_out`), and the change is made where the page lies. The page is one the commit stops using, so
+  what was kept of it was read by nothing after: it held one of the 256 places a leaf has until it was pushed out.
+- **Not for a commit's own build.** A commit loads the catalog's leaf once to count its pages and once to write
+  them, and the second finds it kept. Taken out there, the leaf was copied out of the file once more a commit:
+  four cases of `counted.rs` refused that in a trial, and it is taken out only while a write is open.
+- **A page read takes the room of the last page let go of.** A page pushed out of what is kept, replaced in it or
+  forgotten, that nothing else holds, leaves its room to the next page read (`Kept::room`): no room is asked for
+  and none is filled with zeros. The copy out of the file writes all of it or fails
+  ([`File::copy_out`](../crates/kernel/src/system.rs)), and a read that fails drops the room. Where none was let
+  go of, or it is of another size, room is asked for and filled as before. A build with checks fills the room
+  given on with a byte no page is made of.
+- **What it costs.** A reader of an earlier commit that reads the leaf again while the write is open copies it
+  from the file, without summing it, where it found it kept. And a build with checks copies each leaf a write
+  read to change once more: its check of what the write noted of a page against what the page names (W6) read
+  what was kept.
+
+**Written before it** (`ac36cb33`, by a count of how often the allocator is asked for a page's room,
+`crates/sys/tests/counted.rs`): five hundred leaves got and then put to in one write ask for 500 to 540 rooms,
+where they asked for 1,011; six hundred leaves read whole with 256 kept ask for 257 to 280, where they asked for
+550. Cycles: a reply as the app writes one 1 to 2.5 parts in 100 fewer, a step 0.3 to 1; and, in `c10a571c`
+before the run, a reply appended to 1.5 to 3 fewer, and instructions 0.3 to 1 part fewer for each reply and 0.1
+to 0.5 for a step. Time: not told from none on one machine.
+
+**Read:** 510 rooms and 266, in both builds. Five hundred leaves a write is the first to read, put to with no get
+before: 500 to 540 as well.
+
+**Read in cycles and instructions** (2026-12-14: five builds loaded at once and timed by turns, each block kept
+with the instructions retired and the cycles its side ran; this piece against the build before it, which has W32
+to W36; the run is described under W32 and W33):
+
+| Row | Read of | Before, median | With W37 | Time shorter by, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 704.8 µs | 696.5 µs | Not told from none: 1.2 by the medians, 0.7 longer by pairs | 0.7 | 1.5 | Instructions 0.1 to 0.5; cycles 0.3 to 1 |
+| A reply as the app writes one | 50 replies a side | 434.39 ms | 424.78 ms | 2.2 by the medians; 2.5 block against block | 1.0 | 2.7 | Instructions 0.3 to 1; cycles 1 to 2.5 |
+| A reply appended to | 20 replies a side | 7.799 s | 7.569 s | 3.0 by the medians; 3.2 by pairs, give or take 0.3 | 1.25 | 2.7 | Instructions 0.3 to 1; cycles 1.5 to 3 |
+| The load | Once a side | 1,279 s | 1,263 s | Five loading at once | 0.4 | 1.3 | Cycles 0.5 to 2 |
+
+- **The cycles are as written, at the top of it or a little over.** One process of each build was read, and
+  processes of one program differ by half a part to a part in cycles on a row (three of each, at the small shape,
+  read after this run): so 2.7 parts is read, and 2.5 against 2.7 is not.
+- **Where the prediction missed: instructions, more than written.** 1.0 to 1.25 parts fewer on the replies where
+  0.3 to 1 was written, and 0.7 on a step where 0.1 to 0.5 was. What was weighed was the copy and the filling
+  with zeros, which are few instructions for their cycles. What was not weighed is the asking: a room not asked
+  for is a call into the allocator and a call to give it back that are not made, some hundreds of instructions a
+  page, 500 leaves a large write.
+
+**What is held as it is today moved with it,** each downward, in `counted.rs`: a reply flush asks for some 12,000
+bytes fewer and one that folds some 30,000, three rooms and seven; a large value put whole for a room or two
+fewer; a commit that writes every leaf for a room fewer a leaf, 1,363 to 1,378 asks where it was 1,415 to 1,445.
+The pages copied out of the file are as they were in a build without checks: 9 a reply flush, 12 where it folds,
+3 for a large value put. In a build with checks they are 12, 18 and 4, for the check above.
+
+**Mutants, thirteen by hand, all failing a case:** a page another still holds given on, and none given on; a page
+pushed out, one replaced and one forgotten each not let go of; room of another size given, room never given, and
+room given and kept to give again (`store::room`, a unit test of the room by where it lies); a leaf taken out for
+a commit's build too, never taken out, taken out only where no write is open, and each of the two places a write
+takes one out left out (`counted.rs`: the second place is reached only by a leaf the write is the first to read,
+which is why that case is there).
+
 ### R1. A process's readers share one open store
 
 *Protocol.* Writer: the kernel's. The design is written and reviewed, and rule 3 is not settled: the model is

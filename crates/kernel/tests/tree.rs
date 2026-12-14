@@ -1403,8 +1403,11 @@ fn a_change_in_a_leaf_that_is_not_small_reads_no_other_leaf() {
         db.begin().expect("no write is open");
         db.put(b"t", &u32::to_be_bytes(n), &[8; 100]).expect("it is put");
         db.commit().expect("it is committed");
-        // The catalog's, the tree's root and the leaf, and what the commit reads of the space.
+        // The catalog's, the tree's root and the leaf, and what the commit reads of the space. A build with checks
+        // reads the leaf once more, to hold what the write noted of it to what it names (W6): the write took the
+        // page out of what is kept when it read it to change it (W37), so the check's look is at the file.
+        let most = if cfg!(debug_assertions) { 5 } else { 4 };
         let read = db.store().pages_read() - before;
-        assert!(read <= 4, "{read} pages read to change row {n}");
+        assert!(read <= most, "{read} pages read to change row {n}");
     }
 }
