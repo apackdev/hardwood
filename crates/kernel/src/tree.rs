@@ -3398,8 +3398,10 @@ mod tests {
     /// past the key, and the first if none. Of pages with a prefix and with none, under a fence of no bytes and under
     /// one of some, whose separators share nothing or share bytes, are told apart within eight bytes past what they
     /// share or only after, end where another goes on, and end with a byte that is zero. Each key looked for is a
-    /// separator, one with a byte more or a byte fewer, or begins otherwise. And the page is read only for the
-    /// separators whose first eight bytes are the key's.
+    /// separator, one with a byte more or a byte fewer, or begins otherwise. A separator is read where it lies for
+    /// its number once, by the first search that comes to it: the searches of a page read no more separators for
+    /// their numbers than it has, and a key looked for again reads only the separators whose first eight bytes
+    /// are its own, by halving among them.
     #[test]
     fn a_key_is_under_the_entry_its_bytes_say_whatever_the_separators_share_or_begin_with() {
         let child = Child {
@@ -3458,27 +3460,38 @@ mod tests {
                                 keys.push([prefix, shared, tail].concat());
                                 keys.push([prefix, shared, middle, tail, b"1"].concat());
                             }
+                            let mut for_numbers = 0;
                             for key in &keys {
                                 let says = whole[1..].iter().filter(|separator| separator.as_slice() <= key).count();
-                                let (mut ordered, mut separators) = (0, 0);
-                                let under = over.under(key, &mut ordered, &mut separators);
+                                let (mut ordered, mut first) = (0, 0);
+                                let under = over.under(key, &mut ordered, &mut first);
                                 assert_eq!(under, says, "{key:?} under {whole:?}");
                                 assert_eq!(ordered, 1, "the page's prefix, once");
-                                // No more of the page is read than a halving among the separators that begin as the
-                                // key does for eight bytes past what is shared.
+                                // Looked for again, no more of the page is read than a halving among the separators
+                                // that begin as the key does for eight bytes past what is shared.
+                                let (mut ordered, mut separators) = (0, 0);
+                                assert_eq!(over.under(key, &mut ordered, &mut separators), says, "{key:?} again");
                                 let rest = key.strip_prefix(prefix).and_then(|rest| rest.strip_prefix(shared));
                                 let begin_alike = rest.map_or(0, |rest| {
                                     let begins = |bytes: &[u8]| bytes[..bytes.len().min(8)].to_vec();
-                                    let number = |bytes: &[u8]| [begins(bytes), vec![0; 8]].concat()[..8].to_vec();
+                                    let number = |bytes: &[u8]| {
+                                        let mut number = [begins(bytes), vec![0; 8]].concat()[..8].to_vec();
+                                        number[7] |= 1;
+                                        number
+                                    };
                                     let alike = |here: &&Vec<u8>| number(&here[shared.len()..]) == number(rest);
                                     heres[1..].iter().filter(alike).count() as u64
                                 });
                                 let most = u64::from(u64::BITS - begin_alike.leading_zeros());
                                 assert!(separators <= most, "{separators} read for {begin_alike} alike: {key:?}");
+                                assert!(first >= separators, "{first} at first and {separators} again: {key:?}");
+                                for_numbers += first - separators;
                                 looked += 1;
                                 read += separators;
                                 told_by_number += u64::from(separators == 0);
                             }
+                            assert!(for_numbers > 0 || heres.len() == 1, "{whole:?}");
+                            assert!(for_numbers < heres.len() as u64, "{for_numbers} read for numbers: {whole:?}");
                         }
                     }
                 }
