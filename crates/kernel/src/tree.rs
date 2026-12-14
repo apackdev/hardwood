@@ -1003,6 +1003,8 @@ pub struct Db<F: File> {
     gone_into: u64,
     /// How many cells of leaves keys asked for together have been looked for among ([`Db::cells_looked_at`]).
     looked: u64,
+    /// How many times a key was ordered against a page's prefix ([`Db::prefixes_ordered`]).
+    prefixes: u64,
     /// Whether a get reads a leaf that is believed and not kept by parts ([`Db::read_leaves_in_parts`]).
     in_parts: bool,
     /// The bytes the parts of such a leaf are copied into, each where it lies in its page.
@@ -1523,6 +1525,7 @@ impl<F: File> Db<F> {
             key_bytes: 0,
             gone_into: 0,
             looked: 0,
+            prefixes: 0,
             in_parts: false,
             parts: Vec::new(),
             parted: None,
@@ -1817,6 +1820,15 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn pages_searched(&self) -> u64 {
         self.gone_into
+    }
+
+    /// How many times a key searched for has been ordered against the prefix the keys of a page share, since it
+    /// was made or opened: of a page of the store, of a branch a write holds as its page and of a leaf it holds as
+    /// its page's bytes. A search of a page orders its key against the prefix once, and each key it looks at by
+    /// what its cell holds past the prefix (W40).
+    #[must_use]
+    pub fn prefixes_ordered(&self) -> u64 {
+        self.prefixes
     }
 
     /// How many cells of leaves have been looked at for keys asked for together ([`Db::get_many_with`]), since it

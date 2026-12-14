@@ -99,13 +99,16 @@ pub(super) fn run_before<K, E>(keys: &[K], mut before: impl FnMut(&K) -> Result<
 }
 
 /// How a key as a page has it, after the page's `prefix`, is ordered against `key`. Its rest, if it goes on elsewhere,
-/// is asked of `rest` only if all before it is the key's.
+/// is asked of `rest` only if all before it is the key's. The prefix is ordered against the key, and `ordered` counts
+/// that.
 pub(super) fn order<E, R: AsRef<[u8]>>(
     prefix: &[u8],
     part: &Part<'_>,
     key: &[u8],
     rest: impl FnOnce(&Spill) -> Result<R, E>,
+    ordered: &mut u64,
 ) -> Result<Ordering, E> {
+    *ordered += 1;
     let mut left = key;
     for held in [prefix, part.here] {
         let common = held.len().min(left.len());
@@ -127,8 +130,9 @@ pub(super) fn find<E: From<Malformed>, R: AsRef<[u8]>>(
     leaf: &Leaf<'_>,
     key: &[u8],
     mut rest: impl FnMut(&Spill) -> Result<R, E>,
+    ordered: &mut u64,
 ) -> Result<Result<usize, usize>, E> {
-    search(leaf.len(), |nth| order(leaf.prefix(), &leaf.cell(nth)?.key, key, &mut rest))
+    search(leaf.len(), |nth| order(leaf.prefix(), &leaf.cell(nth)?.key, key, &mut rest, &mut *ordered))
 }
 
 #[cfg(test)]

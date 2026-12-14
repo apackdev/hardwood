@@ -87,9 +87,10 @@ impl Over {
 
     /// Which entry a key is under: the last whose separator is not past it, and the first if none. The first's
     /// separator is the branch's fence, and not looked at.
-    pub(super) fn under(&self, key: &[u8]) -> usize {
+    pub(super) fn under(&self, key: &[u8], ordered: &mut u64) -> usize {
         let branch = self.branch();
-        let order = |nth: usize| cells::order(branch.prefix(), &branch.entry(nth + 1)?.key, key, nowhere);
+        let order =
+            |nth: usize| cells::order(branch.prefix(), &branch.entry(nth + 1)?.key, key, nowhere, &mut *ordered);
         cells::below(branch.len().saturating_sub(1), true, order).expect(HELD)
     }
 
