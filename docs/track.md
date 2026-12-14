@@ -1885,9 +1885,9 @@ scratch branch over W45 that is not for merge, with what I wrote before it was t
 - *Pages are written through the map* sets the fifth principle aside (`design.md`, no writable map): the map the
   store reads through is made writable, and a page inside the length the file has is copied into it where it was
   given to the system's write. It is the system's write that is saved, which was 24.0, 12.7 and 11.9 parts in 100
-  of the three by samples. A reply read more than I wrote: I wrote from the samples under the write and left out
-  what the write costs after it returns, the store reading the page back through a map the write has just made
-  stale. What it gives up is what the principle is for: a stray write through any pointer in the process can
+  of the three by samples. A reply read more than I wrote, and ran 14.5 and 9.6 in 100 fewer instructions: the
+  write is more of a reply by instructions than by samples, which I wrote from, and I have not counted why. What
+  it gives up is what the principle is for: a stray write through any pointer in the process can
   then change the file, and a write to a full disk is a fault and not a refusal. LMDB as elmdb opens it writes
   by the system's call as well, so this is not what LMDB has that the door has not.
 
