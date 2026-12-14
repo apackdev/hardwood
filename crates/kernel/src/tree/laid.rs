@@ -45,6 +45,9 @@ pub(super) struct Buffer {
     /// have none elsewhere and not say so, and it is settled as it is written. Of any other, what the page says of
     /// its values is so.
     took: bool,
+    /// What settling its page found since its last change, where it was settled: whether every value of it is here.
+    /// A commit builds what it writes more than once, counting and then writing, and settles a page once.
+    settled: core::cell::Cell<Option<bool>>,
 }
 
 /// A count a build with checks keeps and no other does.
@@ -153,6 +156,7 @@ impl Buffer {
             placing: Rc::default(),
             reads: Reads::default(),
             took: false,
+            settled: core::cell::Cell::default(),
         }
     }
 
@@ -204,6 +208,7 @@ impl Buffer {
             placing: Rc::new(placing),
             reads: Reads::default(),
             took: false,
+            settled: core::cell::Cell::default(),
         })
     }
 
@@ -489,6 +494,7 @@ impl Buffer {
         match tried {
             Ok((moved, took)) => {
                 self.took |= took;
+                self.settled.set(None);
                 if let Some(rest) = rest.filter(|rest| !self.rests.contains_key(&rest.hash)) {
                     Rc::make_mut(&mut self.rests).insert(rest.hash, key[ends..].to_vec());
                 }
@@ -533,10 +539,19 @@ impl Buffer {
     }
 
     /// Settle what the page being written says of its values, if a change took a value elsewhere out of it (W29):
-    /// the cells up to the first whose value lies elsewhere are read, and counted. Of any other, none is.
+    /// the cells up to the first whose value lies elsewhere are read, and counted, once until it changes again. Of any
+    /// other, none is.
     fn settle(&self, changing: &mut Changing<'_>) {
-        if self.took {
-            self.reads.many(changing.settle());
+        if !self.took {
+            return;
+        }
+        match self.settled.get() {
+            Some(true) => changing.every_value_is_here(),
+            Some(false) => {}
+            None => {
+                self.reads.many(changing.settle());
+                self.settled.set(Some(changing.leaf().every_value_here()));
+            }
         }
     }
 }

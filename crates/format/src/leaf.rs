@@ -962,6 +962,17 @@ impl<'p> Changing<'p> {
         Ok(())
     }
 
+    /// Make its header say every value is here, of a leaf the caller knows to have none elsewhere: what
+    /// [`Changing::settle`] found of the same cells, kept by the caller. No cell is read; a build with checks reads
+    /// them all, and stops at one whose value lies elsewhere.
+    pub fn every_value_is_here(&mut self) {
+        debug_assert!(
+            (0..self.cells).all(|nth| self.leaf_cell(nth).value.rest.is_none()),
+            "a leaf said to have every value here has none elsewhere"
+        );
+        self.page[1] |= EVERY_VALUE_HERE;
+    }
+
     /// Give the page its header, under `stamp`, and its checksum taken by `sum`, as [`Writer::finish_by`] does.
     ///
     /// What its header says of its values is kept: a leaf a change took a value elsewhere out of is to be settled
