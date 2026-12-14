@@ -918,6 +918,43 @@ mod tests {
         assert!(space.looked() - looked <= 2, "looked at {} with the newest of 500 held", space.looked() - looked);
     }
 
+    /// The figure written before it was built (W46): while nothing is leased, what a commit says is free is what is
+    /// free, and is not kept or looked at apart. A give looks at the two extents beside what it gives, where it
+    /// looked at those two and at the two beside it of what a commit says; a take looks at the extent it takes from,
+    /// where it looked at that and at the one a commit says it lies in. While something is leased, what is held out
+    /// is free as a commit says it and not free to be given, and both are looked at as they were.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn what_a_commit_says_is_free_is_looked_at_apart_only_while_something_is_leased() {
+        let mut space = Space::new();
+        for leased in [false, true] {
+            // A lease of pages none of which is free holds nothing out, and is a lease.
+            space.hold_out(if leased { &[(20_000, 4)] } else { &[] });
+            for at in 0..1000 {
+                space.give((at * 8, 2));
+            }
+            let (gives, takes) = if leased { (4, 2) } else { (2, 1) };
+            let looked = space.looked();
+            for at in 0..1000 {
+                space.give((at * 8 + 2, 1));
+            }
+            assert_eq!(space.looked() - looked, gives * 1000, "looked at for a thousand gives, leased: {leased}");
+            space.assert_whole();
+            assert_eq!(space.free_and_out(), space.free().collect::<Vec<_>>(), "nothing is held out, leased: {leased}");
+            let looked = space.looked();
+            assert_eq!(space.take_largest(), Some((0, 3)), "the lowest of the largest, leased: {leased}");
+            assert_eq!(space.looked() - looked, 1 + takes, "looked at for the largest, leased: {leased}");
+            let looked = space.looked();
+            for at in 1..1000 {
+                assert_eq!(space.take(2), Some(at * 8), "the lowest of the smallest that hold two, leased: {leased}");
+                assert!(space.take_head(at * 8 + 2), "the page after them, leased: {leased}");
+            }
+            assert_eq!(space.looked() - looked, takes * 2 * 999, "looked at for the takes, leased: {leased}");
+            assert_eq!(space.free_and_out(), [], "all of it is taken, leased: {leased}");
+            space.assert_whole();
+        }
+    }
+
     #[test]
     #[should_panic(expected = "a count of pages waiting under no commit")]
     fn a_count_under_no_commit_is_not_whole() {
