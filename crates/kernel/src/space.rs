@@ -544,19 +544,31 @@ impl Space {
     }
 
     /// How many pages wait under the commits up to `oldest`, or under any if none is named, and not young: what
-    /// waits for a checkpoint. It sums one count for each commit that has pages waiting: its cost is in those commits,
-    /// which the commits between checkpoints bound, and not in the extents or the pages.
+    /// waits for a checkpoint. Of all that waits not young, a count is kept as it waits and stops waiting. With a
+    /// commit held, the commits up to it, which are those since the last checkpoint, and the commits after it, which
+    /// are those since the oldest reader, are walked in step, and the walk that ends first answers: its cost is one
+    /// look at a commit for each of the fewer, and either may be long while the other is short.
     #[must_use]
     pub fn waiting(&self, oldest: Option<u64>) -> u64 {
-        // What waits under the commits after the oldest held, which are the few since the oldest reader, is taken from
-        // the count of all of it.
-        let after = match oldest {
-            Some(oldest) if oldest < YOUNG - 1 => {
-                self.queued_pages.range(oldest + 1..YOUNG).inspect(|_| self.look(1)).map(|(_, pages)| pages).sum()
-            }
-            _ => 0,
+        let Some(oldest) = oldest.filter(|oldest| *oldest < YOUNG - 1) else {
+            return self.waiting_old;
         };
-        self.waiting_old - after
+        let (mut before, mut after) = (self.queued_pages.range(..=oldest), self.queued_pages.range(oldest + 1..YOUNG));
+        let (mut up_to, mut since) = (0, 0);
+        // Each turn takes a commit from each side, so the walk ends by the time the commits that wait run out.
+        for _ in 0..=self.queued_pages.len() {
+            match before.next() {
+                Some((_, pages)) => up_to += pages,
+                None => return up_to,
+            }
+            self.look(1);
+            match after.next() {
+                Some((_, pages)) => since += pages,
+                None => return self.waiting_old - since,
+            }
+            self.look(1);
+        }
+        unreachable!("the commits that wait ran out")
     }
 
     /// That `pages` more wait under `commit`, or stopped waiting under it: counted under it, and among those not young.
