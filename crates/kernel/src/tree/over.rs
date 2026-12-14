@@ -20,6 +20,7 @@ use super::cells::Past;
 use super::*;
 use alloc::boxed::Box;
 use core::cell::Cell;
+use core::hint;
 
 /// Why no entry of the page is refused: [`Over::of`] read each, and the page is not written while it is held.
 const HELD: &str = "each entry of a branch held as its page was read where it was made so";
@@ -182,13 +183,13 @@ impl Over {
             }
             number => number,
         };
-        // How many numbers are less than the key's: each half looked at is the half the one before left.
+        // How many numbers are less than the key's: each half looked at is the half the one before left. Which half
+        // is next is no branch taken: nothing says beforehand which way a key lies of a number, and a branch
+        // guessed wrong half the time costs more than every look of the search does.
         let (mut before, mut among) = (0, last);
         while among > 1 {
             let half = among / 2;
-            if number(before + half) < sought {
-                before += half;
-            }
+            before = hint::select_unpredictable(number(before + half) < sought, before + half, before);
             among -= half;
         }
         before += usize::from(number(before) < sought);
