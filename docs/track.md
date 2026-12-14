@@ -1815,6 +1815,82 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
 
+**W45. A scan inside a write walks a leaf the write has changed where it lies (2026-12-14, by the measurer).** From
+the profile of W41 and W42: a reply as the app writes one scans inside its write at every flush, a few rows of a
+tree it has just put rows into, and 2.8 parts in 100 of that reply by samples were under turning a changed leaf
+into rows and dropping them. A leaf a write changes is held as its page's bytes (W20), and a scan of one made
+every row of it a key and a value in room asked for, to give the few its range has. A step and a reply appended
+to make no scan inside a write.
+
+**The piece.** A scan searches the leaf for each end of its range, as a get does for its key, and gives each row
+between from its cell: the key put together in room the tree keeps from scan to scan, the value as it lies in the
+cell, or as the write holds it beside the leaf, or read from where it was spilled. The leaf's prefix is ordered
+against each end once and counted as a page's is.
+
+**Counted** (`counted.rs`, `a_scan_of_a_leaf_a_write_has_changed_asks_for_no_row_of_it`: a row put into each of
+eighty leaves of a tree of twenty thousand rows, then eighty scans of three rows, forward and backward, inside the
+write). Before: 6,256 asks and 759,840 bytes. I wrote one ask or none and under 4,096 bytes; it is 82 asks and 670
+bytes. The bytes are as written and the asks are not, and I had not read what a read inside a write does before a
+scan begins: it copies the tree it reads (`Db::fetch`), and a tree's root keeps which pages it has read in a
+vector, eight bytes asked for a read. That is eighty of the 82, and the key's room asked for and grown once is
+the other two. A read inside a write that copies no tree is a piece of its own, and a get pays the same.
+
+**Written before it was timed** (`a6850942`), cycles fewer in 100, and read (four sides by turns: W43, this, and
+the two trials below over this; `ab-vykm`, the machine at a load of 25 of 10 cores from work that was not this):
+
+| | Written | Read, cycles | Read, instructions | Read, the clock pair by pair |
+| --- | --- | --- | --- | --- |
+| A reply as the app writes one | 1.5 to 3 | 2.4 | 3.6 | 5.2 faster, give or take 0.5; 2.4 by whole replies |
+| A step | -0.2 to 0.2 | 0.9 | 0.2 | 0.9, give or take 0.3; 0.2 slower by whole rounds |
+| A reply appended to | -0.2 to 0.2 | 1.2 | 0.0 | 3.0, give or take 0.6 |
+
+The reply it is for is as written. A step and a reply appended to run the instructions they ran and read 0.9 and
+1.2 fewer cycles, outside what I wrote: nothing of theirs changed, so that is what two sides of the same code
+differ by in this run, and under some 1.5 in 100 of cycles tells nothing in it. I wrote give or take 0.2 from the
+runs before, which were at a load of 6 to 9.
+
+**Mutants by hand, with checks**, twenty-one: sixteen of the walk of a leaf's cells (each end of a range, taken in
+and left out; the way it goes; a key's prefix, the bytes it shares with the key before and the rest of a long
+key; a value in its cell, held beside the leaf, held as bytes; a walk told to stop, in a buffer and between two)
+and five of the scan above it. Nineteen failed a case as the cases were first written. Two lived, and each fails
+a case written for it:
+
+- *A value held that is not bytes is given as no bytes*: no case scanned, inside a write, a value the write had
+  appended to and not yet laid. `appends.rs` now scans the tree inside the write after each such append.
+- *The prefixes a walk orders its ends against are not counted*: the count of prefixes ordered held no scan inside
+  a write. `sought.rs` now holds twenty scans of a row a write put to six each: the leaf's and two branches',
+  twice.
+
+**Two trials read beside it, of two things the owner has not decided. Neither is built toward.** Each is a
+scratch branch over W45 that is not for merge, with what I wrote before it was timed in its commit.
+
+| Cycles fewer in 100 than W45 | A step | A reply as the app writes one | A reply appended to |
+| --- | --- | --- | --- |
+| A page a commit lays is believed as written. Written (`scratch/trial-kept-as-laid`) | 3 to 7 | 2 to 6 | 3 to 7 |
+| Read | -2.1 | 1.5 | 4.8 |
+| Instructions | 1.7 | 2.3 | 4.1 |
+| Pages are written through the map. Written (`scratch/trial-written-through-the-map`) | 8 to 20 | 4 to 10 | 3 to 9 |
+| Read | 10.9 | 13.3 | 10.3 |
+| Instructions | 11.4 | 14.5 | 9.6 |
+| The clock, whole rounds and replies | 8.0 faster | 11.2 | 10.3 |
+
+- *A page a commit lays is believed as written* is the second part of W26 (`plan.md`): the store keeps each page
+  a commit lays, the room it was laid in and no copy, and a read of it by the commits after takes that room in
+  place of reading the page from the file and summing it. The first trial of it copied each page into what was
+  kept and read 2.8 to 3.5 slower. This one copies nothing and keeps the last 4,096 pages laid. A reply appended
+  to is as written. A reply as the app writes one is under, and a step is slower on fewer instructions, which I
+  did not write and have not counted: what I take it for is that a step lays 51 pages a commit and each is now
+  room newly asked for, sixteen megabytes of them kept, where it was one room used again. A pool of a few
+  hundred is the trial that would say, and is not run.
+- *Pages are written through the map* sets the fifth principle aside (`design.md`, no writable map): the map the
+  store reads through is made writable, and a page inside the length the file has is copied into it where it was
+  given to the system's write. It is the system's write that is saved, which was 24.0, 12.7 and 11.9 parts in 100
+  of the three by samples. A reply read more than I wrote: I wrote from the samples under the write and left out
+  what the write costs after it returns, the store reading the page back through a map the write has just made
+  stale. What it gives up is what the principle is for: a stray write through any pointer in the process can
+  then change the file, and a write to a full disk is a fault and not a refusal. LMDB as elmdb opens it writes
+  by the system's call as well, so this is not what LMDB has that the door has not.
+
 **W43. A run of pages is written from where its pages lie (2026-12-14, by the measurer).** From the profiles of
 W41 and W42: writing a commit's pages out is 25.0 parts in 100 of a step, 16.3 of a reply as the app writes one
 and 15.7 of a reply appended to, by samples, and of that the system's own write is 24.0, 12.7 and 11.9. The rest
