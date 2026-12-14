@@ -4,6 +4,7 @@
 
 use std::ops::Bound;
 
+use hardwood_kernel::space::YOUNG;
 use hardwood_kernel::store;
 use hardwood_kernel::system::Fault;
 use hardwood_kernel::tree::{At, Db, Error};
@@ -491,4 +492,45 @@ fn a_leaf_read_and_then_changed_is_walked_once_to_be_loaded() {
     assert_eq!(db.get(At::Writing, b"t", &row(2_001)).expect("it is read"), Some(vec![9; 9_000]));
     assert_eq!(db.get(At::Writing, b"t", &row(1_990)).expect("it is read"), Some(vec![6; 40]));
     assert_eq!(db.get(At::Writing, b"t", &row(1_980)).expect("it is read"), Some(vec![8; 40]));
+}
+
+/// The figure written before it was built: what a commit stops using waits in the runs it lies in, and not page by
+/// page. A commit that puts over every twentieth of 4,000 rows changes some fifty leaves and their branches, and the
+/// commit after it, putting the same rows over again, stops using every page the first wrote, which it laid in few
+/// runs. What waits under the second is as many pages in no more than a tenth as many entries, each said in the
+/// space's chain and given back one at a time: those that wait young as much as those that do not.
+#[test]
+fn what_a_commit_stops_using_waits_in_the_runs_it_lies_in() {
+    for young in [false, true] {
+        let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+        let row = |n: u64| format!("row/{n:06}").into_bytes();
+        db.begin().expect("no write is open");
+        for n in 0..4_000 {
+            db.put(b"t", &row(n), &[n as u8; 40]).expect("a write is open");
+        }
+        db.commit().expect("it is committed");
+        if young {
+            // Every page born from here on is in no checkpoint's tree.
+            let after = db.seq(At::Newest).expect("it has one");
+            db.hold_young(Some(after), None);
+        }
+        for fill in [1, 2] {
+            db.begin().expect("no write is open");
+            for n in (0..4_000).step_by(20) {
+                db.put(b"t", &row(n), &[fill; 40]).expect("a write is open");
+            }
+            db.commit().expect("it is committed");
+        }
+        let newest = db.space().queued().map(|(commit, _)| commit & !YOUNG).max().expect("something waits");
+        let under: Vec<_> = db.space().queued().filter(|(commit, _)| commit & !YOUNG == newest).collect();
+        let pages: u64 = under.iter().map(|(_, (_, pages))| pages).sum();
+        let waiting_young = under.iter().filter(|(commit, _)| commit & YOUNG != 0).count();
+        assert!(pages >= 50, "young {young}: {pages} pages wait under the commit that put the rows over again");
+        assert_eq!(waiting_young > 0, young, "young {young}: {waiting_young} entries wait young");
+        assert!(
+            under.len() as u64 * 10 <= pages,
+            "young {young}: {} entries wait for {pages} pages the commit before laid in runs",
+            under.len()
+        );
+    }
 }

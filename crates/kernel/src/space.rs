@@ -47,6 +47,8 @@ pub struct Space {
     queued: BTreeMap<u64, Vec<Extent>>,
     /// How many pages wait under each commit.
     queued_pages: BTreeMap<u64, u64>,
+    /// How many of those wait under a commit and not young: their sum, kept as they wait and stop waiting.
+    waiting_old: u64,
     /// What is leased, and the parts of it that are free: held out, and given to nothing meanwhile.
     leased: Vec<Extent>,
     out: Vec<Extent>,
@@ -115,6 +117,26 @@ struct Undo {
     steps: Vec<Step>,
     leased: Vec<Extent>,
     out: Vec<Extent>,
+}
+
+/// Extents joined where one ends and the next begins, in the order they lie in: the same pages in as few runs as they
+/// lie in. A commit stops using pages that were mostly written together, and each extent that waits is said in the
+/// space's chain and given back on its own. The extents share no page; an empty one is left out.
+#[must_use]
+pub fn joined(mut extents: Vec<Extent>) -> Vec<Extent> {
+    extents.retain(|(_, pages)| *pages > 0);
+    extents.sort_unstable();
+    let mut runs: Vec<Extent> = Vec::with_capacity(extents.len());
+    for (first, pages) in extents {
+        match runs.last_mut() {
+            Some((at, held)) if *at + *held == first => *held += pages,
+            last => {
+                debug_assert!(last.is_none_or(|(at, held)| *at + *held < first), "extents joined share no page");
+                runs.push((first, pages));
+            }
+        }
+    }
+    runs
 }
 
 /// Whether two extents share a page: one that only touches the other shares none.
@@ -418,6 +440,8 @@ impl Space {
             assert_eq!(self.queued_pages.get(commit), Some(&pages), "the pages waiting under {commit}");
         }
         assert_eq!(self.queued_pages.len(), self.queued.len(), "a count of pages waiting under no commit");
+        let old: u64 = self.queued_pages.range(..YOUNG).map(|(_, pages)| pages).sum();
+        assert_eq!(self.waiting_old, old, "the count of pages waiting, not young");
     }
 
     /// How many extents [`Space::free_and_out`] can come to, at most.
@@ -437,7 +461,7 @@ impl Space {
     /// What waits under a commit comes to, or stops: what was said of it is what changed, undone.
     fn wait(&mut self, entry: (u64, Extent), waits: bool) {
         let (to, from) = if waits {
-            *self.queued_pages.entry(entry.0).or_default() += entry.1.1;
+            self.count(entry.0, entry.1.1, true);
             (&mut self.changed.waiting_in, &mut self.changed.waiting_out)
         } else {
             (&mut self.changed.waiting_out, &mut self.changed.waiting_in)
@@ -486,7 +510,8 @@ impl Space {
         self.look(extents.len() as u64);
         #[cfg(debug_assertions)]
         self.released.0.set(self.released.0.get() + extents.len() as u64);
-        self.queued_pages.remove(&commit);
+        let pages = extents.iter().map(|&(_, pages)| pages).sum();
+        self.count(commit, pages, false);
         for &extent in &extents {
             self.wait((commit, extent), false);
         }
@@ -519,12 +544,47 @@ impl Space {
     }
 
     /// How many pages wait under the commits up to `oldest`, or under any if none is named, and not young: what
-    /// waits for a checkpoint. It sums one count for each commit that has pages waiting: its cost is in those commits,
-    /// which the commits between checkpoints bound, and not in the extents or the pages.
+    /// waits for a checkpoint. Of all that waits not young, a count is kept as it waits and stops waiting. With a
+    /// commit held, the commits up to it, which are those since the last checkpoint, and the commits after it, which
+    /// are those since the oldest reader, are walked in step, and the walk that ends first answers: its cost is one
+    /// look at a commit for each of the fewer, and either may be long while the other is short.
     #[must_use]
     pub fn waiting(&self, oldest: Option<u64>) -> u64 {
-        let oldest = oldest.unwrap_or(YOUNG - 1);
-        self.queued_pages.range(..=oldest).inspect(|_| self.look(1)).map(|(_, pages)| pages).sum()
+        let Some(oldest) = oldest.filter(|oldest| *oldest < YOUNG - 1) else {
+            return self.waiting_old;
+        };
+        let (mut before, mut after) = (self.queued_pages.range(..=oldest), self.queued_pages.range(oldest + 1..YOUNG));
+        let (mut up_to, mut since) = (0, 0);
+        // Each turn takes a commit from each side, so the walk ends by the time the commits that wait run out.
+        for _ in 0..=self.queued_pages.len() {
+            match before.next() {
+                Some((_, pages)) => up_to += pages,
+                None => return up_to,
+            }
+            self.look(1);
+            match after.next() {
+                Some((_, pages)) => since += pages,
+                None => return self.waiting_old - since,
+            }
+            self.look(1);
+        }
+        unreachable!("the commits that wait ran out")
+    }
+
+    /// That `pages` more wait under `commit`, or stopped waiting under it: counted under it, and among those not young.
+    fn count(&mut self, commit: u64, pages: u64, waits: bool) {
+        let old = if commit & YOUNG == 0 { pages } else { 0 };
+        if waits {
+            *self.queued_pages.entry(commit).or_default() += pages;
+            self.waiting_old += old;
+        } else {
+            let under = self.queued_pages.get_mut(&commit).expect("what stops waiting is counted");
+            *under -= pages;
+            if *under == 0 {
+                self.queued_pages.remove(&commit);
+            }
+            self.waiting_old -= old;
+        }
     }
 
     /// How many pages are free.
@@ -640,11 +700,7 @@ impl Space {
             if left {
                 self.queued.remove(&commit);
             }
-            let pages = self.queued_pages.get_mut(&commit).expect("what waited is counted");
-            *pages -= extents.iter().map(|&(_, pages)| pages).sum::<u64>();
-            if *pages == 0 {
-                self.queued_pages.remove(&commit);
-            }
+            self.count(commit, extents.iter().map(|&(_, pages)| pages).sum(), false);
             for extent in extents {
                 self.wait((commit, extent), false);
             }
@@ -731,11 +787,7 @@ impl Space {
                         self.queued.remove(&commit);
                     }
                     self.wait((commit, extent), false);
-                    let pages = self.queued_pages.get_mut(&commit).expect("what was queued is counted");
-                    *pages -= extent.1;
-                    if *pages == 0 {
-                        self.queued_pages.remove(&commit);
-                    }
+                    self.count(commit, extent.1, false);
                 }
                 Step::Released(commit, extents) => {
                     for &extent in &extents {
@@ -810,6 +862,60 @@ mod tests {
     #[should_panic(expected = "the pages waiting under 3")]
     fn pages_waiting_miscounted_are_not_whole() {
         broken(|space| space.queued.entry(3).or_default().push((40, 1)));
+    }
+
+    /// The figure written before it was built: how many pages wait, not young, is a count kept as they wait and stop
+    /// waiting, and asked of it looks at no commit up to the oldest one held, only at those after it, which are the few
+    /// since the oldest reader. Five hundred commits wait, one page each, and one more young: asked with nothing held,
+    /// and with the newest held, nothing is looked at; with half held, the half after it. Since review (#449), the two
+    /// sides are walked in step: with the newest held one look a side, and with half held as many on each.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn what_waits_is_counted_without_looking_at_every_commit_it_waits_under() {
+        let mut space = Space::new();
+        for commit in 1..=500 {
+            space.queue(commit, (commit * 2, 1));
+        }
+        space.queue_young(501, (2_000, 3));
+        let looked = space.looked();
+        assert_eq!(space.waiting(None), 500);
+        assert_eq!(space.looked() - looked, 0, "commits looked at for what waits with none held");
+        assert_eq!(space.waiting(Some(500)), 500);
+        assert!(space.looked() - looked <= 2, "commits looked at for what waits under every one held");
+        let looked = space.looked();
+        assert_eq!(space.waiting(Some(250)), 250);
+        assert!(space.looked() - looked <= 2 * 250 + 1, "commits looked at for what waits up to the 250th of 500");
+        // Released, undone and said again: the count follows.
+        space.release(100);
+        assert_eq!(space.waiting(None), 400);
+        space.assert_whole();
+    }
+
+    /// Found in review of the runs piece (#449): asked with the oldest commit held, what waits was taken from the count
+    /// by a walk of every commit after it, which behind a reader held long is one longer each commit, and every commit
+    /// asks. Five hundred commits wait behind a reader of the first: master looked at 1, the piece at 499. Asked at
+    /// each of them as it is made, what is looked at is no more than twice the commits, not their square; and with
+    /// the newest held, one.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn what_waits_behind_a_reader_held_long_is_counted_without_looking_at_every_commit_since() {
+        let mut space = Space::new();
+        let looked = space.looked();
+        for commit in 1..=500 {
+            space.queue(commit, (commit * 2, 1));
+            assert_eq!(space.waiting(Some(1)), 1);
+        }
+        assert!(
+            space.looked() - looked <= 2 * 500,
+            "looked at {} for 500 asks behind the first",
+            space.looked() - looked
+        );
+        let looked = space.looked();
+        assert_eq!(space.waiting(Some(1)), 1);
+        assert!(space.looked() - looked <= 2, "looked at {} behind the first of 500", space.looked() - looked);
+        let looked = space.looked();
+        assert_eq!(space.waiting(Some(500)), 500);
+        assert!(space.looked() - looked <= 2, "looked at {} with the newest of 500 held", space.looked() - looked);
     }
 
     #[test]
