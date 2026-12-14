@@ -39,6 +39,12 @@ struct Asked;
 
 thread_local! {
     static ASKS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static ROOMS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Whether an ask is for a page's room: a page's bytes, and no more beside them than a count of who holds them.
+fn is_a_page_s(size: usize) -> bool {
+    (PAGE as usize..=PAGE as usize + 32).contains(&size)
 }
 
 // SAFETY: every call is the system allocator's, with what it was given; the count is a thread's own cell, which
@@ -46,6 +52,9 @@ thread_local! {
 unsafe impl GlobalAlloc for Asked {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let _ = ASKS.try_with(|asks| asks.set((asks.get().0 + 1, asks.get().1 + layout.size() as u64)));
+        if is_a_page_s(layout.size()) {
+            let _ = ROOMS.try_with(|rooms| rooms.set(rooms.get() + 1));
+        }
         // SAFETY: the caller's layout, as it gave it.
         unsafe { Heap.alloc(layout) }
     }
@@ -57,6 +66,9 @@ unsafe impl GlobalAlloc for Asked {
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let _ = ASKS.try_with(|asks| asks.set((asks.get().0 + 1, asks.get().1 + size as u64)));
+        if is_a_page_s(size) {
+            let _ = ROOMS.try_with(|rooms| rooms.set(rooms.get() + 1));
+        }
         // SAFETY: what `alloc` gave for this layout, and the caller's new size.
         unsafe { Heap.realloc(at, layout, size) }
     }
@@ -68,6 +80,11 @@ static ALLOCATOR: Asked = Asked;
 /// How many times this thread has asked the allocator, and for how many bytes.
 fn asks() -> (u64, u64) {
     ASKS.with(Cell::get)
+}
+
+/// How many times this thread has asked the allocator for a page's room.
+fn rooms() -> u64 {
+    ROOMS.with(Cell::get)
 }
 
 /// What has been asked of the system, by every file of one [`Counted`].
@@ -640,11 +657,14 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
     }
     // The work of a put, held as it is today: what the pieces that follow bring down.
     for (round, (as_rows, copied, held, allocations, allocated)) in work.iter().copied().enumerate() {
-        // No page is held to its structure: what the put reads, the store laid (W26). One was.
-        assert_eq!((as_rows, copied, held), (1, 3, 0), "put {round}: {work:?}");
-        // A build with checks asks about twice as often, for its checks.
+        // No page is held to its structure: what the put reads, the store laid (W26). One was. A build with checks
+        // copies the leaf the put changed once more, to hold what the write noted of it to what it names (W6): the
+        // write took the page out of what is kept (W37).
+        let copies = if cfg!(debug_assertions) { 4 } else { 3 };
+        assert_eq!((as_rows, copied, held), (1, copies, 0), "put {round}: {work:?}");
+        // A build with checks asks about twice as often, for its checks. W37 took a room or two from each.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (580..=680, 320_000..=345_000) } else { (115..=150, 175_000..=195_000) };
+            if cfg!(debug_assertions) { (580..=680, 305_000..=345_000) } else { (115..=150, 165_000..=190_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -715,8 +735,82 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    let often = if cfg!(debug_assertions) { 23_525..=23_585 } else { 1_415..=1_445 };
+    // W37: a room fewer for each leaf, the page read being the write's own to change: 1,415 to 1,445 were read.
+    let often = if cfg!(debug_assertions) { 23_480..=23_585 } else { 1_350..=1_390 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tree of 20,000 rows of a hundred bytes, some 700 leaves, in a file a commit made, and a store over it.
+fn twenty_thousand(name: &str) -> (PathBuf, Hold<Counted>) {
+    let dir = fresh(name);
+    let directory = Directory::open(&dir).expect("it is there").without_sync();
+    let system = Counted { directory, counts: Arc::new(Counts::default()) };
+    let mut hold = Hold::make(system, PAGE, WHICH, LEAST, 1).expect("it is made");
+    hold.transact(|db| (0..20_000).try_for_each(|n| db.put(b"t", &key(n), &[7; 100]).map(|_| ()))).expect("it loads");
+    (dir, hold)
+}
+
+/// A leaf a write changes is copied into memory once (W37). It was copied twice: out of the file into room of its
+/// own, which what the store keeps then shared with the write; and, at the write's first change of it, into room
+/// only the write has. A leaf read to be changed is the write's from the first, and what is kept lets go of it: the
+/// page is one a commit stops using, which nothing reads again.
+///
+/// Five hundred leaves, a row of each read and then put, in one write. Written before the change: 1,000 rooms and
+/// some for the branches over them as it is, and after it 500 and those, no more than 540.
+#[test]
+fn a_leaf_a_write_changes_is_copied_into_memory_once() {
+    let (dir, mut hold) = twenty_thousand("counted-changed-once");
+    let asked = hold
+        .transact(|db| {
+            let was = rooms();
+            for n in (0..20_000).step_by(40) {
+                assert_eq!(db.get(At::Writing, b"t", &key(n))?.as_deref(), Some(&[7; 100][..]));
+                db.put(b"t", &key(n), &[1; 100])?;
+            }
+            Ok(rooms() - was)
+        })
+        .expect("it is committed")
+        .1;
+    assert!((500..=540).contains(&asked), "{asked} rooms asked for, for 500 leaves read and changed");
+    // And a leaf not yet held to its structure, which a write that reads it to change walks first: the same. A store
+    // that believes nothing holds none, and a put with no get before it is the leaf's first reader.
+    hold.tree().forget();
+    let asked = hold
+        .transact(|db| {
+            let was = rooms();
+            (0..20_000).step_by(40).try_for_each(|n| db.put(b"t", &key(n + 20), &[2; 100]).map(|_| ()))?;
+            Ok(rooms() - was)
+        })
+        .expect("it is committed")
+        .1;
+    assert!((500..=540).contains(&asked), "{asked} rooms asked for, for 500 leaves changed that nothing had read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A page read into memory takes the room of the page it pushes out of what is kept (W37): no room is asked for,
+/// and none is filled before the page is copied into it. What is kept is 256 leaves, so of 600 leaves read whole,
+/// each by two gets one after the other, the first 256 ask for room and no other does but the first pushed out,
+/// whose room is the first to be given on.
+///
+/// Written before the change: 600 rooms and some for the branches as it is, and after it no more than 280.
+#[test]
+fn a_page_read_takes_the_room_of_the_page_it_pushes_out() {
+    let (dir, mut hold) = twenty_thousand("counted-room-given-on");
+    let asked = hold
+        .transact(|db| {
+            let was = rooms();
+            for n in (0..20_000).step_by(33).take(600) {
+                // The first of a leaf is read by its parts, and the second whole, to be kept.
+                for row in [n, n + 1] {
+                    assert_eq!(db.get(At::Writing, b"t", &key(row))?.as_deref(), Some(&[7; 100][..]));
+                }
+            }
+            Ok(rooms() - was)
+        })
+        .expect("it is read")
+        .1;
+    assert!((257..=280).contains(&asked), "{asked} rooms asked for, for 600 leaves read whole and 256 kept");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -740,8 +834,9 @@ fn a_key_put_again_in_one_write_asks_for_no_copy_of_it() {
     }
     // Forty puts more of the key are some five asks each, for the value and the change to the leaf, in either build:
     // 187 to 198 were read. With the tree's name and the key cloned for each, as they were, nine each: 347 to 362.
+    // A page read takes the room of one let go of (W37), which is an ask fewer in some rounds and not in others.
     for fewer in [each[1], each[3]] {
-        assert!((105..=125).contains(&(each[4] - fewer)), "{each:?}");
+        assert!((95..=125).contains(&(each[4] - fewer)), "{each:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -895,25 +990,30 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     // A build with checks asks more than twice as often, for its checks.
     let checked = cfg!(debug_assertions);
     let (often, bytes) = match (folds, checked, checkpointed) {
-        (false, false, false) => (240..=266, 290_000..=365_000),
-        (false, false, true) => (240..=300, 290_000..=380_000),
-        (false, true, false) => (1_850..=2_650, 760_000..=890_000),
-        (false, true, true) => (1_850..=2_650, 760_000..=915_000),
+        // W37: a leaf read to be changed is copied into memory once, and a page read takes the room of one let go
+        // of. Some 12,000 bytes fewer a flush and 30,000 where it folds, three rooms and seven.
+        (false, false, false) => (230..=262, 270_000..=320_000),
+        (false, false, true) => (230..=290, 270_000..=365_000),
+        (false, true, false) => (1_850..=2_650, 740_000..=860_000),
+        (false, true, true) => (1_850..=2_650, 740_000..=885_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_410..=1_450, 680_000..=770_000),
-        (true, false, true) => (1_410..=1_450, 680_000..=800_000),
-        (true, true, false) => (5_000..=5_070, 1_500_000..=1_610_000),
-        (true, true, true) => (5_000..=5_070, 1_500_000..=1_665_000),
+        (true, false, false) => (1_395..=1_440, 630_000..=680_000),
+        (true, false, true) => (1_395..=1_440, 630_000..=700_000),
+        (true, true, false) => (4_990..=5_070, 1_450_000..=1_520_000),
+        (true, true, true) => (4_990..=5_070, 1_450_000..=1_560_000),
     };
+    // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
+    // noted of it to what it names (W6): the write took the page out of what is kept (W37).
+    let checks_read = |leaves: u64| if checked { leaves } else { 0 };
     if folds {
         assert!((15..=16).contains(&pages), "flush {flush}: {pages} pages");
         assert_eq!(journal, text + 5_003, "flush {flush}");
-        assert_eq!((as_rows, copied, held), (7, 12, 0), "flush {flush}");
+        assert_eq!((as_rows, copied, held), (7, 12 + checks_read(6), 0), "flush {flush}");
     } else {
         assert_eq!(pages, 10, "flush {flush}");
         assert_eq!(journal, 300, "flush {flush}");
         // None held to its structure, the store having laid what the flush reads (W26): two were.
-        assert_eq!((as_rows, copied, held), (5, 9, 0), "flush {flush}");
+        assert_eq!((as_rows, copied, held), (5, 9 + checks_read(3), 0), "flush {flush}");
     }
     assert!(often.contains(&asks), "flush {flush}: {asks} asks");
     assert!(bytes.contains(&asked), "flush {flush}: {asked} bytes asked");
