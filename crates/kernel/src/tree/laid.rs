@@ -115,6 +115,9 @@ pub(super) enum Lies<'a> {
     There(Spill),
 }
 
+/// What a walk of a leaf held as bytes gives each row to, its key and its value: whether it wants more, or a refusal.
+pub(super) type Given<'a, E> = dyn FnMut(&[u8], Lies<'_>) -> Result<bool, E> + 'a;
+
 /// Where a key is in a leaf held as bytes, or would go: its buffer, and where in it as `binary_search` gives it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Place {
@@ -474,7 +477,7 @@ impl Buffer {
         backward: bool,
         ordered: &mut u64,
         key: &mut Bytes,
-        each: &mut dyn FnMut(&[u8], Lies<'_>) -> Result<bool, E>,
+        each: &mut Given<'_, E>,
     ) -> Result<bool, E> {
         let within = self.within(range, ordered);
         let leaf = self.leaf();
@@ -708,7 +711,7 @@ impl Laid {
         backward: bool,
         ordered: &mut u64,
         key: &mut Bytes,
-        each: &mut dyn FnMut(&[u8], Lies<'_>) -> Result<bool, E>,
+        each: &mut Given<'_, E>,
     ) -> Result<bool, E> {
         for nth in 0..self.run.len() {
             let buffer = &self.run[if backward { self.run.len() - 1 - nth } else { nth }];
