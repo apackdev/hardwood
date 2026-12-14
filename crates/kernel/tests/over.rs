@@ -225,3 +225,23 @@ fn a_branch_written_over_says_what_its_children_sum_to() {
     over.forget();
     over.verify(Seq::NONE).expect("the tree is whole");
 }
+
+/// The figure written before it was built (W38b): to find what it stops using, a commit asks after the pages its
+/// write read, and after no child a branch still has as the page its own page names. Fifty rows are put over, one
+/// in each of fifty leaves, under every branch of a tree of some six hundred leaves: the root is asked after, the
+/// dozen branches under it, the fifty leaves, and the catalog's page, where every leaf of the tree was.
+#[test]
+fn a_commit_asks_after_the_pages_its_write_read_and_no_child_a_branch_kept() {
+    let mut db = twenty_thousand();
+    for fill in [1u8, 2] {
+        let before = db.asked_after();
+        db.begin().expect("no write is open");
+        for n in (0..20_000).step_by(400) {
+            db.put(b"t", &row(n), &[fill; 100]).expect("a write is open");
+        }
+        db.commit().expect("it is committed");
+        let asked = db.asked_after() - before;
+        assert!((52..=72).contains(&asked), "{asked} pages asked after by a commit of fifty leaves, fill {fill}");
+    }
+    holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![2; 100] } else { vec![n as u8; 100] }));
+}

@@ -387,6 +387,7 @@ impl<F: File> Db<F> {
     /// the page is read for it otherwise. In a build with checks the page is read either way, and the two held equal.
     fn leaves(&mut self, child: &Child, level: u8, had: &Had, noted: &Noted, left: &mut Left) -> Result<(), Error> {
         let page = child.page.get();
+        self.asked_after += 1;
         if had.keeps(page) {
             return Ok(());
         }

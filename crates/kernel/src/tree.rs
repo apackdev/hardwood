@@ -1058,6 +1058,8 @@ pub struct Db<F: File> {
     leaf_walks: (u64, u64),
     /// [`Db::entries_laid`].
     entries_laid: u64,
+    /// [`Db::asked_after`].
+    asked_after: u64,
     /// How many of its commits began the space's chain again, writing it whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     begun_again: u64,
@@ -1490,6 +1492,7 @@ impl<F: File> Db<F> {
             #[cfg(debug_assertions)]
             leaf_walks: (0, 0),
             entries_laid: 0,
+            asked_after: 0,
             #[cfg(debug_assertions)]
             begun_again: 0,
             #[cfg(debug_assertions)]
@@ -1604,6 +1607,14 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn entries_laid(&self) -> u64 {
         self.entries_laid
+    }
+
+    /// How many pages of the commits before them the commits of this store have asked after, since it was opened, to
+    /// find what they stop using: whether the write still has the page, read it to write it again, or let it go with
+    /// everything under it. Each page a write read is asked after, and of a page read each child.
+    #[must_use]
+    pub fn asked_after(&self) -> u64 {
+        self.asked_after
     }
 
     /// What it has cost since it was made or opened, of what the file it writes does not say: for a check that each is
