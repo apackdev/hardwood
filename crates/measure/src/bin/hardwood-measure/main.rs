@@ -24,10 +24,10 @@
 //! - `speed-reads`, `speed-durable-commit`, `speed-step-and-reply` (Unix): the door read beside LMDB for what
 //!   `point-read` and `range-count`, `durable-commit`, and `step` and `streamed-reply` read of LMDB alone, for the
 //!   speed claims of stage 5's gate. A record of one is written only if the claim holds.
-//! - `paired <a> <b> <row> <pairs>` (Unix): two builds of this program, at `<a>` and `<b>`, timed pair by pair on
-//!   the door for a row of `speed-step-and-reply` (`step`, `app` or `appended`), nothing synced. It is not one of
-//!   `all`, writes no record, and prints each pair and what the pairs say (`paired.rs`). `paired-read <a against
-//!   b> <a against itself>...` reads files of what it printed: whether `b` is past what `a` against itself gave.
+//! - `paired <a> <b> <rows> <pairs>` (Unix): two builds of this program, at `<a>` and `<b>`, timed pair by pair on
+//!   the door for rows of `speed-step-and-reply` (`step`, `app`, `appended`), nothing synced, beside `<a>` against
+//!   itself on the same things. It is not one of `all`, writes no record, and prints each pair and what the pairs
+//!   say (`paired.rs`). `paired-read <log>` says the same of what one printed.
 //! - `all`: every one of those that is a reading of this system, one after another, under one set of conditions.
 
 mod durable_commit;
@@ -61,9 +61,9 @@ const USAGE: &str = "hardwood-measure <reading> [--record] [--loaded]
   speed-step-and-reply  Unix: the step and the streamed reply on the door beside LMDB
   all              every reading above that is of this system, one after another
 
-hardwood-measure paired <a> <b> <row> <pairs>
-  Unix: the programs at <a> and <b>, each a build of this one, timed pair by pair on the door for a row
-  (step, app or appended) of speed-step-and-reply";
+hardwood-measure paired <a> <b> <rows> <pairs>
+  Unix: the programs at <a> and <b>, each a build of this one, timed pair by pair on the door for rows
+  (step, app, appended, with commas between) of speed-step-and-reply, beside <a> against itself";
 
 /// How a reading that is not of this system begins what it says, so that `all` passes over it.
 const NOT_HERE: &str = "not a reading of this system: ";
@@ -109,9 +109,9 @@ fn main() -> ExitCode {
     }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let apart = match words.as_slice() {
-        [side, row, dir] if *side == paired::SIDE => Some(paired::side(row, Path::new(dir), false)),
-        [side, row, dir, small] if *side == paired::SIDE && *small == paired::SMALL => {
-            Some(paired::side(row, Path::new(dir), true))
+        [side, dir] if *side == paired::SIDE => Some(paired::side(Path::new(dir), false)),
+        [side, dir, small] if *side == paired::SIDE && *small == paired::SMALL => {
+            Some(paired::side(Path::new(dir), true))
         }
         [driver, rest @ ..] if *driver == paired::DRIVER => Some(paired::drive(rest)),
         [read, rest @ ..] if *read == paired::READ => Some(paired::read(rest)),

@@ -6,8 +6,8 @@ name: paired
 # in its log, each pair and what the pairs say.
 #
 # Each build is the commit this was started on with one ref merged into it, so both have this measure whatever
-# the ref has. For each row it reads `a` against itself, then `a` against `b`, then `a` against itself again: `b`
-# is read as another build only past everything the two readings of `a` against itself gave.
+# the ref has. Four sides are started, three of `a` and one of `b`; every thing of a row is done by all four, and
+# `b` is read as another build only past what `a` against itself gave on the same things.
 on:
   workflow_dispatch:
     inputs:
@@ -18,8 +18,8 @@ on:
         description: The ref build b is of, merged likewise
         required: true
       rows:
-        description: The rows to read, of step, app and appended
-        default: step app appended
+        description: The rows to read, of step, app and appended, with commas between
+        default: step,app,appended
       pairs:
         description: How many pairs of each row are kept
         default: "960"
@@ -65,13 +65,4 @@ jobs:
       - name: Read
         run: |
           set -o pipefail
-          for row in $ROWS; do
-            turn=0
-            for other in a b a; do
-              turn=$((turn + 1))
-              echo "==== $row: a against $other"
-              "$RUNNER_TEMP/a" paired "$RUNNER_TEMP/a" "$RUNNER_TEMP/$other" "$row" "$PAIRS" | tee "$RUNNER_TEMP/$row-$turn"
-            done
-            echo "==== $row: b against the floor"
-            "$RUNNER_TEMP/a" paired-read "$RUNNER_TEMP/$row-2" "$RUNNER_TEMP/$row-1" "$RUNNER_TEMP/$row-3"
-          done
+          "$RUNNER_TEMP/a" paired "$RUNNER_TEMP/a" "$RUNNER_TEMP/b" "$ROWS" "$PAIRS" | tee "$RUNNER_TEMP/pairs"
