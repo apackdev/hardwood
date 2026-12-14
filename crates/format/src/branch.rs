@@ -224,6 +224,45 @@ impl<'p> Writer<'p> {
     }
 }
 
+/// Write the branch in `page` again over the separators it has: what each entry says of its child, and its summary,
+/// written over where they lie, in the order of the slots, and the page given `stamp` and its checksum, taken by
+/// `sum` as [`Writer::finish_by`] takes it. The prefix, the separators and where each entry lies stand. So of a
+/// page a [`Writer`] laid, what is left is the page a writer lays for the same separators over these children, byte
+/// for byte, and no separator was read, cut or laid to make it.
+///
+/// # Errors
+///
+/// What [`Branch::open`] and [`Branch::entry`] refuse of the page. [`Malformed::OutOfPage`] if `under` gives fewer
+/// than the branch has entries, or more. [`Malformed::Reserved`] for a summary that is not of the page's width, or
+/// a child that is the file's first page. Refused, the page may have been written over in part, and is no page.
+pub fn write_over<'u>(
+    page: &mut [u8],
+    stamp: Seq,
+    under: impl IntoIterator<Item = (Child, &'u [u8])>,
+    sum: impl Fn(u32, &[u8]) -> u32,
+) -> Result<u32, Malformed> {
+    let Branch { header, prefix, summary: wide, .. } = Branch::open(page)?;
+    let entries = usize::from(header.entries);
+    let mut under = under.into_iter();
+    for nth in 0..entries {
+        // Where the entry says its child, past its separator, held to the page as a read holds it.
+        let here = Branch { page, header, prefix, summary: wide }.entry(nth)?.key;
+        let begins = usize::from(u16_at(page, PREFIX + prefix + 2 * nth));
+        let at = begins + ENTRY + here.here.len() + if here.rest.is_some() { Spill::BYTES } else { 0 };
+        let (child, summary) = under.next().ok_or(Malformed::OutOfPage)?;
+        if summary.len() != wide || child.page.get() == 0 {
+            return Err(Malformed::Reserved);
+        }
+        child.write(&mut page[at..at + Child::BYTES]);
+        page[at + Child::BYTES..at + Child::BYTES + wide].copy_from_slice(summary);
+    }
+    if under.next().is_some() {
+        return Err(Malformed::OutOfPage);
+    }
+    page::Header { stamp, ..header }.write(page)?;
+    page::seal_by(page, sum)
+}
+
 /// A branch, read from a page.
 #[derive(Clone, Copy, Debug)]
 pub struct Branch<'p> {
@@ -516,6 +555,61 @@ mod tests {
     }
 
     const ELSEWHERE: Spill = Spill { len: 9, page: page(3), hash: [7; 16], head: false };
+
+    /// A branch written over is the branch a writer lays for the same separators over the children given: with a
+    /// prefix, a summary, a separator that goes on elsewhere and one of no bytes. And it is refused, for children
+    /// fewer or more than its entries, a summary of another width, and a child that is the file's first page.
+    #[test]
+    fn a_branch_written_over_is_the_one_a_writer_lays_over_those_children() {
+        type Under<'u> = [(Child, &'u [u8]); 4];
+        let long = [b'g'; 4096 / 8];
+        let goes_on = Part { here: &long[..Limits::of(4096).key], rest: Some(ELSEWHERE) };
+        let keys = [Part::whole(b""), goes_on, Part::whole(b"m"), Part::whole(b"t")];
+        let laid = |stamp: Seq, under: &Under<'_>| {
+            let mut page = [0xEE; 4096];
+            let mut writer = Writer::new(&mut page, stamp, b"k:", 2).expect("it has room");
+            for (key, (child, summary)) in keys.iter().zip(under) {
+                writer.push(&Entry { key: *key, child: *child, summary }).expect("it has room");
+            }
+            let sum = writer.finish();
+            (page, sum)
+        };
+        let was: Under<'_> = [(LOWER, &[1, 2]), (UPPER, &[3, 4]), (LOWER, &[5, 6]), (UPPER, &[7, 8])];
+        let other = Child { page: page(99), checksum: 9, stamp: Seq::new(2, 7), interval: Seq::new(2, 6), ..LOWER };
+        let last = Child { count: 1, hash: [3; 16], ..UPPER };
+        let now: Under<'_> = [(UPPER, &[9, 9]), (other, &[3, 4]), (LOWER, &[5, 6]), (last, &[0, 1])];
+        let (before, _) = laid(Seq::new(1, 5), &was);
+        let (wanted, sum) = laid(Seq::new(2, 7), &now);
+        let over = |under: &[(Child, &[u8])]| {
+            let mut page = before;
+            let sum = super::write_over(&mut page, Seq::new(2, 7), under.iter().copied(), crate::hash::crc32c);
+            (page, sum)
+        };
+        let (written, said) = over(&now);
+        assert_eq!(said, Ok(sum));
+        assert!(written == wanted, "the page written over is the page laid");
+        assert!(Branch::whole(&written).is_ok());
+        // Written over with what it had, under the stamp it had, it is the page it was.
+        let mut again = before;
+        assert!(super::write_over(&mut again, Seq::new(1, 5), was, crate::hash::crc32c).is_ok());
+        assert!(again == before, "what it had written over it changes nothing");
+        // Refused.
+        assert_eq!(over(&now[..3]).1, Err(Malformed::OutOfPage));
+        let more = [now[0], now[1], now[2], now[3], now[0]];
+        assert_eq!(over(&more).1, Err(Malformed::OutOfPage));
+        let mut wide = now;
+        wide[2].1 = &[5, 6, 7];
+        assert_eq!(over(&wide).1, Err(Malformed::Reserved));
+        let mut first = now;
+        first[3].0.page = page_zero();
+        assert_eq!(over(&first).1, Err(Malformed::Reserved));
+        // A leaf is not written over as a branch.
+        let mut leaf = [0; 4096];
+        page::Header { kind: Kind::Leaf, entries: 0, stamp: Seq::new(1, 5) }.write(&mut leaf).expect("it is a page");
+        let none = core::iter::empty::<(Child, &[u8])>();
+        let refused = super::write_over(&mut leaf, Seq::new(1, 5), none, crate::hash::crc32c);
+        assert_eq!(refused, Err(Malformed::NotA(Kind::Branch)));
+    }
 
     /// A prefix and two entries of the most an entry may be, each with a separator that goes on elsewhere and the
     /// widest summary, at every size a page is: what is written is what is read.
