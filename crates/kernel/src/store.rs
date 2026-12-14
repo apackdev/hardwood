@@ -288,7 +288,7 @@ pub struct Kept {
 }
 
 /// TRIAL: how many pages a database keeps as its own commits wrote them, 16 MiB of pages of 4 KiB.
-pub const KEEPS_WRITTEN: usize = 4096;
+pub const KEEPS_WRITTEN: usize = 256;
 
 /// How many pages that are not branches a database keeps in memory.
 pub const KEEPS: usize = 256;
