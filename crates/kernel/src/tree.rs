@@ -1164,6 +1164,15 @@ struct Had {
     runs: BTreeMap<u64, u64>,
     /// The pages the write spilled.
     spilled: BTreeSet<u64>,
+    /// Of each branch in memory that has still the page it was read from (W38), a page of a commit before: which
+    /// of its entries the write read, by where each is in the page, in order. Every other entry of it is the page
+    /// its own page names there, which the write has as it was: none of those is among [`Had::kept`], and none is
+    /// asked after (W38b).
+    stands: BTreeMap<u64, Vec<u16>>,
+    /// In a build with checks: that every entry of every branch is gone into, as before W38b, to hold what is found
+    /// so to what is found by passing over ([`Db::left`]).
+    #[cfg(debug_assertions)]
+    every_entry: bool,
 }
 
 impl Had {
@@ -1176,7 +1185,7 @@ impl Had {
 
 /// What a commit stops using of the commit before it: pages, and subtrees that went whole, each the root as
 /// its parent said it and its level.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq)]
 struct Left {
     freed: Vec<Extent>,
     /// Of the pages it frees, those born after every checkpoint held: young.
@@ -3046,6 +3055,27 @@ mod tests {
         assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
         let all = (Bound::Unbounded, Bound::Unbounded);
         assert_eq!(db.count(At::Newest, b"t", &all), Ok(2000));
+    }
+
+    /// An entry of a branch that has its page, and is a page stamped by the write itself, is reached as a page the
+    /// write spilled is, and not passed over as one the branch's page names (W38b). No write comes to have one: a
+    /// page of a commit before names none of the write's, and a spill leaves no branch in memory. So one is made
+    /// here by hand, of a page that is not the write's: the commit reads it as the write's own, finds it is not,
+    /// and refuses.
+    #[test]
+    #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
+    fn a_page_of_the_write_s_own_under_a_branch_that_has_its_page_is_reached_as_the_write_s_own() {
+        let (mut db, _) = three_levels();
+        db.begin().expect("it begins");
+        assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+        let write = db.write.as_mut().expect("a write is open");
+        let seq = write.seq;
+        let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
+        let Some(Node::Branch(entries, read)) = held.root.as_mut() else { panic!("the root was read") };
+        assert!(read.was.is_some(), "the root read has its page");
+        let Some((_, Node::Page(last))) = Rc::make_mut(entries).last_mut() else { panic!("the last was not read") };
+        last.child.stamp = seq;
+        assert!(db.commit().is_err(), "a page that is not the write's was taken for a page the root's page names");
     }
 
     /// A root that gives way to its first child, which the write changed below, writes again what it changed and no

@@ -330,9 +330,37 @@ impl<F: File> Db<F> {
             }
             Node::Branch(entries, from) => {
                 had.read.extend(from.pages.iter().map(|page| page.get()));
-                for (_, child) in entries.iter() {
-                    self.reached(child, level - 1, seq, had, live)?;
+                // A branch that has the page it was read from has that page's entries, each in its place (W38). Where
+                // the page is of a commit before, an entry that is a page still is the page that page names there,
+                // which names no page of this write: it is kept by being passed over here and not asked after by
+                // `leaves`, and only the entries the write read are gone into. A page the write spilled is stamped
+                // with the write's number and is asked after by nobody: what a branch read from one still has is
+                // kept as any page is. It is told by its stamp and not by what the write says it spilled, which a
+                // spill the system refused has already taken the page out of.
+                let stands = match (&from.was, from.pages.first()) {
+                    (Some(was), Some(page)) if page::Header::read(was).is_ok_and(|header| header.stamp != seq) => {
+                        Some(page.get())
+                    }
+                    _ => None,
+                };
+                // A build with checks finds it all again as it was found before, every entry gone into (`Db::left`).
+                #[cfg(debug_assertions)]
+                let stands = stands.filter(|_| !had.every_entry);
+                let Some(page) = stands else {
+                    for (_, child) in entries.iter() {
+                        self.reached(child, level - 1, seq, had, live)?;
+                    }
+                    return Ok(());
+                };
+                let mut read = Vec::new();
+                for (at, (_, child)) in entries.iter().enumerate() {
+                    if !matches!(child, Node::Page(under) if under.child.stamp != seq) {
+                        read.push(at as u16);
+                        self.reached(child, level - 1, seq, had, live)?;
+                    }
                 }
+                let before = had.stands.insert(page, read);
+                debug_assert!(before.is_none(), "page {page} is the page of two branches in memory");
             }
         }
         Ok(())
@@ -399,12 +427,24 @@ impl<F: File> Db<F> {
         // write's own pages are not noted, and what was noted building is cleared where a write begins. Matched on the
         // whole child all the same, so that a note can never stand for another version of its page.
         let found = noted.get(&page).or_else(|| self.noted_building.get(&page)).filter(|(named, _)| named == child);
-        let (spills, children) = match found.cloned() {
-            Some((_, parts)) => {
+        // Of a branch that stands in memory over this page, only the children the write read are asked after: the
+        // rest the write has as this page names them (W38b). Of any other page read, every child is.
+        let stands = had.stands.get(&page);
+        let asked = |children: &[Child]| -> Vec<Child> {
+            match stands {
+                Some(read) => read.iter().map(|at| children[usize::from(*at)]).collect(),
+                None => children.to_vec(),
+            }
+        };
+        #[cfg(debug_assertions)]
+        let noted_whole = found.map(|(_, parts)| parts.clone());
+        let (spills, children) = match found.map(|(_, (spills, children))| (spills.clone(), asked(children))) {
+            Some(parts) => {
                 #[cfg(debug_assertions)]
                 {
                     self.left_read.0 += 1;
-                    assert_eq!(self.parts(child, level)?, parts, "what was noted of page {page} is what it names");
+                    let named = self.parts(child, level)?;
+                    assert_eq!(Some(named), noted_whole, "what was noted of page {page} is what it names");
                 }
                 parts
             }
@@ -413,7 +453,8 @@ impl<F: File> Db<F> {
                 {
                     self.left_read.1 += 1;
                 }
-                self.parts(child, level)?
+                let (spills, children) = self.parts(child, level)?;
+                (spills, asked(&children))
             }
         };
         // Born after every checkpoint held, it is in no checkpoint's tree: young. A planted page is stamped before the
@@ -441,12 +482,42 @@ impl<F: File> Db<F> {
     /// Everything a write stops using of the commit it began from, the catalog as the write leaves it being
     /// `catalog`: the pages, and the subtrees that went whole.
     fn left(&mut self, write: &Write, catalog: &Node, rests: &BTreeMap<u64, Spill>) -> Result<Left, Error> {
+        let left = self.left_by(write, catalog, rests, false)?;
+        // A build with checks finds it again as it was found before a branch that has its page was passed over
+        // (W38b), every entry of every branch gone into and every child of every page read asked after, and holds
+        // the two to be the same pages in the same order. What the second finding counts is not counted, and where
+        // the system refuses it a page, nothing is held.
+        #[cfg(debug_assertions)]
+        {
+            let counted = (self.asked_after, self.left_read, self.reached_laid, self.cells_read);
+            let every = self.left_by(write, catalog, rests, true);
+            (self.asked_after, self.left_read, self.reached_laid, self.cells_read) = counted;
+            if let Ok(every) = every {
+                assert_eq!(left, every, "what a commit stops using is what it is with every entry gone into");
+            }
+        }
+        Ok(left)
+    }
+
+    /// [`Db::left`], with every entry of every branch gone into if `every_entry`: as it was found before W38b.
+    fn left_by(
+        &mut self,
+        write: &Write,
+        catalog: &Node,
+        rests: &BTreeMap<u64, Spill>,
+        every_entry: bool,
+    ) -> Result<Left, Error> {
         let before = self.commits[self.commits.len() - 1];
         let mut had = Had {
             read: write.read.iter().copied().collect(),
             spilled: write.spilled.iter().copied().collect(),
             ..Had::default()
         };
+        #[cfg(debug_assertions)]
+        {
+            had.every_entry = every_entry;
+        }
+        let _ = every_entry;
         let mut left = Left::default();
         for tree in write.trees.values().flatten() {
             if let Some(root) = &tree.root {
