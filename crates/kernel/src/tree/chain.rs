@@ -26,7 +26,7 @@ use hardwood_format::{Malformed, PageNumber};
 
 use super::{Db, Error, FULL, own};
 
-use crate::space::{Changed, Extent, Space};
+use crate::space::{Changed, Extent, Space, joined};
 use crate::system::File;
 
 /// How many rounds of taking pages a commit's chain is given to find as many as its change needs. A round takes what
@@ -507,13 +507,11 @@ impl<F: File> Db<F> {
                 // name it. A page of it born after every checkpoint held is in no checkpoint's chain, and is young. A
                 // writer that follows from before this commit reads the chain begun again whole and stops at its first
                 // page, never reaching the chain before.
-                for before in &said.chain {
-                    if self.young_after.is_some_and(|after| before.stamp > after) {
-                        self.space.queue_young(number, (before.page.get(), 1));
-                    } else {
-                        self.space.queue(number, (before.page.get(), 1));
-                    }
-                }
+                let (young, old): (Vec<_>, Vec<_>) =
+                    said.chain.iter().partition(|before| self.young_after.is_some_and(|after| before.stamp > after));
+                let pages = |of: Vec<&Before>| of.into_iter().map(|before| (before.page.get(), 1)).collect();
+                joined(pages(young)).into_iter().for_each(|run| self.space.queue_young(number, run));
+                joined(pages(old)).into_iter().for_each(|run| self.space.queue(number, run));
                 None
             }
             None => None,

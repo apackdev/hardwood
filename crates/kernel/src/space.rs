@@ -117,6 +117,26 @@ struct Undo {
     out: Vec<Extent>,
 }
 
+/// Extents joined where one ends and the next begins, in the order they lie in: the same pages in as few runs as they
+/// lie in. A commit stops using pages that were mostly written together, and each extent that waits is said in the
+/// space's chain and given back on its own. The extents share no page; an empty one is left out.
+#[must_use]
+pub fn joined(mut extents: Vec<Extent>) -> Vec<Extent> {
+    extents.retain(|(_, pages)| *pages > 0);
+    extents.sort_unstable();
+    let mut runs: Vec<Extent> = Vec::with_capacity(extents.len());
+    for (first, pages) in extents {
+        match runs.last_mut() {
+            Some((at, held)) if *at + *held == first => *held += pages,
+            last => {
+                debug_assert!(last.is_none_or(|(at, held)| *at + *held < first), "extents joined share no page");
+                runs.push((first, pages));
+            }
+        }
+    }
+    runs
+}
+
 /// Whether two extents share a page: one that only touches the other shares none.
 fn overlap((at, held): Extent, (first, pages): Extent) -> bool {
     at < first + pages && first < at + held
