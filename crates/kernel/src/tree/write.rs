@@ -387,6 +387,10 @@ impl<F: File> Db<F> {
         let page = self.store.page_size();
         if self.brought >= (self.bound.saturating_mul(page) / 8).max(page) {
             self.brought = 0;
+            #[cfg(debug_assertions)]
+            {
+                self.weighings += 1;
+            }
             if self.held_pages() > self.bound {
                 // A spill is for memory: one the system refuses leaves the write as it was, to try again.
                 let _ = self.spill_write();

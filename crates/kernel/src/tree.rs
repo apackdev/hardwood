@@ -1056,6 +1056,9 @@ pub struct Db<F: File> {
     /// How many extents its commits put in the queue as they read what was dropped whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     walked: u64,
+    /// How many times a write has been weighed against its bound, by a walk of all it has: [`Db::weighings`].
+    #[cfg(debug_assertions)]
+    weighings: u64,
     /// Whether a write holds a leaf it changes as rows: [`Db::write_by_rows`].
     #[cfg(debug_assertions)]
     by_rows: bool,
@@ -1486,6 +1489,8 @@ impl<F: File> Db<F> {
             #[cfg(debug_assertions)]
             walked: 0,
             #[cfg(debug_assertions)]
+            weighings: 0,
+            #[cfg(debug_assertions)]
             by_rows: false,
             #[cfg(debug_assertions)]
             moved: (0, 0),
@@ -1619,6 +1624,15 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn rows_lifted(&self) -> u64 {
         self.lifted
+    }
+
+    /// How many times a write of its has been weighed against its bound, which is a walk of everything the write
+    /// has in memory: for a count that a write is weighed only when what it has could be past the bound (W36).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn weighings(&self) -> u64 {
+        self.weighings
     }
 
     /// Whether a write holds leaves it changes as rows.
