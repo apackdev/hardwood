@@ -932,6 +932,7 @@ fn a_run_of_pages_is_written_from_where_they_lie() {
     hold.transact(|db| (0..20_000).step_by(40).try_for_each(|n| db.put(b"t", &key(n), &[1; 100]).map(|_| ())))
         .expect("it is committed");
     let (asked, most, written) = (asks().1 - was.1, most_asked_at_once(), counts.read());
+    let often = asks().0 - was.0;
     let (to_data, calls) = (written.to_data - wrote.to_data, written.writes - wrote.writes);
     // 512 pages in one run, one call for them and one for the journal's record, before and after.
     assert_eq!((to_data, calls), (512 * u64::from(PAGE), 2), "what the commit wrote, and in how many calls");
@@ -940,8 +941,14 @@ fn a_run_of_pages_is_written_from_where_they_lie() {
     // saying where 512 pages lie takes, under 5,360,000.
     if WRITES_PARTS {
         assert!(most < to_data / 4, "{most} bytes asked for at once, for a run of {to_data}");
+        // W47: a leaf with nothing to place is written from where it lies, under a header beside it, and is not
+        // copied to be given one. As it is, a build without checks asks 6,104 times for 5,348,065 bytes. Written
+        // before the change: an ask and 4,096 bytes fewer for each of the leaves among the 512 pages, which are 500
+        // to 510 of them, and up to 32,000 bytes more to say where twice as many parts lie: 5,590 to 5,612 asks for
+        // 3,270,000 to 3,330,000 bytes.
         if !cfg!(debug_assertions) {
-            assert!((5_300_000..5_360_000).contains(&asked), "{asked} bytes asked for");
+            assert!((3_270_000..3_330_000).contains(&asked), "{asked} bytes asked for");
+            assert!((5_590..=5_612).contains(&often), "{often} asks");
         }
     } else {
         // Windows has no such call yet: the run is joined in room asked for once, as it was everywhere.
