@@ -3399,6 +3399,20 @@ mod tests {
         assert!(Over::of(laid(&[Part::whole(b""), goes_on]), &child).is_none(), "a separator that goes on elsewhere");
         let over = Over::of(laid(&[Part::whole(b""), Part::whole(b"m")]), &child).expect("a page of two entries");
         assert_eq!((over.len(), over.under(b"a"), over.under(b"m"), over.under(b"z")), (2, 0, 1, 1));
+        // Nor is one with an entry that is none: a page this store laid is believed well formed with no pass over it
+        // (W26), so one rewritten beneath the store comes this far, and is left to whoever reads its entries to refuse.
+        let whole = laid(&[Part::whole(b""), Part::whole(b"m")]);
+        let slot = |nth: usize| usize::from(u16::from_le_bytes([whole[20 + 2 * nth], whole[21 + 2 * nth]]));
+        let mut out_of_page = whole.to_vec();
+        out_of_page[22..24].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(Over::of(out_of_page.into(), &child).is_none(), "a second entry that lies outside the page");
+        for nth in 0..2 {
+            let mut no_child = whole.to_vec();
+            let page = slot(nth) + 3 + [0, 1][nth];
+            assert_eq!(no_child[page..page + 6], [9, 0, 0, 0, 0, 0], "where entry {nth} names its child");
+            no_child[page] = 0;
+            assert!(Over::of(no_child.into(), &child).is_none(), "entry {nth} names the file's first page");
+        }
     }
 
     /// A commit that changes one tree of a catalog of two levels or more reads no page of the catalog again to find

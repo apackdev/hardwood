@@ -18,8 +18,8 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-/// Why no entry of the page is refused.
-const HELD: &str = "a page held to its structure is the branch it was read as";
+/// Why no entry of the page is refused: [`Over::of`] read each, and the page is not written while it is held.
+const HELD: &str = "each entry of a branch held as its page was read where it was made so";
 
 /// A separator of the page goes on nowhere, so nothing is asked for its rest.
 fn nowhere(_: &Spill) -> Result<Bytes, Malformed> {
@@ -38,12 +38,18 @@ pub(super) struct Over {
 }
 
 impl Over {
-    /// The branch `page` is, nothing read under it, with what its parent says is under it: of a page held to its
-    /// structure, which whoever makes it has seen to. None, of a page with no entry, which no writer lays and a
-    /// file made elsewhere could hold, or with a separator that goes on elsewhere: neither is held so.
+    /// The branch `page` is, nothing read under it, with what its parent says is under it. None, of a page with no
+    /// entry, which no writer lays and a file made elsewhere could hold; with a separator that goes on elsewhere;
+    /// or with an entry that is none: none of the three is held so.
+    ///
+    /// Each entry is read here, once, and nothing after this refuses one. A page held to its structure has been
+    /// read so before, but a page this store laid is believed well formed with no pass over it (W26), and one
+    /// rewritten beneath the store, to the checksum and the stamp laid, comes this far: it is left to whoever
+    /// reads its entries one by one, who refuses it.
     pub(super) fn of(page: Rc<[u8]>, child: &Child) -> Option<Over> {
         let branch = Branch::open(&page).ok()?;
-        if branch.is_empty() || branch.any_goes_on() {
+        let whole_here = branch.entries().all(|entry| entry.is_ok_and(|entry| entry.key.rest.is_none()));
+        if branch.is_empty() || !whole_here {
             return None;
         }
         Some(Over { page, child: *child, read: Vec::new() })
