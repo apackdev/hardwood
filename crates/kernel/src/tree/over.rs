@@ -99,10 +99,36 @@ impl Over {
         Under::new(entry.child, entry.summary)
     }
 
-    /// The separator of an entry, whole.
-    pub(super) fn separator(&self, nth: usize) -> Bytes {
+    /// The separators of the entries read, whole, one after another: what [`Over::separator_read`] is given. No
+    /// bytes, where the page's separators share none: each is then whole where it lies in the page.
+    pub(super) fn separators_read(&self) -> Vec<u8> {
         let branch = self.branch();
-        [branch.prefix(), branch.entry(nth).expect(HELD).key.here].concat()
+        let prefix = branch.prefix();
+        if prefix.is_empty() {
+            return Vec::new();
+        }
+        let here = |at: &u16| branch.entry(usize::from(*at)).expect(HELD).key.here;
+        let all: usize = self.read.iter().map(|(at, _)| prefix.len() + here(at).len()).sum();
+        let mut keys = Vec::with_capacity(all);
+        for (at, _) in &self.read {
+            keys.extend_from_slice(prefix);
+            keys.extend_from_slice(here(at));
+        }
+        keys
+    }
+
+    /// The separator of an entry read, whole, and no copy of it: where it lies in the page, or in `keys`, which
+    /// [`Over::separators_read`] made, from `from` on, which is moved past it. Asked of each entry read, in order.
+    pub(super) fn separator_read<'a>(&'a self, nth: usize, keys: &'a [u8], from: &mut usize) -> &'a [u8] {
+        let page: &'a [u8] = &self.page;
+        let branch = Branch::open(page).expect(HELD);
+        let here = branch.entry(nth).expect(HELD).key.here;
+        if branch.prefix().is_empty() {
+            return here;
+        }
+        let begins = *from;
+        *from += branch.prefix().len() + here.len();
+        &keys[begins..*from]
     }
 
     /// The child the write read under an entry, if it read one.
@@ -141,9 +167,14 @@ impl Over {
         (0..self.len()).filter(move |nth| read.next_if_eq(nth).is_none()).map(|nth| (nth, self.says(nth)))
     }
 
-    /// The branch entry by entry: every separator whole, in one buffer, and under each the child read or the page its
-    /// entry names. What a branch read from the page entry by entry is, with the children read where the pages were.
-    pub(super) fn entries(&self) -> Vec<(Sep, Node)> {
+    /// Whether the separator of an entry is `key`.
+    pub(super) fn begins_at(&self, nth: usize, key: &[u8]) -> bool {
+        let branch = self.branch();
+        key.strip_prefix(branch.prefix()) == Some(branch.entry(nth).expect(HELD).key.here)
+    }
+
+    /// Every separator of the page, whole, in one buffer, and what the page says of the child under each.
+    pub(super) fn separators(&self) -> Vec<(Sep, Under)> {
         let branch = self.branch();
         let mut keys: Vec<u8> = Vec::with_capacity(self.page.len());
         let mut ends: Vec<(u32, Under)> = Vec::with_capacity(branch.len());
@@ -154,11 +185,20 @@ impl Over {
             ends.push((keys.len() as u32, Under::new(entry.child, entry.summary)));
         }
         let keys = Rc::new(keys);
-        let mut read = self.read.iter().peekable();
         let mut from = 0;
-        let entries = ends.into_iter().enumerate().map(|(nth, (to, under))| {
+        let separators = ends.into_iter().map(|(to, under)| {
             let separator = Sep::Read(Rc::clone(&keys), from, to);
             from = to;
+            (separator, under)
+        });
+        separators.collect()
+    }
+
+    /// The branch entry by entry: every separator whole, in one buffer, and under each the child read or the page its
+    /// entry names. What a branch read from the page entry by entry is, with the children read where the pages were.
+    pub(super) fn entries(&self) -> Vec<(Sep, Node)> {
+        let mut read = self.read.iter().peekable();
+        let entries = self.separators().into_iter().enumerate().map(|(nth, (separator, under))| {
             let node = match read.next_if(|(at, _)| usize::from(*at) == nth) {
                 Some((_, node)) => node.clone(),
                 None => Node::Page(under),
