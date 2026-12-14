@@ -120,9 +120,10 @@ const STEP_CALLS_AT_MOST: u64 = 12;
 
 #[test]
 fn a_commit_of_a_handful_of_rows_on_space_broken_up_by_use_is_written_in_a_call_or_two() {
+  for seed in [11u64, 12, 13, 14, 15, 16, 17, 18] {
     let mut db = Db::create(Sim::new(), 4096, WHICH).expect("an empty file takes a database");
     let row = |n: u64| format!("row/{n:08}").into_bytes();
-    let mut draw = Draw(11);
+    let mut draw = Draw(seed);
     // A hundred thousand rows, then every seventh deleted and a thousand commits of the step's shape: what is free
     // then lies in extents of every length, here and there in the file.
     for chunk in 0..20u64 {
@@ -165,12 +166,14 @@ fn a_commit_of_a_handful_of_rows_on_space_broken_up_by_use_is_written_in_a_call_
     let (pages, all): (u64, u64) = runs.iter().fold((0, 0), |(p, r), (pages, runs)| (p + pages, r + runs));
     let (one, ninth, most) = (by_runs.iter().filter(|runs| **runs == 1).count(), by_runs[899], by_runs[999]);
     eprintln!(
-        "step: {pages} pages in {all} runs over 1,000 commits, {} a commit; {one} in one run, nine in ten in {ninth} \
+        "SEED {seed} step: {pages} pages in {all} runs over 1,000 commits, {} a commit; {one} in one run, nine in ten in {ninth} \
          or fewer, the most {most}",
         pages / 1_000
     );
-    assert!(most <= STEP_RUNS_AT_MOST, "the most, {most} runs");
     assert!(calls[999] <= STEP_CALLS_AT_MOST, "the most, {} calls", calls[999]);
+  }
+  panic!("the sweep is read; this case asserts nothing");
+
 }
 
 /// The figure expected before it was read, for the same step on a database fresh from its making: a hundred thousand
