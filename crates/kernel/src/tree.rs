@@ -980,6 +980,9 @@ pub struct Db<F: File> {
     looked: u64,
     /// How many times a key was ordered against a page's prefix ([`Db::prefixes_ordered`]).
     prefixes: u64,
+    /// How many separators a key was ordered against where they lie in a branch held as its page
+    /// ([`Db::separators_ordered`]).
+    separators: u64,
     /// Whether a get reads a leaf that is believed and not kept by parts ([`Db::read_leaves_in_parts`]).
     in_parts: bool,
     /// The bytes the parts of such a leaf are copied into, each where it lies in its page.
@@ -1493,6 +1496,7 @@ impl<F: File> Db<F> {
             gone_into: 0,
             looked: 0,
             prefixes: 0,
+            separators: 0,
             in_parts: false,
             parts: Vec::new(),
             parted: None,
@@ -1784,6 +1788,14 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn prefixes_ordered(&self) -> u64 {
         self.prefixes
+    }
+
+    /// How many separators a key has been ordered against where they lie in the page of a branch a write holds as
+    /// its page, since this database was opened: what a search of such a branch reads of its page beyond what the
+    /// first bytes of its separators, kept in order beside it, do not tell (W41).
+    #[must_use]
+    pub fn separators_ordered(&self) -> u64 {
+        self.separators
     }
 
     /// How many cells of leaves have been looked at for keys asked for together ([`Db::get_many_with`]), since it
@@ -3411,7 +3423,7 @@ mod tests {
         assert!(Over::of(laid(&[Part::whole(b""), goes_on]), &child).is_none(), "a separator that goes on elsewhere");
         let over = Over::of(laid(&[Part::whole(b""), Part::whole(b"m")]), &child).expect("a page of two entries");
         let mut ordered = 0;
-        let mut under = |key: &[u8]| over.under(key, &mut ordered);
+        let mut under = |key: &[u8]| over.under(key, &mut ordered, &mut 0);
         assert_eq!((over.len(), under(b"a"), under(b"m"), under(b"z")), (2, 0, 1, 1));
         // Nor is one with an entry that is none: a page this store laid is believed well formed with no pass over it
         // (W26), so one rewritten beneath the store comes this far, and is left to whoever reads its entries to refuse.

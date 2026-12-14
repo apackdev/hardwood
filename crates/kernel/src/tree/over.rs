@@ -98,10 +98,16 @@ impl Over {
 
     /// Which entry a key is under: the last whose separator is not past it, and the first if none. The first's
     /// separator is the branch's fence, and not looked at.
-    pub(super) fn under(&self, key: &[u8], ordered: &mut u64) -> usize {
+    ///
+    /// `ordered` counts the prefix the key is set against, and `separators` each separator the key is ordered
+    /// against where it lies in the page.
+    pub(super) fn under(&self, key: &[u8], ordered: &mut u64, separators: &mut u64) -> usize {
         let branch = self.branch();
         let past = cells::past(branch.prefix(), key, ordered);
-        let order = |nth: usize| cells::order_past(&past, &branch.key(nth + 1)?, nowhere);
+        let order = |nth: usize| {
+            *separators += 1;
+            cells::order_past(&past, &branch.key(nth + 1)?, nowhere)
+        };
         cells::below(branch.len().saturating_sub(1), true, order).expect(HELD)
     }
 
