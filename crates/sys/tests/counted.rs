@@ -836,6 +836,33 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A write takes the rooms of the write before it (W48). The room a leaf was read into, which the write held until
+/// it ended, and the room a commit laid a page out in, which it held until the page was written, are each kept,
+/// up to 1,024 of a kind, and are a page's again in the next write: nothing is asked of the allocator for them, and
+/// nothing given back to it.
+///
+/// Five hundred leaves, a row put in each, three writes one after another. Counted are the rooms of a page asked
+/// for by each write and its commit: the first asks for the five hundred it reads its leaves into and the five
+/// hundred it lays them out in, and a few for the branches over them; the two after ask for next to none.
+#[test]
+fn a_write_takes_the_rooms_of_the_write_before_it() {
+    let (dir, mut hold) = twenty_thousand("counted-rooms-kept");
+    let mut asked = Vec::new();
+    for round in 0..3u8 {
+        let was = rooms();
+        hold.transact(|db| {
+            (0..20_000)
+                .step_by(40)
+                .try_for_each(|n| db.put(b"t", &key(n + u32::from(round)), &[round; 100]).map(|_| ()))
+        })
+        .expect("it is committed");
+        asked.push(rooms() - was);
+    }
+    assert!((1_000..=1_100).contains(&asked[0]), "{asked:?}: the first write asks for each room it uses");
+    assert!(asked[1..].iter().all(|asked| *asked < 40), "{asked:?}: and the writes after it for next to none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A branch a write copies, to change under it after a savepoint, asks for no numbers of its own (W41): the numbers
 /// of a branch held as its page are of the page, which no copy changes, and every copy of the branch has the ones
 /// any search under any of them made.
