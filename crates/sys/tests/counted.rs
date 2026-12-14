@@ -918,9 +918,10 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     // asked than was, each such branch being laid by the writer as well and made entries to be weighed: 2,244 to
     // 2,927 asks for 925,000 to 1,043,834 bytes, and 6,122 to 6,152 for 1,888,846 to 1,922,406 where it folds.
     // Read, not written before.
-    // W41: a branch held as its page asks once more, for the first eight bytes of each of its separators kept in
-    // order beside it, which was written before it: five asks a flush and some 1,560 bytes, 167 to 191 asks for
-    // 153,026 to 195,098 bytes; where it folds seven and some 2,220, 1,354 to 1,363 for 523,307 to 552,003.
+    // W41: a branch held as its page asks once more, for a number for each of its separators but the first's, made
+    // when a search first comes to the separator, which was written before it: five asks a flush and some 1,500
+    // bytes, 167 to 191 asks for 152,963 to 195,035 bytes; where it folds seven and some 2,100, 1,354 to 1,363 for
+    // 523,202 to 551,898.
     let (often, bytes) = match (folds, checked, checkpointed) {
         (false, false, false) => (165..=197, 148_500..=189_000),
         (false, false, true) => (160..=200, 147_500..=201_000),
