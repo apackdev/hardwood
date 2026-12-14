@@ -155,7 +155,7 @@ until a whole nightly run started by hand is named. Stage 5 still needs two clai
 | --- | --- | --- |
 | `speed.durable-commit-faster` | Held by its record: 0.45 of LMDB's time alone, 0.38 from four processes | Nothing |
 | `speed.reads-no-slower` | **Held by its record** (2026-12-11, `records/speed.reads-no-slower.md`): on the runner at master `e33edcf`, R7 to R17 merged (run 48827772442, load 0.58 on 3 cores), at the median a point read in a snapshot 0.89 of LMDB's, a snapshot around each read 0.56, a count 0.02, a scan of 100,000 rows 0.94. On the runner after #256 they were 6.31, 22.8 and 3.35 times LMDB's, and at `4562723`, before R9 to R17, a point read was 1.5 times and a scan 1.77 (run 48825788202) | [The read path](#the-read-path), R1 to R18 |
-| `speed.step-and-reply` | Not held. A step with nothing synced is 11 to 13 times LMDB's, and a commit of one row 47 to 63 times | [The write path](#the-write-path), W1 to W6. It is the tightest of the three: [The step's budget](#the-steps-budget) |
+| `speed.step-and-reply` | Not held. Read on an M1 Pro at master `dc948ec` (2026-12-13, one reading, the machine at a load of 7 to 11 of 10 cores): with nothing synced a step is 1.92 of LMDB's, a reply as the app writes one 2.84 and a reply appended to 2.80; made durable they are 0.61, 0.55 and 0.73 | [The write path](#the-write-path): [where a step's time goes](#where-a-steps-time-goes-at-w31), and the pieces it names. It is the tightest of the three: [The step's budget](#the-steps-budget) |
 
 What is open and what is running are not kept here: `gh pr list` and the runs are the record of those. This file
 changes when a piece lands.
@@ -1532,6 +1532,104 @@ value is here" not put back on the page; `believe_leaf` not holding the bit; the
 both builds; and no settle where a page is placed. Settling always survived until the settle's reads were counted. **In time: not read**; the reading is the
 paired measure's next run.
 
+**W32. A sum is three words at a step (2026-12-13, by the measurer).** Found in the profile above: CRC32C is 7.9
+parts in 100 of a step, by the processor's instruction already, one word at a step. The instruction answers three
+cycles after it is asked and the processor begins one every cycle, so a sum whose every word waits for the word
+before leaves two in three of the processor idle. A long input is now three runs one after another, each summed
+from nothing while the other two are, and the three joined: a CRC is linear over XOR, so a run's sum carried over
+the zeros of what follows it, XORed with what follows summed from nothing, is the sum of both, and carrying over a
+fixed count of zeros is four lookups in a table made when the crate is built (`hardwood_sys`, `Carry`). Runs of
+1,360 bytes, three of which are a 4 KiB page but its last word, and of 128 for what is shorter. It is what ISA-L
+and Adler's `crc32c.c` do; they join by a carry-less multiply, a second instruction to ask the processor for, and
+the tables ask for none. **Written before it** (`f0da518`, two count cases failing): the steps a sum takes, each
+waiting for the one before, counted in the crate's tests: a 4 KiB page 519 to 179, a 16 KiB page 2,047 to 687,
+every length to three pages no more than a third of its words and 54; a page summed alone 0.48 µs to 0.18; a step
+unsynced 5 parts in 100 shorter, give or take 1.5; and, written here before the timing below had loaded, a flush
+as the app writes it and a flush appended to 4 parts shorter each, give or take 1.5. **Read:** 179, 687 and the
+bound, as written; a page's 4,088 bytes 479.5 ns to 169.8 ns (8.5 GB/s to 24.1), where 0.48 and 0.18 µs were
+written. It is the format's sum on every length to three pages and from every place in a word, which the crate's
+cases held before and hold now. **Mutants, twenty by hand, all failing a case:** each carry left out, the two
+later runs swapped in the join or begun from the sum so far, a carry over a byte too few or a bit too many, each
+run with the other's table, three faults in how a table is made, the wrong polynomial, three runs taken only where
+more than three are left, either length of run alone, a run's words into another's sum, a run's word left out, the
+rest taken from the wrong split, and the sum not inverted back.
+
+**W33. The entry a key is under is found by halving (2026-12-13, by the measurer).** `under`, which says which
+entry of a branch in memory a key is under, asked one separator after another from the first: 35 of a branch of
+seventy at the mean, each a compare of keys. The separators are in order, so it halves. **Written before it**
+(the commit before the change, its count case failing): no more asked of than the count of entries after the first
+has bits, 7 of seventy; 0.4 parts in 100 of a step, which a timing will not tell from none. **Read:** 7, by a
+halving written out. **Where the prediction missed:** the library's `partition_point` was the change first made,
+and the case refused it: it asks once more after it has halved to one, eight of seventy, wherever the count is not
+a power of two. Of `n` separators there are `n + 1` places a key may be, and as many asks as `n` has bits is the
+fewest that tells them apart. **Mutants, eight by hand, all failing the case:** the fence asked of, one entry too
+far, the halves taken the wrong way, the last entry never asked of, one after another from either end, a cut at a
+quarter, and the library's.
+
+**W32 and W33 in time (2026-12-13, an M1 Pro under other work, a load of 5 to 27).** One side of the paired measure
+built from master `dc948ec` and one from it with W32 and W33, each loaded with the same trace, and each the only one
+working at any moment: for a row, 240 things unkept on each, then blocks of 64 things, the two taking turns a b b a,
+each thing timed by its own side. A thing of one side is the same thing of the other. A step is read by pairs: the
+mean of the logarithms of each pair's ratio, give or take two of its standard errors. A reply is read as
+`speed-step-and-reply` reads it, whole: its 240 flushes summed.
+
+| Row | Read of | Master, median | With W32 and W33 | Shorter by, in 100 | Written before |
+| --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 7,680 steps a side | 684.1 µs | 656.5 µs | 3.6 by pairs, give or take 0.5; 4.0 by the medians | 5.4, give or take 1.5 |
+| A reply as the app writes one | 32 replies a side | 470.84 ms | 458.12 ms | 2.7 by the medians; 3.3 at the median of each reply against the same reply | 4, give or take 1.5 |
+| A reply appended to | One and a half a side | 9.17 s | 9.30 s | Not read | 4, give or take 1.5 |
+
+- **The step and the reply as the app writes it are within what was written, both at the low end.** **Why low:** the
+  7.9 parts called CRC32C were two functions. 6.8 is the processor's instruction, which W32 makes 2.4; 1.1 is the
+  format's sum by tables, in the space's chain read and in a leaf laid again in memory, which W32 does not reach. So
+  4.4 and W33's 0.4 was what to write of a step.
+- **The reply appended to is not read.** 360 flushes a side are one reply and half of another. It is read again of
+  2,400 a side, ten replies, and until then its prediction is neither held nor missed.
+- **A reply as the app writes it is its folds.** Of its 240 flushes, the eight or so that fold the segments into the
+  message are 10 ms to 50 ms each where the flush at the median is 0.28 ms, and they are 79 parts in 100 of the
+  reply's time. A flush at the median is 4.1 parts shorter by pairs, give or take 0.65, and is not what the row
+  reads. So the profile's shares of this row are a fold's, a large write, and so are the appended row's, whose
+  every flush is one of 12 ms to 53 ms.
+- No side of LMDB was in this reading, so no row's ratio to LMDB's is read here. That is the paired measure's.
+
+**W32 and W33 again, by instructions and cycles (2026-12-14, the same M1 Pro, other work running on it).** Five
+builds of the paired side loaded at once with the same trace and timed by turns: master `dc948ec`; it with W32 and
+W33; then with W34 as well (#450); with W35 and W36 (#451); with W37 (#452). For a row, 240 things unkept on each
+side, then blocks every side runs once each, in a ring begun one further on at each block and turned round every
+fifth: a step in 240 blocks of 64, a reply as the app writes one in 50 blocks of its 240 flushes, a reply appended
+to in 20. Kept for each block beside its times: the instructions retired and the processor's cycles its side ran
+in it (`proc_pid_rusage`), which no reading before this had. What each piece was written to do is in the commits
+`ffe32477`, `82bb9cec` and `c10a571c` of `scratch/time-e`, pushed before the run; what it read is in `fb5a691f`.
+
+| Row | Read of | Master, median | With W32 and W33 | Time shorter by, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 723.2 µs | 681.9 µs | 5.6 by pairs, give or take 0.35 | 1.8 | 5.3; 4.7 block against block | Time 5.4, give or take 1.5; instructions the same within 0.5; cycles 3 to 5 |
+| A reply as the app writes one | 50 replies a side | 456.63 ms | 432.11 ms | 5.4 by the medians; 4.8 block against block | 3.2 | 4.4 | Time 4, give or take 1.5; instructions the same within 0.5; cycles 2.5 to 4.5 |
+| A reply appended to | 20 replies a side | 8.107 s | 7.911 s | 2.4 by the medians; 3.0 block against block | 4.0 | 2.9; 2.7 block against block | Time 4, give or take 1.5; instructions the same within 0.5; cycles 3 to 5 |
+| The load | Once a side | 1,474 s | 1,448 s | Five loading at once | 1.7 | 2.1 | Not written |
+
+- **The reply appended to is read, and is inside what was written, at its low end as the other two were.** A
+  reading of ten replies a side between the two runs had it 1.0 shorter, give or take 0.5 (8.126 s to 8.050 s),
+  which would have been a miss. This one, of twenty, has 2.4 to 3.2 by three ways of reading the time, and 2.9
+  parts fewer cycles. The first of the two was the time's noise and not the piece.
+- **What a time is worth here.** The step reads 5.6 by pairs where the reading above, of the same two builds, had
+  3.6: two parts apart, with half a part of give or take on each. A build read against itself on this machine is
+  one to three parts from itself in time. Instructions are the same from block to block to a part in a thousand,
+  and cycles to a part or two in a hundred: a piece is read by those from here on, and its time is said beside
+  them.
+- **Where the prediction missed: instructions.** Written the same within half a part; read 1.8, 3.2 and 4.0 parts
+  fewer. W32 takes few: a sum is one instruction a word however the words are taken. It is W33. Asking one
+  separator after another was thirty-five compares of keys a branch where halving is seven, each a call of some
+  tens of instructions that the processor runs in a few cycles, having the keys in its cache and the branch
+  guessed: a far larger share of what a step retires than of what it waits for. W33 was weighed by its time, 0.4
+  parts of a step, and its instructions were not counted. So the two pieces are read apart by the two columns:
+  the cycles are nearly all W32's, and the instructions nearly all W33's.
+- **Each reply row is the processor's whole time.** The cycles a side ran in a reply, all its threads together,
+  are 1.08 to 1.14 times what one processor delivers in the reply's clock time; and in the profile of the row the
+  thread that writes is in the door or in the trace for 98.5 parts in 100 of its samples, and waiting to be told
+  the next thing for the rest. Nothing of a reply's time is waiting on the file, whose pages are in memory. What
+  LMDB is ahead by on these rows is work, and none of it is the device.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system
@@ -2177,6 +2275,78 @@ page's fence is its separator already was wrong, and three cases said so. The ca
 separator its parent has for it, and no key under a root, after every length of rows is deleted from a tree's
 front; it catches it. That mutant is of a line master had too (`write_out`'s arm for a page), so the case holds
 what was not held before W14.
+
+### Where a step's time goes at W31
+
+Read 2026-12-13 on an M1 Pro, master `dc948ec` (W13, W27 to W31 in), the machine at a load of 7 to 11 of 10 cores
+from other work throughout. **The rows, by `speed-step-and-reply`, one reading:**
+
+| Row | The door | LMDB | The door's of LMDB's |
+| --- | --- | --- | --- |
+| A step of 10 handlers, nothing synced | 615.9 µs | 320.5 µs | 1.92 |
+| The same, made durable | 4.92 ms | 8.06 ms | 0.61 |
+| A reply as the app writes one, nothing synced | 442.87 ms | 155.90 ms | 2.84 |
+| The same, made durable at every flush | 1.43 s | 2.60 s | 0.55 |
+| A reply appended to, nothing synced | 8.30 s | 2.96 s | 2.80 |
+| The same, made durable at every flush | 10.03 s | 13.66 s | 0.73 |
+
+**Where the time is**, from one side of the paired measure doing each row while `sample` read its stack every
+millisecond: 16,000 steps (9,466 samples in the store), 14,000 flushes as the app writes them, 900 flushes of a
+reply appended to. Parts in 100 of the row's time in the store:
+
+| | A step | A flush as the app writes it | A flush appended to |
+| --- | --- | --- | --- |
+| **The commit** | 61.8 | 57.9 | 57.1 |
+| Its build (`build`, both of them) | 19.8 | 18.5 | 20.5 |
+| of which branches cut and written again (`write_branches`) | 9.3 | | 12.0 |
+| of which leaves held as bytes, nearly all their sum | 2.4 | | 3.9 |
+| Its pages written (`put_out`; `pwrite` itself 11.2 of a step) | 13.0 | 8.8 | 8.9 |
+| What the commit before stopped using made free (`release_young`) | 7.8 | 6.0 | 5.4 |
+| What this one stops using found (`leaves`, `reached`, their sorts) | 5.7 | 8.2 | 8.2 |
+| Branches settled, and the write's trees dropped | 3.6 | 3.6 and more | 5.9 |
+| The journal's record | 3.4 | 3.1 | |
+| **The handlers' gets, puts and deletes** | 38.0 | 42.1 | 42.9 |
+| A page taken in to be changed (`load_given`) | 11 | | |
+| A page not kept read for a get (`Store::page`) | 6.9 | | |
+| **Across both:** CRC32C | 7.9 | 6.2 | 6.7 |
+| BLAKE3 | 4.8 | 3.7 | 2.0 |
+| Filling a buffer with zeros | 3.2 | 2.7 | 2.8 |
+
+A step's CRC32C is 2.1 in its gets, 1.3 in pages taken in, 2.9 in the build, 0.7 reading the space's chain and 0.4
+in a leaf laid again by a change, whose sum nothing reads. The last two, 1.1 together, are the format's sum by
+tables and not the processor's instruction (found when W32's timing came in under what was written): 6.8 of the 7.9
+is the instruction's. The three rows are one shape: a commit of a few dozen
+pages, and the same parts in nearly the same shares. So one set of pieces is for all three.
+
+**The load is another matter.** A side's load is some twenty minutes of one core here, and BLAKE3 is 43 to 49
+parts in 100 of it: a value too long for a cell is hashed where it is put (`lift`), again where its pages are
+written (`spill`), and whole each time it is read back (`spilled`), with nothing believed between reads as a
+page's sum is. The kernel's BLAKE3 reads 600 to 780 MB/s on this processor, 25 µs for a value of 18,800 bytes. A
+compression function that reads its words by a table and moves none was tried and read the same, 765 MB/s both
+ways: the compiler had done it. So what there is to have is in hashing fewer bytes, and then in more than one
+chunk at once by the processor's own instructions.
+
+**What LMDB does not pay, and the piece for each**, with what was written of each before it was built, in parts
+in 100 of a step:
+
+| Piece | Now | After | By |
+| --- | --- | --- | --- |
+| Branches held as their page under a write, a child's entry written where it lies (W5's other half) | 19: 9.3 written, about 4.5 taken in, 1.4 copied after a mark, 2.1 settled, 1.5 dropped | About 4 | The measurer, once the kernel's writer's runs piece has landed in `build.rs` |
+| CRC32C three words at a step | 6.8 by the instruction, of the 7.9 | 2.4 | W32 |
+| The two sums still taken by tables: the space's chain read by the system's sum, and a leaf laid again in memory not summed until the commit seals it | 0.7 and 0.4 | 0.25 and 0 | The first is in `space.rs`, the kernel's writer's; the second the measurer's |
+| What a commit stops using found from what the write noted (W6), and nothing sorted | 5.7 | About 1 | The measurer, after the same |
+| What waits to be free queued and made free in runs | 7.8, and 0.9 queuing | The kernel's writer's to say | The kernel's writer |
+| A page read with no fill before the copy | 1.6 | About 0.9: most of the fill is the buffer's pages touched first, which the copy then pays | Not begun: a count cannot see a fill |
+| The entry a key is under found by halving; what waits kept as a number | 0.5 and 1.3 | 0.1 and 0 | W33; the second is in `space.rs` |
+| A long value hashed once where it is put, and read back once while kept | None of a step; a third of the load each | | The measurer: a note for the second |
+
+With the first six a step is some 0.67 of itself: 1.29 of LMDB's. What is left then is named and not yet claimed:
+`pwrite`, 11 parts, which LMDB pays on pages four times as long; the journal's record, which LMDB has none of;
+the leaves' sums and lifts; and a page copied out of the map where LMDB hands a pointer into it. The step is
+profiled again as each lands.
+
+**Withdrawn by the profile:** `Kept`'s order searched from its end. It is searched only where a page is kept at a
+number that had one, which a step hardly does: `Kept::keep` is 0.6 parts and nearly all of it the table's own.
 
 ## The read path
 
