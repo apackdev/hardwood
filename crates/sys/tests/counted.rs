@@ -1270,4 +1270,20 @@ fn what_undoes_a_write_s_changes_of_the_space_is_kept_in_room_the_space_has() {
     space.assert_whole();
     assert!(most[0] >= 800 * 32, "the first mark asks for room for its eight hundred changes: {most:?}");
     assert!(most[1..].iter().all(|most| *most < 1024), "the most asked for at once under each mark: {most:?}");
+    // Room for more than four thousand changes is one long write's, and is not held by the writes after it: the
+    // mark after such a write asks for its room as the first did.
+    space.mark();
+    for at in 800..2_000 {
+        space.give((at * 4 + 2, 1));
+    }
+    space.keep();
+    most_asked_at_once();
+    space.mark();
+    for at in 0..200 {
+        space.give((at * 4 + 3, 1));
+    }
+    space.keep();
+    let after = most_asked_at_once();
+    assert!(after >= 800 * 32, "the mark after a long write asks for room of its own: {after}");
+    space.assert_whole();
 }

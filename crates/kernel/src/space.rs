@@ -325,7 +325,8 @@ impl Space {
     fn took(&mut self, taken: Extent, within: Extent) {
         if self.apart() {
             self.tell_taken(taken);
-        } else if taken.1 > 0 {
+        } else {
+            // Of no pages, it says the extent is no longer one and then that it is: nothing changed.
             self.tell_cut(taken, within);
         }
     }
