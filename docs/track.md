@@ -1728,6 +1728,18 @@ All thirty-seven that remain fail a case. Not run without checks.
   stand as a tree's do, and a case of eight hundred trees holds it.
 - **A scan inside a write** went over every entry of a branch in memory, and would have made every entry of one
   held as its page. It goes to the entries its range covers.
+- **A forged page this store laid, held as its page, stopped the process** (found by CI, run 49270182015, on the
+  pull request's first run; my miss). A page this store laid is believed well formed with no pass over it (W26),
+  so a branch rewritten beneath the store, to the checksum and the stamp laid, was made its page with no entry of
+  it read, and the first key looked for under it met an entry outside the page where the code says no entry is
+  refused. `a_laid_page_forged_to_its_checksum_and_stamp_is_read_without_a_panic` of `checks/tests/laid.rs` failed
+  it in a build without checks, the only build in which that case writes, and I had run that suite with checks
+  alone. `Over::of` now reads each entry once, where the branch is made its page, and takes none with an entry
+  that is none: such a page is read entry by entry as before W39, and refused. It reads them where it asked each
+  whether its separator goes on, which `Branch::any_goes_on` answered from one byte an entry; that is gone from
+  the format. A case holds a page with an entry outside it, and one whose first or second entry names the file's
+  first page, to be held so by nobody; seven mutants of the one line each fail it. **Not timed:** the builds
+  timed above read one byte an entry there, and this reads each entry, once a branch a write.
 
 **What is left, by the profiles of W39's build** (2026-12-14, on a desk; 44,920 samples of the step, 7,225 of a
 reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each, a function with all under it):

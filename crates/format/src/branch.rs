@@ -415,16 +415,6 @@ impl<'p> Branch<'p> {
         self.slots_end() + self.page.len().saturating_sub(lowest)
     }
 
-    /// Whether any of its separators goes on elsewhere, by what each entry's first byte says: no entry is held to
-    /// the page for it, and one that does not lie in the page says nothing.
-    #[must_use]
-    pub fn any_goes_on(&self) -> bool {
-        (0..self.len()).any(|nth| {
-            let begins = usize::from(u16_at(self.page, PREFIX + self.prefix + 2 * nth));
-            self.page.get(begins).is_some_and(|flags| flags & KEY_SPILLS != 0)
-        })
-    }
-
     /// Every entry, in the order of the slots, each held to the page as it is come to.
     pub fn entries(&self) -> impl Iterator<Item = Result<Entry<'p>, Malformed>> + '_ {
         (0..self.len()).map(|nth| self.entry(nth))
@@ -728,7 +718,6 @@ mod tests {
         ] {
             let before = laid(&keys, Seq::new(1, 5), &was);
             let branch = Branch::open(&before).expect("it is a branch");
-            assert_eq!(branch.any_goes_on(), keys[1].rest.is_some());
             let entries: usize = branch.entries().map(|entry| entry.expect("it is one").bytes()).sum();
             assert_eq!(branch.used(), 20 + 2 + entries, "its header, its prefix, and each entry with its slot");
             for named in [&[][..], &[2], &[0, 3], &[1, 2], &[0, 1, 2, 3]] {
@@ -757,7 +746,7 @@ mod tests {
         let mut none = [0; 4096];
         Writer::new(&mut none, Seq::new(1, 5), b"k:", 2).expect("it has room").finish();
         let branch = Branch::open(&none).expect("it is a branch");
-        assert_eq!((branch.used(), branch.any_goes_on()), (22, false));
+        assert_eq!(branch.used(), 22);
         let mut leaf = [0; 4096];
         page::Header { kind: Kind::Leaf, entries: 0, stamp: Seq::new(1, 5) }.write(&mut leaf).expect("it is a page");
         let nothing = core::iter::empty::<(usize, Child, &[u8])>();
