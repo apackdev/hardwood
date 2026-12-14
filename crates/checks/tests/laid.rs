@@ -6,6 +6,7 @@
 
 use std::ops::Bound;
 
+use hardwood_format::leaf::Leaf;
 use hardwood_format::page::{self, Kind};
 use hardwood_kernel::store;
 use hardwood_kernel::system::File;
@@ -308,4 +309,139 @@ fn a_build_with_checks_holds_what_it_lays_to_its_structure_at_the_write() {
     let db = made();
     let laid = nodes(&db).len() as u64;
     assert!(db.laid_held() >= laid, "{} held at the write of {laid} leaves and branches in the file", db.laid_held());
+}
+
+/// A leaf of the file laid by `db`, by what its header says of its values: one that says every value of it is here,
+/// or one that does not. Where it lies, and the whole key of its first cell.
+fn a_leaf_saying(db: &Db<Sim>, every_value_here: bool) -> (usize, Vec<u8>) {
+    let bytes = db.store().file().bytes();
+    nodes(db)
+        .into_iter()
+        .filter(|(_, kind)| *kind == Kind::Leaf)
+        .find_map(|(number, _)| {
+            let leaf = Leaf::open(&bytes[number * PAGE..(number + 1) * PAGE]).ok()?;
+            (leaf.every_value_here() == every_value_here && !leaf.is_empty()).then(|| {
+                let first = leaf.cell(0).expect("a cell");
+                (number, [leaf.prefix(), first.key.here].concat())
+            })
+        })
+        .expect("such a leaf")
+}
+
+/// `page` with its header's byte 1 made `to`, and four bytes of a value that lies in its cell chosen to bring the
+/// checksum back to the one laid: nothing of its structure moved but what it says of its values.
+fn saying(page: &[u8], to: u8) -> Vec<u8> {
+    let mut forged = page.to_vec();
+    let sum = u32::from_le_bytes([page[4], page[5], page[6], page[7]]);
+    let at = {
+        let leaf = Leaf::open(page).expect("a leaf");
+        let here = (0..leaf.len())
+            .map(|nth| leaf.cell(nth).expect("a cell"))
+            .find(|cell| cell.value.rest.is_none() && cell.value.here.len() >= 4)
+            .expect("a value of four bytes or more in its cell");
+        here.value.here.as_ptr() as usize - page.as_ptr() as usize
+    };
+    forged[1] = to;
+    forge(&mut forged, at, sum);
+    forged
+}
+
+/// What a leaf says of its values is held both ways (W29), and saying it falsely is never a panic. Forged to its
+/// checksum and stamp, a leaf that has a value elsewhere says every value is here: the cell that has it is refused
+/// wherever it is read, by the store that laid the page and by one that did not. And a leaf that has none elsewhere
+/// does not say so: the store that laid it believes it as it does any forged page (W26), and one that did not holds
+/// it to its structure and refuses it, as it refuses a leaf with two ways to be written.
+// holds: format.a-leaf-says-every-value-here
+#[test]
+fn a_laid_leaf_forged_to_say_falsely_what_lies_elsewhere_is_refused_and_no_panic() {
+    // Says every value is here, over the cell of `key(7)`, whose value lies elsewhere.
+    let (number, _) = a_leaf_saying(&made(), false);
+    for forgot in [false, true] {
+        let mut db = made();
+        let page = db.store().file().bytes()[number * PAGE..(number + 1) * PAGE].to_vec();
+        db.store_mut().file_mut().write((number * PAGE) as u64, &saying(&page, 1)).expect("the file takes it");
+        if forgot {
+            db.store().forget();
+        }
+        assert!(
+            db.get(At::Newest, b"t", &key(7)).is_err(),
+            "forgot {forgot}: a value elsewhere under a leaf saying none"
+        );
+        assert!(read_every_way(&mut db) > 0, "forgot {forgot}");
+    }
+    // Does not say every value is here, of a leaf none of whose values lies elsewhere.
+    let (number, first) = a_leaf_saying(&made(), true);
+    let mut laid = made();
+    let page = laid.store().file().bytes()[number * PAGE..(number + 1) * PAGE].to_vec();
+    let silent = saying(&page, 0);
+    laid.store_mut().file_mut().write((number * PAGE) as u64, &silent).expect("the file takes it");
+    let _ = read_every_way(&mut laid);
+    let mut other = made();
+    other.store_mut().file_mut().write((number * PAGE) as u64, &silent).expect("the file takes it");
+    other.store().forget();
+    assert!(other.get(At::Newest, b"t", &first).is_err(), "a leaf that does not say it, with none elsewhere, was read");
+    let _ = read_every_way(&mut other);
+}
+
+/// The reviewer's input for W29: the leaf that does not say every value of it is here, with none elsewhere, met first
+/// by a write and not a read. The write is refused as it takes the page in, by the store that laid it and by one that
+/// forgot it: no store writes out again a page that says falsely what lies elsewhere, and no build panics.
+// holds: format.a-leaf-says-every-value-here
+#[test]
+fn a_leaf_forged_not_to_say_every_value_is_here_is_refused_to_a_write() {
+    let (number, first) = a_leaf_saying(&made(), true);
+    for forgot in [true, false] {
+        let mut db = made();
+        let page = db.store().file().bytes()[number * PAGE..(number + 1) * PAGE].to_vec();
+        db.store_mut().file_mut().write((number * PAGE) as u64, &saying(&page, 0)).expect("the file takes it");
+        if forgot {
+            db.store().forget();
+        }
+        db.begin().expect("no write is open");
+        let put = db.put(b"t", &first, b"another value");
+        assert!(put.is_err(), "forgot {forgot}: a write took in a leaf that says falsely what lies elsewhere: {put:?}");
+        db.abort().expect("a write is open");
+    }
+}
+
+/// The same forgery, taken in by a write that holds a leaf as rows: what the page's header said is not kept, and the
+/// leaf is laid again by the writer, which says every value of it is here as its rows are. The commit writes a page
+/// every store believes, by the store that laid the forgery and by one that forgot it, and the row is read back.
+// holds: format.a-leaf-says-every-value-here
+#[cfg(debug_assertions)]
+#[test]
+fn a_leaf_forged_not_to_say_every_value_is_here_taken_as_rows_is_laid_again_saying_it() {
+    let (number, first) = a_leaf_saying(&made(), true);
+    for forgot in [true, false] {
+        let mut db = made();
+        db.write_by_rows(true);
+        let page = db.store().file().bytes()[number * PAGE..(number + 1) * PAGE].to_vec();
+        db.store_mut().file_mut().write((number * PAGE) as u64, &saying(&page, 0)).expect("the file takes it");
+        if forgot {
+            db.store().forget();
+        }
+        db.begin().expect("no write is open");
+        let as_rows = db.pages_as_rows();
+        assert_eq!(db.put(b"t", &first, b"another value"), Ok(true), "forgot {forgot}: the put");
+        assert!(db.pages_as_rows() > as_rows, "forgot {forgot}: the write did not take the leaf in as rows");
+        db.commit().expect("it is committed");
+        let bytes = db.store().file().bytes();
+        let saying_it = nodes(&db).into_iter().filter(|(_, kind)| *kind == Kind::Leaf).find_map(|(number, _)| {
+            let leaf = Leaf::open(&bytes[number * PAGE..(number + 1) * PAGE]).ok()?;
+            // The leaf the commit wrote, and not the forgery, which is still in the file where it was.
+            let holds = leaf.cells().any(|cell| {
+                cell.is_ok_and(|cell| {
+                    [leaf.prefix(), cell.key.here].concat() == first && cell.value.here == b"another value"
+                })
+            });
+            holds.then(|| leaf.every_value_here())
+        });
+        assert_eq!(saying_it, Some(true), "forgot {forgot}: the leaf written again does not say every value is here");
+        db.store().forget();
+        assert_eq!(
+            db.get(At::Newest, b"t", &first),
+            Ok(Some(b"another value".to_vec())),
+            "forgot {forgot}: the row written is not read back"
+        );
+    }
 }

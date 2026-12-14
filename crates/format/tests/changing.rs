@@ -6,6 +6,12 @@
 //! held to leaving the page as it was, refused for the prefix only where the writer would give another, and for room
 //! only where the cells do not fit. And the look: a page the writer laid is one [`Changing`] takes, and one laid
 //! under any other prefix is not.
+//!
+//! A leaf whose changes are not each finished, as a write's are not until it lays the leaf, is held between them to
+//! the writer's bytes but for its header's byte 1, stamp and checksum, and to never saying every value is here while
+//! one is elsewhere; and when it is settled, if a change took a value elsewhere out, and finished, to the writer's
+//! bytes whole, that byte with them (W29). Settling reads no cell of a leaf no change took a value elsewhere out of,
+//! and of one, no cell past the first whose value lies elsewhere.
 
 use hardwood_format::PageNumber;
 use hardwood_format::leaf::{Cell, Changing, Leaf, Limits, Part, Refused, Spill, Writer};
@@ -126,6 +132,27 @@ struct Outcomes {
     first: usize,
     last: usize,
     between: usize,
+    /// Leaves finished saying every value is here that, unfinished, did not say it: the last value elsewhere taken
+    /// out by a change before.
+    settled: usize,
+    /// Leaves settled.
+    settles: usize,
+}
+
+/// Byte 1 of a page's header: what a leaf says of its values.
+const EVERY_VALUE_HERE: u8 = 1;
+
+/// Settle a leaf of `rows` a change took a value elsewhere out of: it reads up to the first cell whose value lies
+/// elsewhere, and all of them where none does.
+fn settle(changing: &mut Changing<'_>, rows: &[(Vec<u8>, Value)], outcomes: &mut Outcomes) {
+    let first = rows.iter().position(|(_, value)| matches!(value, Value::There(..)));
+    assert_eq!(changing.settle(), first.map_or(rows.len(), |nth| nth + 1), "what settling reads");
+    outcomes.settles += 1;
+}
+
+/// The bytes of `page` but its header's byte 1, its checksum and its stamp.
+fn but_the_header(page: &[u8]) -> (u8, &[u8], &[u8]) {
+    (page[0], &page[2..4], &page[16..])
 }
 
 fn tally(counts: &mut [usize; 3], outcome: &Result<(), Refused>) {
@@ -175,6 +202,10 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
             }
         }
         let mut page = laid(&rows, size).expect("the rows fit");
+        // Every third seed finishes the leaf only after its last change, as a write does when it lays it.
+        let each = seed % 3 != 0;
+        // Whether a change since the leaf was last finished took out a value that lay elsewhere.
+        let mut took = false;
         // Changes, one after another, each from the leaf the one before left.
         for _ in 0..1 + drawn.below(12) {
             let keys: Vec<Vec<u8>> = rows.iter().map(|(key, _)| key.clone()).collect();
@@ -236,9 +267,28 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
             let after_keys: Vec<Vec<u8>> = after.iter().map(|(key, _)| key.clone()).collect();
             match outcome {
                 Ok(()) => {
-                    changing.finish(STAMP);
                     let expected = laid(&after, size).unwrap_or_else(|| panic!("{what}: changed, and does not fit"));
-                    assert_eq!(page, expected, "{what}");
+                    let lay_elsewhere =
+                        |rows: &[(Vec<u8>, Value)]| rows.iter().filter(|(_, v)| matches!(v, Value::There(..))).count();
+                    assert_eq!(
+                        changing.took_elsewhere(),
+                        lay_elsewhere(&after) < lay_elsewhere(&rows),
+                        "{what}: took a value elsewhere out"
+                    );
+                    took |= changing.took_elsewhere();
+                    if each {
+                        if took {
+                            settle(&mut changing, &after, &mut outcomes);
+                            took = false;
+                        }
+                        changing.finish(STAMP);
+                        assert_eq!(page, expected, "{what}");
+                    } else {
+                        assert_eq!(but_the_header(&page), but_the_header(&expected), "{what}");
+                        let elsewhere = after.iter().any(|(_, value)| matches!(value, Value::There(..)));
+                        assert!(!(elsewhere && page[1] & EVERY_VALUE_HERE != 0), "{what}: says every value is here");
+                        assert_eq!(page[1] & !EVERY_VALUE_HERE, 0, "{what}");
+                    }
                     assert_eq!(len, after.len(), "{what}");
                     match nth {
                         0 => outcomes.first += 1,
@@ -249,6 +299,7 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
                     rows = after;
                 }
                 Err(why) => {
+                    assert!(!changing.took_elsewhere(), "{what}: refused, and took a value elsewhere out");
                     assert_eq!(page, before, "{what}: refused, and changed");
                     if why == Refused::PrefixChanges {
                         assert_ne!(prefix_of(&after_keys, limits), prefix, "{what}");
@@ -259,9 +310,20 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
                     // The caller lays it again, which is the writer's to do: so does this.
                     if let Some(again) = laid(&after, size) {
                         (page, rows) = (again, after);
+                        took = false;
                     }
                 }
             }
+        }
+        if !each {
+            let said = page[1] & EVERY_VALUE_HERE != 0;
+            let mut changing = Changing::held(&mut page).expect("a leaf");
+            if took {
+                settle(&mut changing, &rows, &mut outcomes);
+            }
+            changing.finish(STAMP);
+            assert_eq!(page, laid(&rows, size).expect("the rows fit"), "seed {seed}: finished after its changes");
+            outcomes.settled += usize::from(!said && page[1] & EVERY_VALUE_HERE != 0);
         }
     }
     eprintln!("changing: {outcomes:?}");
@@ -275,6 +337,7 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
     // last cell is taken out in place only where its key is empty, and otherwise the leaf is laid again.
     assert!(outcomes.emptied >= 10, "{outcomes:?}");
     assert!(outcomes.first >= 200 && outcomes.last >= 200 && outcomes.between >= 200, "{outcomes:?}");
+    assert!(outcomes.settled >= 10 && outcomes.settles >= 100, "{outcomes:?}");
 }
 
 /// The look: a leaf the writer laid under the prefix its keys give is one a change in place takes; under a shorter
@@ -399,4 +462,54 @@ fn a_key_s_rest_placed_is_said_where_the_cell_said_its_stand_in() {
     let first = Spill { page: PageNumber::new(0).expect("within 48 bits"), ..placed };
     assert_eq!(changing.place_key(1, first), Err(Refused::NotACell), "the file's first page");
     assert_eq!(page, before);
+}
+
+/// A leaf whose one value elsewhere is under its greatest key, its other cells put over again and again: no change
+/// takes a value elsewhere out, so none is settled and no cell is read for it; and once that value is taken out,
+/// settling reads every cell once and the leaf says every value is here.
+#[test]
+fn a_leaf_is_settled_only_where_a_change_took_a_value_elsewhere_out() {
+    let size = 4096;
+    let limits = Limits::of(size);
+    let mut rows: Vec<(Vec<u8>, Value)> =
+        (0..60u8).map(|n| (format!("k/{n:03}").into_bytes(), Value::Here(n, 20))).collect();
+    rows[59].1 = Value::There(9_000, false);
+    let mut page = laid(&rows, size).expect("they fit");
+    assert_eq!(page[1] & EVERY_VALUE_HERE, 0);
+    let prefix = prefix_of(&rows.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), limits);
+    for (round, nth) in (0..50).map(|round| (round, round % 59)) {
+        let value = Value::Here(round as u8, 10 + round % 7);
+        let bytes = bytes_of(&value);
+        let mut changing = Changing::held(&mut page).expect("a leaf");
+        changing.put_over(nth, &cell(&rows[nth].0, &value, prefix, limits, &bytes)).expect("it fits");
+        assert!(!changing.took_elsewhere(), "round {round}");
+        rows[nth].1 = value;
+    }
+    let bytes = bytes_of(&Value::Here(1, 5));
+    let mut changing = Changing::held(&mut page).expect("a leaf");
+    changing.put_over(59, &cell(&rows[59].0, &Value::Here(1, 5), prefix, limits, &bytes)).expect("it fits");
+    rows[59].1 = Value::Here(1, 5);
+    assert!(changing.took_elsewhere());
+    assert_eq!(changing.settle(), 60);
+    assert_eq!(changing.settle(), 0, "settled, it says every value is here");
+    changing.finish(STAMP);
+    assert_eq!(page, laid(&rows, size).expect("they fit"));
+}
+
+/// A leaf finished after a change took its last value elsewhere out and nothing settled it says too little, and a
+/// build with checks stops there.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "settled before it is finished")]
+fn a_leaf_not_settled_is_not_finished() {
+    let size = 4096;
+    let rows: Vec<(Vec<u8>, Value)> = vec![
+        (b"a".to_vec(), Value::Here(1, 3)),
+        (b"b".to_vec(), Value::There(9_000, true)),
+        (b"c".to_vec(), Value::Here(2, 3)),
+    ];
+    let mut page = laid(&rows, size).expect("they fit");
+    let mut changing = Changing::held(&mut page).expect("a leaf");
+    changing.delete(1).expect("a delete has room");
+    changing.finish(STAMP);
 }

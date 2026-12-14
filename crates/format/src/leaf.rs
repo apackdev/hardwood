@@ -50,6 +50,14 @@ const KEY_SPILLS: u8 = 1 << 0;
 const VALUE_SPILLS: u8 = 1 << 1;
 const VALUE_HAS_HEAD: u8 = 1 << 2;
 
+/// The bit of a leaf's page header's byte 1 that says every value of the leaf lies in its cell: none has
+/// [`VALUE_SPILLS`] (W29). A leaf with no cells has it, there being none to say otherwise. A commit asks a leaf that
+/// has it for no value that lies elsewhere, so it is held to the cells both ways: a cell whose value lies elsewhere
+/// under it is refused wherever the cell is read, and a leaf without it none of whose cells lies elsewhere is refused
+/// where the whole page is believed ([`Leaf::whole`]). A leaf being changed where it lies ([`Changing`]) is without
+/// it from the change that lays a value elsewhere, and keeps that until [`Changing::finish`] says which it is.
+pub(crate) const EVERY_VALUE_HERE: u8 = 1 << 0;
+
 /// Bytes that lie in pages of their own: all of a big value, or what of a long key a cell does not hold.
 ///
 /// They are `len` bytes in whole pages one after another from `page`, the last page filled out with zeros; or, of a
@@ -192,6 +200,8 @@ pub struct Writer<'p> {
     cells: usize,
     /// Where the lowest cell begins.
     low: usize,
+    /// Whether a cell put has a value that lies elsewhere.
+    elsewhere: bool,
 }
 
 impl<'p> Writer<'p> {
@@ -212,7 +222,7 @@ impl<'p> Writer<'p> {
         page.fill(0);
         page[16..18].copy_from_slice(&(prefix.len() as u16).to_le_bytes());
         page[PREFIX..PREFIX + prefix.len()].copy_from_slice(prefix);
-        Ok(Writer { page, stamp, prefix: prefix.len(), cells: 0, low: len })
+        Ok(Writer { page, stamp, prefix: prefix.len(), cells: 0, low: len, elsewhere: false })
     }
 
     /// How many bytes are left for cells and their slots.
@@ -240,6 +250,7 @@ impl<'p> Writer<'p> {
         let slot = PREFIX + self.prefix + 2 * self.cells;
         self.page[slot..slot + 2].copy_from_slice(&(begins as u16).to_le_bytes());
         (self.low, self.cells) = (begins, self.cells + 1);
+        self.elsewhere |= cell.value.rest.is_some();
         Ok(())
     }
 
@@ -253,6 +264,9 @@ impl<'p> Writer<'p> {
     pub fn finish_by(self, sum: impl Fn(u32, &[u8]) -> u32) -> u32 {
         let header = page::Header { kind: Kind::Leaf, entries: self.cells as u16, stamp: self.stamp };
         header.write(self.page).expect("a page that held a leaf's prefix holds a header");
+        if !self.elsewhere {
+            self.page[1] |= EVERY_VALUE_HERE;
+        }
         page::seal_by(self.page, sum).expect("and so can be sealed")
     }
 }
@@ -339,26 +353,39 @@ impl<'p> Leaf<'p> {
     pub fn whole(page: &'p [u8]) -> Result<Leaf<'p>, Malformed> {
         page::check(page)?;
         let leaf = Leaf::open(page)?;
-        leaf.lies()?;
+        let (_, elsewhere) = leaf.lies()?;
+        // A leaf that does not say every value is here has one that is not (W29): a leaf has one way to be written.
+        if !elsewhere && !leaf.every_value_here() {
+            return Err(Malformed::Reserved);
+        }
         Ok(leaf)
     }
 
     /// Whether its cells lie as the writer lays them: the first against the end of the page, each of the rest
     /// against the one before it, and nothing but zeros between the slots and the last. So no two lie over each
-    /// other, none is said twice, and a page has one way to be written. Gives where the last begins.
-    fn lies(&self) -> Result<usize, Malformed> {
-        let mut above = self.page.len();
+    /// other, none is said twice, and a page has one way to be written. Gives where the last begins, and whether a
+    /// value lies elsewhere.
+    fn lies(&self) -> Result<(usize, bool), Malformed> {
+        let (mut above, mut elsewhere) = (self.page.len(), false);
         for nth in 0..self.len() {
             let begins = usize::from(u16_at(self.page, PREFIX + self.prefix + 2 * nth));
-            if begins + self.cell(nth)?.bytes() - 2 != above {
+            let cell = self.cell(nth)?;
+            if begins + cell.bytes() - 2 != above {
                 return Err(Malformed::Reserved);
             }
-            above = begins;
+            (above, elsewhere) = (begins, elsewhere || cell.value.rest.is_some());
         }
         if self.page[self.slots_end()..above].iter().any(|byte| *byte != 0) {
             return Err(Malformed::Reserved);
         }
-        Ok(above)
+        Ok((above, elsewhere))
+    }
+
+    /// Whether it says every value of it lies in its cell (W29): then none lies elsewhere, and no cell need be read
+    /// to know it. Without it, one may, or in a leaf being changed where it lies, none may and it is not yet known.
+    #[must_use]
+    pub fn every_value_here(&self) -> bool {
+        self.page[1] & EVERY_VALUE_HERE != 0
     }
 
     /// Whether it is laid as the writer lays it, so that a change made where it lies ([`Changing`]) leaves the
@@ -403,7 +430,7 @@ impl<'p> Leaf<'p> {
     ///
     /// What [`Leaf::whole`] refuses of where its cells lie.
     pub fn room(&self) -> Result<usize, Malformed> {
-        Ok(self.lies()? - self.slots_end())
+        Ok(self.lies()?.0 - self.slots_end())
     }
 
     /// Where the lowest cell begins, of a leaf whose cells lie as [`Leaf::whole`] holds them to: the last cell's
@@ -523,6 +550,7 @@ impl<'p> Leaf<'p> {
         let flags = head[0];
         if flags & !(KEY_SPILLS | VALUE_SPILLS | VALUE_HAS_HEAD) != 0
             || (flags & VALUE_HAS_HEAD != 0 && flags & VALUE_SPILLS == 0)
+            || (flags & VALUE_SPILLS != 0 && page[1] & EVERY_VALUE_HERE != 0)
         {
             return Err(Malformed::Reserved);
         }
@@ -573,6 +601,7 @@ impl<'p> Leaf<'p> {
         let flags = head[0];
         if flags & !(KEY_SPILLS | VALUE_SPILLS | VALUE_HAS_HEAD) != 0
             || (flags & VALUE_HAS_HEAD != 0 && flags & VALUE_SPILLS == 0)
+            || (flags & VALUE_SPILLS != 0 && page[1] & EVERY_VALUE_HERE != 0)
         {
             return Err(Malformed::Reserved);
         }
@@ -636,6 +665,8 @@ pub struct Changing<'p> {
     low: usize,
     /// How many bytes of the cells and slots it had its changes have moved.
     moved: usize,
+    /// Whether a change took out a value that lay elsewhere and laid none in its place.
+    took: bool,
 }
 
 impl<'p> Changing<'p> {
@@ -647,8 +678,8 @@ impl<'p> Changing<'p> {
             return None;
         }
         let (prefix, cells) = (leaf.prefix, leaf.len());
-        let low = leaf.lies().ok()?;
-        Some(Changing { page, prefix, cells, low, moved: 0 })
+        let (low, _) = leaf.lies().ok()?;
+        Some(Changing { page, prefix, cells, low, moved: 0, took: false })
     }
 
     /// `page`, to be changed where it lies, which the caller holds to be a leaf laid as the writer lays it: one
@@ -660,7 +691,7 @@ impl<'p> Changing<'p> {
         let leaf = Leaf::open(page).ok()?;
         debug_assert!(leaf.laid(), "a leaf held laid is laid as the writer lays it");
         let (prefix, cells, low) = (leaf.prefix, leaf.len(), leaf.low());
-        Some(Changing { page, prefix, cells, low, moved: 0 })
+        Some(Changing { page, prefix, cells, low, moved: 0, took: false })
     }
 
     /// The leaf it is now. Its header's count is kept as cells are put and taken out.
@@ -717,6 +748,41 @@ impl<'p> Changing<'p> {
         self.page[2..4].copy_from_slice(&(self.cells as u16).to_le_bytes());
     }
 
+    /// Of a cell about to be laid over the one `was`, if any: if its value lies elsewhere, the leaf no longer says
+    /// every value is here (W29); and if it takes out a value that lay elsewhere and lays none, the change took one
+    /// ([`Changing::took_elsewhere`]). A leaf that does not say it may then have none elsewhere, which nothing but
+    /// [`Changing::settle`] looks for: no change reads a cell for it.
+    fn lays(&mut self, cell: Option<&Cell<'_>>, was: Option<usize>) {
+        let lays = cell.is_some_and(|cell| cell.value.rest.is_some());
+        if lays {
+            self.page[1] &= !EVERY_VALUE_HERE;
+        }
+        self.took |= !lays && was.is_some_and(|nth| self.leaf_cell(nth).value.rest.is_some());
+    }
+
+    /// Whether a change made by it took out a value that lay elsewhere and laid none: the leaf may then have none
+    /// elsewhere and not say so, until it is settled. One taken out of a leaf that says every value is here cannot
+    /// be, so of such a leaf this is always no.
+    #[must_use]
+    pub fn took_elsewhere(&self) -> bool {
+        self.took
+    }
+
+    /// Make its header say every value is here if none lies elsewhere: what a leaf a change took a value elsewhere out
+    /// of ([`Changing::took_elsewhere`], in this or an earlier `Changing` of the page) is to have done before it is
+    /// finished. Gives how many cells it read: none of a leaf that says it, and of one that does not, those up to the
+    /// first whose value lies elsewhere.
+    pub fn settle(&mut self) -> usize {
+        if self.leaf().every_value_here() {
+            return 0;
+        }
+        let read = (0..self.cells).position(|nth| self.leaf_cell(nth).value.rest.is_some());
+        if read.is_none() {
+            self.page[1] |= EVERY_VALUE_HERE;
+        }
+        read.map_or(self.cells, |nth| nth + 1)
+    }
+
     /// What the cell `nth` has of its key here, or `key` for the one at `at` if it is that one.
     fn key_at<'k>(&'k self, nth: usize, at: usize, key: &'k [u8]) -> &'k [u8] {
         if nth == at { key } else { self.leaf_cell(nth).key.here }
@@ -753,6 +819,7 @@ impl<'p> Changing<'p> {
             return Err(Refused::Full);
         }
         let (len, above) = (cell.bytes() - 2, self.above(nth));
+        self.lays(Some(cell), None);
         self.moved += (above - self.low) + 2 * (self.cells - nth);
         self.page.copy_within(self.low..above, self.low - len);
         lay(self.page, above - len, cell);
@@ -787,6 +854,7 @@ impl<'p> Changing<'p> {
         if len > was && len - was > self.room() {
             return Err(Refused::Full);
         }
+        self.lays(Some(cell), Some(nth));
         // The cells after it, from the lowest to where it begins, move by the difference.
         let (from, to) = (self.low, above - was);
         self.moved += (to - from) + 2 * (self.cells - nth - 1);
@@ -824,6 +892,7 @@ impl<'p> Changing<'p> {
         if !self.keeps_the_prefix(ends) {
             return Err(Refused::PrefixChanges);
         }
+        self.lays(None, Some(nth));
         let (len, above) = (self.leaf_cell(nth).bytes() - 2, self.above(nth));
         let begins = above - len;
         self.moved += (begins - self.low) + 2 * (self.cells - nth - 1);
@@ -893,10 +962,32 @@ impl<'p> Changing<'p> {
         Ok(())
     }
 
+    /// Make its header say every value is here, of a leaf the caller knows to have none elsewhere: what
+    /// [`Changing::settle`] found of the same cells, kept by the caller. No cell is read; a build with checks reads
+    /// them all, and stops at one whose value lies elsewhere.
+    pub fn every_value_is_here(&mut self) {
+        debug_assert!(
+            (0..self.cells).all(|nth| self.leaf_cell(nth).value.rest.is_none()),
+            "a leaf said to have every value here has none elsewhere"
+        );
+        self.page[1] |= EVERY_VALUE_HERE;
+    }
+
     /// Give the page its header, under `stamp`, and its checksum taken by `sum`, as [`Writer::finish_by`] does.
+    ///
+    /// What its header says of its values is kept: a leaf a change took a value elsewhere out of is to be settled
+    /// first ([`Changing::settle`]), and a build with checks stops at one that was not, which says too little.
     pub fn finish_by(self, stamp: Seq, sum: impl Fn(u32, &[u8]) -> u32) -> u32 {
+        let every_value_here = self.leaf().every_value_here();
+        debug_assert!(
+            every_value_here || (0..self.cells).any(|nth| self.leaf_cell(nth).value.rest.is_some()),
+            "a leaf a change took its last value elsewhere out of is settled before it is finished"
+        );
         let header = page::Header { kind: Kind::Leaf, entries: self.cells as u16, stamp };
         header.write(self.page).expect("a leaf holds a header");
+        if every_value_here {
+            self.page[1] |= EVERY_VALUE_HERE;
+        }
         page::seal_by(self.page, sum).expect("and so can be sealed")
     }
 
