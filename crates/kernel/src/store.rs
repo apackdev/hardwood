@@ -280,7 +280,15 @@ pub struct Kept {
     /// The room of a page that was let go of while nothing else held it, for the next page read ([`Kept::room`]):
     /// one, since a page is read for each pushed out.
     spare: Option<Rc<[u8]>>,
+    /// TRIAL, not for merge (W26's second part, the owner's to decide): the leaves and branches this database's own
+    /// commits wrote, as they were written, until one is read or [`KEEPS_WRITTEN`] later ones push it out. Each
+    /// number is in the order it was written with which page it then was, so one written again is passed over.
+    written: Table,
+    written_order: VecDeque<(u64, usize)>,
 }
+
+/// TRIAL: how many pages a database keeps as its own commits wrote them, 16 MiB of pages of 4 KiB.
+pub const KEEPS_WRITTEN: usize = 4096;
 
 /// How many pages that are not branches a database keeps in memory.
 pub const KEEPS: usize = 256;
@@ -308,6 +316,21 @@ impl Kept {
             keeps,
             above_keeps: keeps,
             spare: None,
+            written: Table::default(),
+            written_order: VecDeque::new(),
+        }
+    }
+
+    /// TRIAL: keep a page a commit of this database just wrote, as it was written.
+    pub fn keep_written(&mut self, number: u64, bytes: Rc<[u8]>) {
+        let token = Rc::as_ptr(&bytes).addr();
+        drop(self.written.insert(number, bytes));
+        self.written_order.push_back((number, token));
+        while self.written.len > KEEPS_WRITTEN || self.written_order.len() > 2 * KEEPS_WRITTEN {
+            let Some((oldest, token)) = self.written_order.pop_front() else { break };
+            if self.written.get(oldest).is_some_and(|bytes| Rc::as_ptr(bytes).addr() == token) {
+                drop(self.written.remove(oldest));
+            }
         }
     }
 
@@ -327,6 +350,7 @@ impl Kept {
     /// It is also for a leaf a write has read to change (W37): the write holds the page from then on, the commit
     /// stops using it, and what was kept of it would be read by nothing and make the write's first change a copy.
     pub fn forget(&mut self, number: PageNumber) {
+        drop(self.written.remove(number.get()));
         if let Some(bytes) = self.pages.remove(number.get()) {
             let order = if is_a_branch(&bytes) { &mut self.above } else { &mut self.order };
             if let Some(at) = order.iter().rposition(|kept| *kept == number.get()) {
@@ -369,6 +393,8 @@ impl Kept {
 
     /// Keep no page any longer, and as many from now on as before.
     pub fn clear(&mut self) {
+        self.written.clear();
+        self.written_order.clear();
         self.pages.clear();
         self.order.clear();
         self.above.clear();
@@ -841,6 +867,17 @@ impl<F: File> Store<F> {
             && expected.is_none_or(|expected| Store::<F>::is_the_child(bytes, expected) == Ok(true))
         {
             return Ok(Rc::clone(bytes));
+        }
+        // TRIAL: a page this database wrote and has kept as written is the child by what it carries, and is
+        // believed as written: nothing is copied out of the file and nothing summed.
+        if let Some(expected) = expected
+            && !self.reading
+            && kept.written.get(number).is_some_and(|bytes| Store::<F>::is_the_child(bytes, expected) == Ok(true))
+            && let Some(bytes) = kept.written.remove(number)
+        {
+            self.believe(number, expected);
+            kept.keep(number, Rc::clone(&bytes));
+            return Ok(bytes);
         }
         self.asks()?;
         let mut bytes = kept.room(self.page_size());

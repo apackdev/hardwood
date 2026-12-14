@@ -131,6 +131,21 @@ impl<F: File> Db<F> {
     /// system is asked once a run and not once a page. A build that checks itself may be asked to write a page at a
     /// time instead ([`Db::write_by_page`]), for a check that the file comes to the same bytes.
     pub(super) fn put_out(&mut self, pages: BTreeMap<u64, Vec<u8>>, laid: &[u64]) -> Result<(), Error> {
+        self.put_out_keeping(pages, laid, true)
+    }
+
+    /// TRIAL: [`Db::put_out`], keeping each leaf and branch laid as it was written or not.
+    pub(super) fn put_out_keeping(
+        &mut self,
+        pages: BTreeMap<u64, Vec<u8>>,
+        laid: &[u64],
+        keeping: bool,
+    ) -> Result<(), Error> {
+        let as_written: Vec<(u64, Rc<[u8]>)> = if keeping {
+            laid.iter().filter_map(|number| Some((*number, Rc::from(pages.get(number)?.as_slice())))).collect()
+        } else {
+            Vec::new()
+        };
         #[cfg(debug_assertions)]
         {
             let breaks = pages.keys().zip(pages.keys().skip(1)).filter(|(at, next)| *at + 1 != **next).count();
@@ -185,6 +200,9 @@ impl<F: File> Db<F> {
             if let Some(page) = PageNumber::new(number) {
                 self.store.laid(page, &header);
             }
+        }
+        for (number, bytes) in as_written {
+            self.kept.keep_written(number, bytes);
         }
         Ok(())
     }
