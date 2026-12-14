@@ -188,7 +188,7 @@ impl<F: File> Db<F> {
                 self.store.hold_structure(child.page, expected);
             }
             if let Some(over) = Over::of(Rc::clone(&bytes), child) {
-                self.brought += bytes.len() + over.beside();
+                self.brought += bytes.len();
                 return Ok(Node::Over(Rc::new(over), Read::of(child)));
             }
         }

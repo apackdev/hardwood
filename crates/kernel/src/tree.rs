@@ -3487,6 +3487,37 @@ mod tests {
         assert!(looked > 10_000 && told_by_number > looked / 2 && read > 5_000, "{looked} {told_by_number} {read}");
     }
 
+    /// A page whose separators are not in order is no page a writer lays, and a store that laid a page believes it
+    /// without a pass over its order (W26): a key looked for under one is answered some entry the page has, and
+    /// nothing is read outside the page or the numbers. Here the second separator and the last share six bytes,
+    /// one between is shorter than that, and one differs from them within it.
+    #[test]
+    fn a_key_looked_for_under_a_page_whose_separators_are_not_in_order_is_answered_an_entry_it_has() {
+        let child = Child {
+            page: PageNumber::new(9).expect("a page"),
+            checksum: 0,
+            stamp: Seq::NONE,
+            interval: Seq::NONE,
+            count: 1,
+            hash: [0; 16],
+        };
+        let heres: [&[u8]; 7] = [b"", b"kept/zz", b"k", b"kept/a", b"", b"kept/zzzzzzzzzzzz", b"kept/zb"];
+        let mut page = vec![0; 4_096];
+        let mut writer = branch::Writer::new(&mut page, Seq::NONE, b"", 0).expect("it is begun");
+        for here in heres {
+            writer.push(&branch::Entry { key: Part::whole(here), child, summary: &[] }).expect("a page holds it");
+        }
+        writer.finish();
+        let over = Over::of(page.into(), &child).expect("a page of entries, each whole where it lies");
+        let keys: [&[u8]; 9] =
+            [b"", b"a", b"k", b"kept/", b"kept/a", b"kept/z", b"kept/zb", b"kept/zzzzzzzzzzzz", b"z"];
+        for key in keys {
+            let (mut ordered, mut separators) = (0, 0);
+            assert!(over.under(key, &mut ordered, &mut separators) < heres.len(), "{key:?}");
+            assert!(separators <= 3, "{separators} read for {key:?}");
+        }
+    }
+
     /// A branch page is held as its page only where it has an entry and none of its separators goes on elsewhere
     /// (W39): one of no entry, which no writer lays and a file made elsewhere could hold, has no entry for a key to
     /// be under, and a separator that goes on elsewhere is not whole where it lies.

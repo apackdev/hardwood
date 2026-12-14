@@ -42,7 +42,8 @@ pub(super) struct Over {
     shared: u16,
     /// What a key is looked for among with the page not read (W41): those shared bytes, and then for each
     /// separator but the first's, in their order, the first eight bytes it has past them as a number
-    /// ([`cells::head`]), eight bytes each as the machine holds a number. One run of bytes, asked for once.
+    /// ([`cells::head`]), eight bytes each as the machine holds a number. One run of bytes, asked for once. A
+    /// write's bound counts a branch in memory as a page whatever it is held as, and counts none of this.
     sought: Vec<u8>,
 }
 
@@ -62,12 +63,11 @@ impl Over {
             return None;
         }
         // The separators are in order, so what the second and the last begin with alike every one between does.
-        let shared = match len {
-            1 => 0,
-            _ => {
-                let (second, last) = (branch.key(1).ok()?.here, branch.key(len - 1).ok()?.here);
-                second.iter().zip(last).take_while(|(one, other)| one == other).count()
-            }
+        let shared = if len < 2 {
+            0
+        } else {
+            let (second, last) = (branch.key(1).ok()?.here, branch.key(len - 1).ok()?.here);
+            second.iter().zip(last).take_while(|(one, other)| one == other).count()
         };
         let mut sought = Vec::with_capacity(shared + 8 * (len - 1));
         for (nth, entry) in branch.entries().enumerate() {
@@ -88,12 +88,6 @@ impl Over {
         }
         let shared = u16::try_from(shared).ok()?;
         Some(Over { page, child: *child, read: Vec::new(), shared, sought })
-    }
-
-    /// The bytes held beside the page for a key to be looked for among: what a write that holds it has brought
-    /// into memory beyond the page.
-    pub(super) fn beside(&self) -> usize {
-        self.sought.len()
     }
 
     /// What its parent said of the page when it was read.
