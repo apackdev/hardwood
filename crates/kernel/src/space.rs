@@ -26,6 +26,7 @@
 //! Nothing here reads the file or knows what a page is. What is free is kept in memory: the file has no place
 //! that says it until there is a checkpoint to say it in, which is a later stage's.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -60,6 +61,8 @@ pub struct Space {
     changed: Changed,
     /// Since a mark, each change and what undoes it.
     undo: Option<Undo>,
+    /// Room for the changes since the next mark: that of the mark before, with nothing in it (W46).
+    room: Vec<Step>,
     /// How many extents it has looked at, in a build with checks: [`Space::looked`].
     looked: Looked,
     /// Of those, how many it looked at to make free what waited: [`Space::released`].
@@ -109,9 +112,13 @@ enum Step {
     Queued(u64),
     /// Everything that waited under a commit stopped waiting.
     Released(u64, Vec<Extent>),
-    /// The space was said: what changed before.
-    Said(Changed),
+    /// The space was said: what changed before. Kept elsewhere, so that a change is no longer for it: it is four
+    /// ordered sets, and the others are an extent.
+    Said(Box<Changed>),
 }
+
+/// The most changes room is kept for from one mark to the next.
+const ROOM: usize = 4096;
 
 /// What undoes the changes since a mark: each change, and what was leased and held out at the mark.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -818,13 +825,16 @@ impl Space {
     /// What is so now is said: nothing has changed since.
     pub fn said(&mut self) {
         let changed = core::mem::take(&mut self.changed);
-        self.step(Step::Said(changed));
+        if self.undo.is_some() {
+            self.step(Step::Said(Box::new(changed)));
+        }
     }
 
     /// Keep what undoes each change from here, for [`Space::back`]. Marks do not nest: one is taken with none kept.
     pub fn mark(&mut self) {
         assert!(self.undo.is_none(), "a mark is taken with none kept");
-        self.undo = Some(Undo { steps: Vec::new(), leased: self.leased.clone(), out: self.out.clone() });
+        let steps = core::mem::take(&mut self.room);
+        self.undo = Some(Undo { steps, leased: self.leased.clone(), out: self.out.clone() });
     }
 
     /// Whether a mark is kept: whether [`Space::back`] goes back to anything.
@@ -835,18 +845,29 @@ impl Space {
 
     /// Keep what changed since the mark, and no longer what undoes it.
     pub fn keep(&mut self) {
-        self.undo = None;
+        if let Some(Undo { steps, .. }) = self.undo.take() {
+            self.keep_room(steps);
+        }
+    }
+
+    /// Keep the room `steps` has for the changes since the next mark, and none of them: unless it is room for more
+    /// than [`ROOM`], which one long write asked for and the writes after it are not to hold.
+    fn keep_room(&mut self, mut steps: Vec<Step>) {
+        if steps.capacity() <= ROOM {
+            steps.clear();
+            self.room = steps;
+        }
     }
 
     /// Have the space be as it was at the mark, and keep nothing more. With no mark, nothing changes.
     pub fn back(&mut self) {
-        let Some(Undo { steps, leased, out }) = self.undo.take() else {
+        let Some(Undo { mut steps, leased, out }) = self.undo.take() else {
             return;
         };
         // What a commit says is free is kept apart, or is not, as it is now, the whole way back: where it is, each
         // change of it is undone beside the change of what is free that it was made with.
         let apart = self.apart();
-        for step in steps.into_iter().rev() {
+        for step in steps.drain(..).rev() {
             match step {
                 Step::Freed((first, pages)) => self.remove(first, pages),
                 Step::Unfreed((first, pages)) => self.insert(first, pages),
@@ -867,9 +888,10 @@ impl Space {
                     }
                     self.queued.insert(commit, extents);
                 }
-                Step::Said(changed) => self.changed = changed,
+                Step::Said(changed) => self.changed = *changed,
             }
         }
+        self.keep_room(steps);
         (self.leased, self.out) = (leased, out);
         if !self.apart() {
             // It was what is free at the mark, and is again.
