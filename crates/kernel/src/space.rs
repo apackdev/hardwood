@@ -905,7 +905,11 @@ mod tests {
             space.queue(commit, (commit * 2, 1));
             assert_eq!(space.waiting(Some(1)), 1);
         }
-        assert!(space.looked() - looked <= 2 * 500, "looked at {} for 500 asks behind the first", space.looked() - looked);
+        assert!(
+            space.looked() - looked <= 2 * 500,
+            "looked at {} for 500 asks behind the first",
+            space.looked() - looked
+        );
         let looked = space.looked();
         assert_eq!(space.waiting(Some(1)), 1);
         assert!(space.looked() - looked <= 2, "looked at {} behind the first of 500", space.looked() - looked);
