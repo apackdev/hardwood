@@ -1,0 +1,170 @@
+//! A branch a write passes through, held as the page it was read from and the children the write read under it (W39;
+//! design.md, "A branch a write passes through is its page").
+//!
+//! A write that changes a row goes down through a branch of some hundred and fifty entries to change one child of
+//! it. Held entry by entry, the branch was a separator and a node for each of them, made when it was read and gone
+//! over by every pass of the commit. Held so, it is the page the store read, by a count of references, and a node
+//! for each child the write read into memory, by which entry of the page the child is under: a key's entry is found
+//! by halving over the page's separators where they lie, and the commit goes over the children read. Every other
+//! entry is the page its entry names, which the write has as it was.
+//!
+//! The page is one a read holds to its structure, of an entry or more, none of whose separators goes on elsewhere:
+//! so every entry of it is read where it lies and none is refused, and the branch written again with each child
+//! read come to one page is a copy of the page with those entries written over (`branch::write_over_at`). What
+//! changes a branch's entries makes it entries in memory first ([`Over::entries`]), as a leaf held as bytes is made
+//! rows: a range cut out of it, a join, a child that comes to nothing or to more than one page.
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+
+/// Why no entry of the page is refused.
+const HELD: &str = "a page held to its structure is the branch it was read as";
+
+/// A separator of the page goes on nowhere, so nothing is asked for its rest.
+fn nowhere(_: &Spill) -> Result<Bytes, Malformed> {
+    Err(Malformed::Reserved)
+}
+
+/// A branch as its page, and the children read under it.
+#[derive(Clone, Debug)]
+pub(super) struct Over {
+    page: Rc<[u8]>,
+    /// What its parent said of the page when it was read: how many keys are under it and what they hash to among
+    /// the rest, which are what its entries say of their children, summed.
+    child: Child,
+    /// The children the write has read into memory, each by which entry of the page it is under, in order.
+    read: Vec<(u16, Node)>,
+}
+
+impl Over {
+    /// The branch `page` is, nothing read under it, with what its parent says is under it. The page is held to its
+    /// structure, has an entry or more, and none of its separators goes on elsewhere: whoever makes it has seen to
+    /// that.
+    pub(super) fn of(page: Rc<[u8]>, child: &Child) -> Over {
+        Over { page, child: *child, read: Vec::new() }
+    }
+
+    /// What its parent said of the page when it was read.
+    pub(super) fn child(&self) -> &Child {
+        &self.child
+    }
+
+    /// How many keys were under the page and what they hashed to, as its parent said.
+    pub(super) fn said(&self) -> (u64, u128) {
+        (self.child.count, u128::from_le_bytes(self.child.hash))
+    }
+
+    /// What the page says of every child, in order: what it names, none of its separators going on elsewhere.
+    pub(super) fn children(&self) -> Vec<Child> {
+        self.branch().entries().map(|entry| entry.expect(HELD).child).collect()
+    }
+
+    /// Whether its first separator, its fence, is `fence`.
+    pub(super) fn fenced_by(&self, fence: &[u8]) -> bool {
+        let branch = self.branch();
+        let here = branch.entry(0).expect(HELD).key.here;
+        fence.strip_prefix(branch.prefix()) == Some(here)
+    }
+
+    fn branch(&self) -> Branch<'_> {
+        Branch::open(&self.page).expect(HELD)
+    }
+
+    /// The page it was read from.
+    pub(super) fn page(&self) -> &Rc<[u8]> {
+        &self.page
+    }
+
+    /// How many entries it has: its page's.
+    pub(super) fn len(&self) -> usize {
+        self.branch().len()
+    }
+
+    /// How many bytes of a page it takes: what its page takes, which is what [`weight`] makes of its entries.
+    pub(super) fn weight(&self) -> usize {
+        self.branch().used()
+    }
+
+    /// Which entry a key is under: the last whose separator is not past it, and the first if none. The first's
+    /// separator is the branch's fence, and not looked at.
+    pub(super) fn under(&self, key: &[u8]) -> usize {
+        let branch = self.branch();
+        let order = |nth: usize| cells::order(branch.prefix(), &branch.entry(nth + 1)?.key, key, nowhere);
+        cells::below(branch.len().saturating_sub(1), true, order).expect(HELD)
+    }
+
+    /// What the page says of the child under an entry.
+    pub(super) fn says(&self, nth: usize) -> Under {
+        let entry = self.branch().entry(nth).expect(HELD);
+        Under::new(entry.child, entry.summary)
+    }
+
+    /// The separator of an entry, whole.
+    pub(super) fn separator(&self, nth: usize) -> Bytes {
+        let branch = self.branch();
+        [branch.prefix(), branch.entry(nth).expect(HELD).key.here].concat()
+    }
+
+    /// The child the write read under an entry, if it read one.
+    pub(super) fn at(&self, nth: usize) -> Option<&Node> {
+        let found = self.read.binary_search_by_key(&nth, |(at, _)| usize::from(*at));
+        found.ok().map(|place| &self.read[place].1)
+    }
+
+    /// The child under an entry, to be changed: the one read, or the page the entry names, which whoever changes it
+    /// reads into memory where it now is.
+    pub(super) fn child_mut(&mut self, nth: usize) -> &mut Node {
+        let place = match self.read.binary_search_by_key(&nth, |(at, _)| usize::from(*at)) {
+            Ok(place) => place,
+            Err(place) => {
+                let under = self.says(nth);
+                self.read.insert(place, (nth as u16, Node::Page(under)));
+                place
+            }
+        };
+        &mut self.read[place].1
+    }
+
+    /// The children read, each by which entry it is under, in order.
+    pub(super) fn read(&self) -> &[(u16, Node)] {
+        &self.read
+    }
+
+    /// The children read, to be changed.
+    pub(super) fn read_mut(&mut self) -> impl Iterator<Item = (usize, &mut Node)> {
+        self.read.iter_mut().map(|(at, node)| (usize::from(*at), node))
+    }
+
+    /// What the page says of each child the write did not read, by which entry it is under, in order.
+    pub(super) fn unread(&self) -> impl Iterator<Item = (usize, Under)> + '_ {
+        let mut read = self.read.iter().map(|(at, _)| usize::from(*at)).peekable();
+        (0..self.len()).filter(move |nth| read.next_if_eq(nth).is_none()).map(|nth| (nth, self.says(nth)))
+    }
+
+    /// The branch entry by entry: every separator whole, in one buffer, and under each the child read or the page its
+    /// entry names. What a branch read from the page entry by entry is, with the children read where the pages were.
+    pub(super) fn entries(&self) -> Vec<(Sep, Node)> {
+        let branch = self.branch();
+        let mut keys: Vec<u8> = Vec::with_capacity(self.page.len());
+        let mut ends: Vec<(u32, Under)> = Vec::with_capacity(branch.len());
+        for entry in branch.entries() {
+            let entry = entry.expect(HELD);
+            keys.extend_from_slice(branch.prefix());
+            keys.extend_from_slice(entry.key.here);
+            ends.push((keys.len() as u32, Under::new(entry.child, entry.summary)));
+        }
+        let keys = Rc::new(keys);
+        let mut read = self.read.iter().peekable();
+        let mut from = 0;
+        let entries = ends.into_iter().enumerate().map(|(nth, (to, under))| {
+            let separator = Sep::Read(Rc::clone(&keys), from, to);
+            from = to;
+            let node = match read.next_if(|(at, _)| usize::from(*at) == nth) {
+                Some((_, node)) => node.clone(),
+                None => Node::Page(under),
+            };
+            (separator, node)
+        });
+        entries.collect()
+    }
+}
