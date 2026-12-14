@@ -1036,8 +1036,13 @@ pub struct Db<F: File> {
     tracking: Option<Ranges>,
     /// Whether a write was abandoned and no commit has been followed since.
     abandoned: bool,
-    /// How many bytes have been brought into memory, put or read there, since what a write has was last counted.
+    /// How many bytes have been brought into the memory of the write that is open, put or read or made there, since
+    /// what it has was last counted ([`Db::held_pages`]), or since it began: no less than what it has grown by.
     brought: usize,
+    /// How many pages the write that is open had in memory when it was last counted, none when it began; or nothing,
+    /// if it has since been given what it had at a mark, which is not what was counted. With `brought` it is what
+    /// the write can have at the most, and a write that cannot be past its bound is not counted to see (W36).
+    weighed: Option<usize>,
     /// Whether a sync of what a load inside a write filled failed, and no one has been told ([`Db::sync_failed`]).
     sync_failed: bool,
     /// What the count of a commit's pages from its cuts was held to: [`Wholes`].
@@ -1081,6 +1086,9 @@ pub struct Db<F: File> {
     /// How many extents its commits put in the queue as they read what was dropped whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     walked: u64,
+    /// How many times a write has been weighed against its bound, by a walk of all it has: [`Db::weighings`].
+    #[cfg(debug_assertions)]
+    weighings: u64,
     /// Whether a write holds a leaf it changes as rows: [`Db::write_by_rows`].
     #[cfg(debug_assertions)]
     by_rows: bool,
@@ -1486,6 +1494,7 @@ impl<F: File> Db<F> {
             tracking: None,
             abandoned: false,
             brought: 0,
+            weighed: None,
             sync_failed: false,
             #[cfg(debug_assertions)]
             wholes: Wholes { on: true, compared: 0, skipped: 0 },
@@ -1510,6 +1519,8 @@ impl<F: File> Db<F> {
             begun_again: 0,
             #[cfg(debug_assertions)]
             walked: 0,
+            #[cfg(debug_assertions)]
+            weighings: 0,
             #[cfg(debug_assertions)]
             by_rows: false,
             #[cfg(debug_assertions)]
@@ -1644,6 +1655,15 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn rows_lifted(&self) -> u64 {
         self.lifted
+    }
+
+    /// How many times a write of its has been weighed against its bound, which is a walk of everything the write
+    /// has in memory: for a count that a write is weighed only when what it has could be past the bound (W36).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn weighings(&self) -> u64 {
+        self.weighings
     }
 
     /// Whether a write holds leaves it changes as rows.
@@ -1845,6 +1865,8 @@ impl<F: File> Db<F> {
         // What an abandoned write left of the space may have given out pages the newest commit reaches.
         assert!(!self.abandoned, "a commit is followed after a write is abandoned and before one is begun");
         self.noted_building.clear();
+        // A write that begins has nothing in memory, whatever was brought into the one before it or its commit.
+        (self.brought, self.weighed) = (0, Some(0));
         self.write = Some(Write {
             seq,
             trees: BTreeMap::new(),

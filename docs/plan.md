@@ -545,7 +545,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 - **A door database is not shared across threads.** design.md's one environment per file per process is one per
   thread for now: the tree's nodes are shared by `Rc`. Stage 5, with the code index's worker thread.
 - **The bound on a write's nodes in memory is chosen, not measured.** A write spills its nodes once it has more in
-  memory than 16 MiB of pages would hold (`tree::BOUND`), and how often it counts, an eighth of that, is fixed. What a spill costs
+  memory than 16 MiB of pages would hold (`tree::BOUND`), and how much it brings between two looks at whether it could
+  be past that, an eighth of it, is fixed. What a spill costs
   against what it saves has not been read. A commit reads back every page it spilled that it still reaches, to find
   what it stops using under them, so a write of 141 MB is read once more to commit; a bulk load built aside
   ([`Db::load`](../crates/hardwood/src/lib.rs)) writes no page of the write's and is read back once, as it is sealed.
