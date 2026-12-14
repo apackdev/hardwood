@@ -1902,7 +1902,9 @@ the two replies under the copy alone, and an ask as long as the run, two megabyt
 system's is `pwritev`, sixty-four parts a call; a call that did not write all it was given is made good part by
 part, each at its own place, and how many calls were made good is said, which is none where nothing went wrong.
 A file with no such call writes the parts joined, as every file did, and a file lent is asked by the file's own
-call. `Store::write_run` is `Store::write_pages` of pages that lie apart: each a page, each forgotten before the
+call. Windows' file is one with no such call yet: a run is joined there as it was, the count cases say so of it
+(`WRITES_PARTS`), and the first run of this piece on Windows failed four of them for my having stated them of
+every system. `Store::write_run` is `Store::write_pages` of pages that lie apart: each a page, each forgotten before the
 write, the file made to hold them. A commit gathers which pages a run has, in room asked for once a commit, and
 a page alone is written as before. The same file, byte for byte.
 
