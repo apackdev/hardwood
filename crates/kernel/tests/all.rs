@@ -109,6 +109,8 @@ mod restores;
 mod runs;
 #[path = "shared.rs"]
 mod shared;
+#[path = "sought.rs"]
+mod sought;
 #[path = "space.rs"]
 mod space;
 #[path = "spills.rs"]

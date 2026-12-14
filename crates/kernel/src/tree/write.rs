@@ -58,7 +58,7 @@ impl<F: File> Db<F> {
         match node {
             Node::Page(_) => unreachable!("it was read into memory"),
             Node::Laid(laid, read) => {
-                let place = laid.find(key);
+                let place = laid.find(key, &mut self.prefixes);
                 let was = if reads { laid.get(place) } else { None };
                 let value = with(self, was.as_ref())?;
                 // What is shared with a mark is copied where it is changed: a page, by its count of references. A
@@ -116,7 +116,7 @@ impl<F: File> Db<F> {
             // The entry found where the page has it, and the child under it changed: the one read, or the page the
             // entry names, read where it now is. No other entry of the branch is touched (W39).
             Node::Over(over, _) => {
-                let at = over.under(key);
+                let at = over.under(key, &mut self.prefixes);
                 // What is shared with a mark is copied here: the children read, and not the page.
                 self.change_with(Rc::make_mut(over).child_mut(at), level - 1, key, reads, with)
             }
