@@ -140,6 +140,11 @@ fn a_value_appended_to_reads_as_its_bytes_from_any_start() {
                     // A read in the write has what was appended in it.
                     let mut so_far = value.clone();
                     so_far.extend_from_slice(&each[..len / 2]);
+                    // So has a scan in the write, which walks the leaf where it lies (W45): the value as the write
+                    // holds it, appended to and with no place yet, and the row beside it.
+                    let rows = db.scan(At::Writing, b"t", &ALL, false, usize::MAX).expect("it is read");
+                    let held = [(b"beside".to_vec(), b"a row beside it".to_vec()), (key.to_vec(), so_far.clone())];
+                    assert!(rows == held, "from {from}, append {n}: a scan in the write");
                     assert_eq!(db.get(At::Writing, b"t", key).expect("it is read"), Some(so_far));
                 }
                 assert!(append(db, key, &each[len / 2..]));

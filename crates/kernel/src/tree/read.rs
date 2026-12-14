@@ -970,7 +970,20 @@ impl<F: File> Db<F> {
                 let mut key = Vec::with_capacity(limits.prefix + limits.key);
                 self.walk_on_page(child, level, range, backward, each, &mut key)
             }
-            Node::Laid(..) => self.walk(&node.clone().by_rows(), level, range, backward, each),
+            // A leaf held as its bytes gives each row of the range where it lies: no row of it is made (W45).
+            Node::Laid(laid, _) => {
+                let (mut key, mut ordered) = (core::mem::take(&mut self.key_walked), 0);
+                let walked = laid.walk(range, backward, &mut ordered, &mut key, &mut |key, value| {
+                    Ok(match value {
+                        laid::Lies::Here(bytes) => each(key, bytes),
+                        laid::Lies::Held(value) => each(key, &self.value(value)?),
+                        laid::Lies::There(spill) => each(key, &self.spilled(&spill)?),
+                    })
+                });
+                self.key_walked = key;
+                self.prefixes += ordered;
+                walked
+            }
             // The entries a key of the range may be under are those from the one its start is under to the one
             // its end is under, each found where the page has it: no other entry is looked at (W39).
             Node::Over(over, _) => {
