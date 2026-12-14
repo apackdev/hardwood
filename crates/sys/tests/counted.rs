@@ -773,6 +773,18 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
         .expect("it is committed")
         .1;
     assert!((500..=540).contains(&asked), "{asked} rooms asked for, for 500 leaves read and changed");
+    // And a leaf not yet held to its structure, which a write that reads it to change walks first: the same. A store
+    // that believes nothing holds none, and a put with no get before it is the leaf's first reader.
+    hold.tree().forget();
+    let asked = hold
+        .transact(|db| {
+            let was = rooms();
+            (0..20_000).step_by(40).try_for_each(|n| db.put(b"t", &key(n + 20), &[2; 100]).map(|_| ()))?;
+            Ok(rooms() - was)
+        })
+        .expect("it is committed")
+        .1;
+    assert!((500..=540).contains(&asked), "{asked} rooms asked for, for 500 leaves changed that nothing had read");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

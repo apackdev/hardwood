@@ -1203,9 +1203,13 @@ mod room {
         let third = Rc::as_ptr(kept.pages.get(3).expect("it is kept"));
         kept.forget(PageNumber::new(3).expect("three is a page number"));
         assert!(core::ptr::addr_eq(Rc::as_ptr(&kept.room(64)), third), "the room of the page forgotten");
-        // Of another size than is asked for: not given.
+        // Replaced by a later page at its number: given on as well.
         kept.keep(4, page(4, 64));
-        kept.keep(5, page(5, 64));
+        let fourth = Rc::as_ptr(kept.pages.get(4).expect("it is kept"));
+        kept.keep(4, page(5, 64));
+        assert!(core::ptr::addr_eq(Rc::as_ptr(&kept.room(64)), fourth), "the room of the page replaced");
+        // Of another size than is asked for: not given.
+        kept.keep(6, page(6, 64));
         assert_eq!(kept.room(32).len(), 32, "room of the size asked for, and not a page's of another");
     }
 }
