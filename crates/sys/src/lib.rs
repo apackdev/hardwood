@@ -193,6 +193,9 @@ impl system::File for Handle {
         if !within && let Some(past) = Fault::past_the_end(at, bytes.len(), self.len()) {
             return Err(past);
         }
+        if within && self.map.as_ref().is_some_and(|map| map.copy_in(at, bytes)) {
+            return Ok(());
+        }
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }
 
@@ -203,6 +206,14 @@ impl system::File for Handle {
         let within = at.checked_add(len as u64).is_some_and(|end| end <= self.known.load(Ordering::Acquire));
         if !within && let Some(past) = Fault::past_the_end(at, len, self.len()) {
             return Err(past);
+        }
+        if within && let Some(map) = self.map.as_ref().filter(|map| map.copy_in(at, &[])) {
+            let mut at = at;
+            for part in parts {
+                map.copy_in(at, part);
+                at += part.len() as u64;
+            }
+            return Ok(());
         }
         os::write_parts_at(&self.file, parts, at).map(|_| ()).map_err(|error| fault(&error))
     }

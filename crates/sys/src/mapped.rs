@@ -258,6 +258,8 @@ static MAPS: Mutex<BTreeMap<(u64, u64), Weak<Mapped>>> = Mutex::new(BTreeMap::ne
 pub(crate) struct Mapped {
     at: *mut u8,
     len: usize,
+    /// TRIAL, not for merge: whether the map may be written through.
+    writable: bool,
 }
 
 // SAFETY: the map is only ever read, and only by `copy`, which any thread may make; it is unmapped when dropped.
@@ -289,10 +291,23 @@ impl Mapped {
             // SAFETY: the system chooses the address; the descriptor is open for the call, and a shared map outlives
             // it; a map that fails is not used.
             let at = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if at != libc::MAP_FAILED {
+                return Some(Mapped { at: at.cast(), len, writable: true });
+            }
+            let at = unsafe {
                 libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0)
             };
             if at != libc::MAP_FAILED {
-                return Some(Mapped { at: at.cast(), len });
+                return Some(Mapped { at: at.cast(), len, writable: false });
             }
             len /= 2;
         }
@@ -302,6 +317,18 @@ impl Mapped {
     /// Whether the map covers `len` bytes at `at`.
     pub(crate) fn covers(&self, at: u64, len: usize) -> bool {
         usize::try_from(at).ok().and_then(|at| at.checked_add(len)).is_some_and(|end| end <= self.len)
+    }
+
+    /// TRIAL, not for merge: `from` written through the map at `at`, if the map may be written through and covers
+    /// it. Whether it was.
+    pub(crate) fn copy_in(&self, at: u64, from: &[u8]) -> bool {
+        if !self.writable || !self.covers(at, from.len()) {
+            return false;
+        }
+        let at = usize::try_from(at).expect("it is within the map");
+        // SAFETY: a trial. The bytes lie within the map and the file, which the caller holds to its length.
+        unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), self.at.add(at), from.len()) };
+        true
     }
 
     /// The bytes at `at`, which the map covers ([`Mapped::covers`]), copied into `into`: `Err` if reading them
