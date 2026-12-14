@@ -121,6 +121,10 @@ pub(super) fn head(bytes: &[u8]) -> u64 {
 /// as [`head`] makes a number of it. A key is told from a key of its page within a few bytes past the page's
 /// prefix, and a call to the library to find that out waits longer than the compare does (W42). Past thirty-two
 /// bytes alike the rest is the library's, which is quicker over a long run.
+///
+/// It is where each look is, and not a call: a release build has no pass that would put it there (W40's first miss
+/// again, read in W42's profile, where it was 4.8 parts in 100 of a reply appended to by itself).
+#[inline(always)]
 pub(super) fn order_alike(one: &[u8], other: &[u8]) -> Ordering {
     debug_assert_eq!(one.len(), other.len(), "the two are of one length");
     let (mut one, mut other) = (one, other);
