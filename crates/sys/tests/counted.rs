@@ -1159,15 +1159,20 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // 20,000 to 40,000 bytes. Read: 159 to 183 asks for 87,915 to 146,043 bytes, and 1,341 to 1,347 for 409,954
         // to 455,954 where it folds; with checks 2,244 to 2,923 for 860,768 to 973,088, and 6,119 to 6,144 for
         // 1,792,214 to 1,834,614.
-        (false, false, false) => (160..=185, 92_000..=122_000),
-        (false, false, true) => (154..=190, 84_000..=152_000),
+        // W46: what undoes a flush's changes of the space is kept in room the space has from the flush before, where
+        // it was begun with none and grew by doubling. Read, not written before: three or four asks and some 6,000
+        // bytes fewer a flush, 159 to 180 asks for 81,771 to 139,899 bytes, and 1,338 to 1,342 for 403,810 to
+        // 449,810 where it folds; with checks 2,240 to 2,917 for 856,456 to 963,138, and 6,114 to 6,137 for
+        // 1,783,934 to 1,828,278.
+        (false, false, false) => (160..=185, 86_000..=116_000),
+        (false, false, true) => (154..=190, 78_000..=146_000),
         (false, true, false) => (2_195..=2_975, 850_000..=980_000),
         (false, true, true) => (2_195..=2_975, 848_000..=988_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_335..=1_354, 415_000..=457_000),
-        (true, false, true) => (1_335..=1_359, 404_000..=462_000),
-        (true, true, false) => (6_097..=6_147, 1_785_000..=1_843_000),
-        (true, true, true) => (6_097..=6_172, 1_780_000..=1_847_000),
+        (true, false, false) => (1_335..=1_354, 402_000..=444_000),
+        (true, false, true) => (1_335..=1_359, 398_000..=456_000),
+        (true, true, false) => (6_097..=6_147, 1_778_000..=1_836_000),
+        (true, true, true) => (6_097..=6_172, 1_774_000..=1_841_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).

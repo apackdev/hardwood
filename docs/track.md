@@ -1835,7 +1835,9 @@ change is forty bytes where it was 104 (what was said, four ordered sets, is kep
 looks at 2 extents where 4, a take at 1 where 2, the largest taken at 2 where 3; with a lease, as they were.
 `counted.rs`, `what_undoes_a_write_s_changes_of_the_space_is_kept_in_room_the_space_has`: a mark of eight hundred
 changes asked for 106,496 bytes at once, every mark; after the first it asks for under 1,024, kept or gone back
-from, and the mark after one of more than 4,096 changes asks again.
+from, and the mark after one of more than 4,096 changes asks again. A reply flush asks for three or four
+fewer rooms and some 6,000 fewer bytes, read and not written before, and the ranges its count cases hold it to
+are restated.
 
 **Written before it was timed** (`f4c4d968`), against W45, cycles fewer in 100, and read (four sides by turns:
 W43, W45, this, and a trial over W45; `ab-vyzk`, the machine at a load of 6 to 7 of 10 cores):
