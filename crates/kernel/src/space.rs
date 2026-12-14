@@ -516,6 +516,11 @@ impl Space {
             self.wait((commit, extent), false);
         }
         self.step(Step::Released(commit, extents.clone()));
+        // Made free in the order they lie in the file, and not the order they stopped being used in, which is
+        // the order of the keys over them (W44): what is free is kept by where it lies, so each is found beside the
+        // one before it. What is free once all are given is the same whatever the order.
+        let mut extents = extents;
+        extents.sort_unstable();
         for extent in extents {
             self.give(extent);
         }
