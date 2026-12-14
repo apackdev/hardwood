@@ -286,6 +286,11 @@ impl<F: File> Db<F> {
                 had.read.extend(from.pages.iter().map(|page| page.get()));
                 entries.iter().for_each(|(_, child)| Self::pages_of(child, had));
             }
+            Node::Over(over, from) => {
+                had.read.extend(from.pages.iter().map(|page| page.get()));
+                had.kept.extend(over.unread().map(|(_, under)| under.page.get()));
+                over.read().iter().for_each(|(_, child)| Self::pages_of(child, had));
+            }
         }
     }
 
@@ -375,10 +380,41 @@ impl<F: File> Db<F> {
                     }
                     return Ok(());
                 };
+                let was = Branch::open(from.was.as_deref().expect("it stands over its page"))?;
                 let mut read = Vec::new();
                 for (at, (_, child)) in entries.iter().enumerate() {
                     if !matches!(child, Node::Page(under) if under.child.stamp != seq) {
-                        read.push(at as u16);
+                        read.push(was.entry(at)?.child);
+                        self.reached(child, level - 1, seq, had, live)?;
+                    }
+                }
+                let before = had.stands.insert(page, read);
+                debug_assert!(before.is_none(), "page {page} is the page of two branches in memory");
+            }
+            // A branch held as its page has that page's entries (W39): where the page is of a commit before, only
+            // the children read are gone into, as of a branch held entry by entry that has its page (W38b). A child
+            // read that is a page of a commit before still is the page the entry names. Read from a page the write
+            // spilled, every entry of it is gone into: one not read is a page kept, or one the write spilled.
+            Node::Over(over, from) => {
+                had.read.extend(from.pages.iter().map(|page| page.get()));
+                self.entries_gone_over += over.read().len() as u64;
+                let stands = from.pages.first().map(|page| page.get());
+                let stands = stands.filter(|_| page::Header::read(over.page()).is_ok_and(|header| header.stamp != seq));
+                #[cfg(debug_assertions)]
+                let stands = stands.filter(|_| !had.every_entry);
+                let Some(page) = stands else {
+                    for (_, under) in over.unread() {
+                        self.reached(&Node::Page(under), level - 1, seq, had, live)?;
+                    }
+                    for (_, child) in over.read() {
+                        self.reached(child, level - 1, seq, had, live)?;
+                    }
+                    return Ok(());
+                };
+                let mut read = Vec::with_capacity(over.read().len());
+                for (at, child) in over.read() {
+                    if !matches!(child, Node::Page(under) if under.child.stamp != seq) {
+                        read.push(over.says(usize::from(*at)).child);
                         self.reached(child, level - 1, seq, had, live)?;
                     }
                 }
@@ -450,34 +486,38 @@ impl<F: File> Db<F> {
         // write's own pages are not noted, and what was noted building is cleared where a write begins. Matched on the
         // whole child all the same, so that a note can never stand for another version of its page.
         let found = noted.get(&page).or_else(|| self.noted_building.get(&page)).filter(|(named, _)| named == child);
+        let found = found.map(|(_, parts)| parts.clone());
         // Of a branch that stands in memory over this page, only the children the write read are asked after: the
-        // rest the write has as this page names them (W38b). Of any other page read, every child is.
-        let stands = had.stands.get(&page);
-        let asked = |children: &[Child]| -> Vec<Child> {
-            match stands {
-                Some(read) => read.iter().map(|at| children[usize::from(*at)]).collect(),
-                None => children.to_vec(),
+        // rest the write has as this page names them (W38b), and none of its separators goes on elsewhere. Of any
+        // other page read, every child is, and what it spilled.
+        let (spills, children) = match (had.stands.get(&page), found) {
+            (Some(read), _) => {
+                #[cfg(debug_assertions)]
+                {
+                    self.left_read.0 += 1;
+                    let (spills, children) = self.parts(child, level)?;
+                    assert!(spills.is_empty(), "a page a branch stands over has no separator that goes on elsewhere");
+                    let mut named = children.iter();
+                    let all = read.iter().all(|asked| named.any(|child| child == asked));
+                    assert!(all, "what is asked after of page {page} is what it names, in order");
+                }
+                (Vec::new(), read.clone())
             }
-        };
-        #[cfg(debug_assertions)]
-        let noted_whole = found.map(|(_, parts)| parts.clone());
-        let (spills, children) = match found.map(|(_, (spills, children))| (spills.clone(), asked(children))) {
-            Some(parts) => {
+            (None, Some(parts)) => {
                 #[cfg(debug_assertions)]
                 {
                     self.left_read.0 += 1;
                     let named = self.parts(child, level)?;
-                    assert_eq!(Some(named), noted_whole, "what was noted of page {page} is what it names");
+                    assert_eq!(named, parts, "what was noted of page {page} is what it names");
                 }
                 parts
             }
-            None => {
+            (None, None) => {
                 #[cfg(debug_assertions)]
                 {
                     self.left_read.1 += 1;
                 }
-                let (spills, children) = self.parts(child, level)?;
-                (spills, asked(&children))
+                self.parts(child, level)?
             }
         };
         // Born after every checkpoint held, it is in no checkpoint's tree: young. A planted page is stamped before the
@@ -1064,6 +1104,173 @@ impl<F: File> Db<F> {
         Ok(Some(Under { child, summary: summary.bytes(layout) }))
     }
 
+    /// What each child read under a branch held as its page comes to, written, in order (W39). The first thing written
+    /// under the branch is under `fence`, whatever separator its entry had, and every other under its entry's.
+    fn write_read(
+        &mut self,
+        over: &Over,
+        fence: &[u8],
+        seq: Seq,
+        layout: Layout,
+        last: bool,
+    ) -> Result<Vec<Came>, Error> {
+        self.entries_gone_over += over.read().len() as u64;
+        let len = over.len();
+        let mut came = Vec::with_capacity(over.read().len());
+        // How many entries from the first on were read and came to nothing: an entry not read is a page, and comes
+        // to itself.
+        let mut nothing_yet = 0;
+        for (at, child) in over.read() {
+            let at = usize::from(*at);
+            let separator = if at == nothing_yet { Vec::new() } else { over.separator(at) };
+            let under = if at == nothing_yet { fence } else { separator.as_slice() };
+            let mut pieces = Vec::new();
+            self.write_out(child, under, seq, layout, last && at + 1 == len, &mut pieces)?;
+            came.push(match pieces.as_slice() {
+                [(begins, one)] => {
+                    debug_assert_eq!(begins.as_ref(), under, "a node written as one page is under the fence given");
+                    Came::One(*one)
+                }
+                _ => {
+                    if pieces.is_empty() && at == nothing_yet {
+                        nothing_yet += 1;
+                    }
+                    Came::Other(pieces.into_iter().map(|(begins, under)| (begins.into_owned(), under)).collect())
+                }
+            });
+        }
+        Ok(came)
+    }
+
+    /// What a branch held as its page comes to a level down, given what each child read came to: what
+    /// [`Db::write_below`] says of the same branch held entry by entry. An entry not read is the page it names, under
+    /// its separator; the first thing written is under `fence`; and where a child came to nothing, the keys it
+    /// covered are the entry's before it, or the next's if it was first, and that entry's interval moves.
+    fn below_over(over: &Over, came: &[Came], fence: &[u8], seq: Seq) -> Vec<(Bytes, Under)> {
+        let mut below: Vec<(Bytes, Under)> = Vec::with_capacity(over.len() + 1);
+        let mut emptied_first = false;
+        let mut read = over.read().iter().map(|(at, _)| usize::from(*at)).zip(came).peekable();
+        for nth in 0..over.len() {
+            let from = below.len();
+            let begins = if below.is_empty() { fence.to_vec() } else { over.separator(nth) };
+            match read.next_if(|(at, _)| *at == nth) {
+                None => below.push((begins, over.says(nth))),
+                Some((_, Came::One(under))) => below.push((begins, *under)),
+                Some((_, Came::Other(pieces))) => {
+                    below.extend(pieces.iter().cloned());
+                    if below.len() == from {
+                        match below.last_mut() {
+                            Some((_, under)) => under.child.interval = seq,
+                            None => emptied_first = true,
+                        }
+                        continue;
+                    }
+                }
+            }
+            if emptied_first {
+                below[from].1.child.interval = seq;
+                emptied_first = false;
+            }
+        }
+        below
+    }
+
+    /// A branch held as its page, written again with each child read come to one page: a copy of the page with what
+    /// those entries say of their children written over where they lie, and the commit's stamp and the page's sum
+    /// (W39). No other entry is looked at: how many keys are under it and what they hash to are what its parent said,
+    /// less what the page says of each child read, and what each came to. Nothing, where a child read came to no page
+    /// or to more than one, or the branch is not written under the fence it had: then it is written entry by entry
+    /// ([`Db::below_over`], [`Db::write_branches`]).
+    ///
+    /// A build with checks lays the branch by the writer as well, from every entry, and holds the two equal.
+    fn over_written(
+        &mut self,
+        over: &Over,
+        came: &[Came],
+        fence: &[u8],
+        seq: Seq,
+        layout: Layout,
+    ) -> Result<Option<Under>, Error> {
+        if came.iter().any(|came| !matches!(came, Came::One(_))) || !over.fenced_by(fence) {
+            return Ok(None);
+        }
+        let wide = layout.summary();
+        if self.plan.counting && !self.plan.whole {
+            #[cfg(debug_assertions)]
+            {
+                self.plan.nodes += 1;
+            }
+            return Ok(Some(Self::counted(self.place(1)?, seq)));
+        }
+        let now = |came: &Came| match came {
+            Came::One(under) => *under,
+            Came::Other(_) => unreachable!("each came to one page"),
+        };
+        let (mut count, mut hash) = over.said();
+        for ((at, _), came) in over.read().iter().zip(came) {
+            let (was, now) = (over.says(usize::from(*at)).child, now(came).child);
+            count = count.wrapping_sub(was.count).wrapping_add(now.count);
+            hash = hash.wrapping_sub(u128::from_le_bytes(was.hash)).wrapping_add(u128::from_le_bytes(now.hash));
+        }
+        // A summary is not taken apart: of a tree that keeps one, it is made of every entry's.
+        let mut summary = Summary::NONE;
+        if wide > 0 {
+            let mut read = over.read().iter().map(|(at, _)| usize::from(*at)).zip(came).peekable();
+            for nth in 0..over.len() {
+                let under = match read.next_if(|(at, _)| *at == nth) {
+                    Some((_, came)) => now(came),
+                    None => over.says(nth),
+                };
+                summary = summary.with(Summary::read(layout, &under.summary));
+            }
+        }
+        let mut page = over.page().to_vec();
+        let read: Vec<(usize, Under)> =
+            over.read().iter().zip(came).map(|((at, _), came)| (usize::from(*at), now(came))).collect();
+        let under = read.iter().map(|(at, under)| (*at, under.child, &under.summary[..wide]));
+        // Summed as a branch laid is: by the system's sum, and by the format's where a count builds the page whole.
+        let checksum = if self.plan.counting {
+            branch::write_over_at(&mut page, seq, under, hardwood_format::hash::crc32c)
+        } else {
+            let file = self.store.file();
+            branch::write_over_at(&mut page, seq, under, |before, input| file.crc32c(before, input))
+        }
+        .map_err(Error::NotTheTree)?;
+        #[cfg(debug_assertions)]
+        {
+            let size = self.store.page_size();
+            let below = Self::below_over(over, came, fence, seq);
+            assert_eq!(below.len(), over.len(), "each entry of a branch written over came to one page");
+            let cuts = branch_cuts(below.len(), |at| below[at].0.as_ref(), wide, size, false);
+            assert_eq!(cuts.len(), 1, "a branch written over its separators is one page as a writer cuts it");
+            let (from, to, prefix) = cuts[0];
+            assert_eq!((from, to), (0, below.len()), "and all of its entries are in it");
+            let mut laid = vec![0; size];
+            let mut writer = branch::Writer::new(&mut laid, seq, &below[0].0[..prefix], wide as u8)
+                .expect("a prefix a page had is one a page may have");
+            let (mut counted, mut hashed, mut summed) = (0u64, 0u128, Summary::NONE);
+            for (key, under) in &below {
+                let key = Part::whole(&key[prefix..]);
+                writer
+                    .push(&branch::Entry { key, child: under.child, summary: &under.summary[..wide] })
+                    .expect("what a page held, a page holds");
+                counted += under.count;
+                hashed = hashed.wrapping_add(u128::from_le_bytes(under.hash));
+                summed = summed.with(Summary::read(layout, &under.summary));
+            }
+            writer.finish();
+            assert!(laid == page, "a branch written over at the children read is the branch a writer lays");
+            assert_eq!((count, hash), (counted, hashed), "and what is under it is what its entries say, summed");
+            assert_eq!(summary.bytes(layout), summed.bytes(layout), "and its summary is theirs");
+            self.plan.nodes += 1;
+            self.plan.laid_out += 1;
+        }
+        let number = self.place(1)?;
+        self.out_node(number, page);
+        let child = Child { page: number, checksum, stamp: seq, interval: seq, count, hash: hash.to_le_bytes() };
+        Ok(Some(Under { child, summary: summary.bytes(layout) }))
+    }
+
     /// Write what of a node is in memory, the lowest first, and say what it is to its parent: nothing, if it
     /// holds nothing; more than one thing, if it needed more than one page. What it says is of pages at the
     /// node's own level: a branch left with one child is written as a branch of one.
@@ -1106,6 +1313,20 @@ impl<F: File> Db<F> {
                     Some(over) => into.push((Fence::Borrowed(fence), over)),
                     None if below.is_empty() => {}
                     None => into.extend(self.write_branches(&below, seq, layout, last)?),
+                }
+                read
+            }
+            Node::Over(over, read) => {
+                let came = self.write_read(over, fence, seq, layout, last)?;
+                match self.over_written(over, &came, fence, seq, layout)? {
+                    Some(written) => into.push((Fence::Borrowed(fence), written)),
+                    None => {
+                        let below = Self::below_over(over, &came, fence, seq);
+                        if !below.is_empty() {
+                            let written = self.write_branches(&below, seq, layout, last)?;
+                            into.extend(written.into_iter().map(|(begins, under)| (Fence::Owned(begins), under)));
+                        }
+                    }
                 }
                 read
             }
@@ -1172,6 +1393,25 @@ impl<F: File> Db<F> {
 
     /// [`Db::refence`], of a node `fenced_anew` if its first separator is to change.
     fn refence_if(&mut self, node: &mut Node, level: u8, root: bool, fenced_anew: bool) -> Result<(), Error> {
+        // A branch held as its page, every child read under it holding something, has its first entry first still,
+        // under the fence it had: nothing under it is fenced anew unless it is, and it gives way to nothing unless
+        // it is a root of one entry. Anything else of one is seen to entry by entry (W39).
+        if let Node::Over(over, _) = node {
+            if level < 3 {
+                return Ok(());
+            }
+            let as_it_was = !fenced_anew && !(root && over.len() == 1);
+            if as_it_was && over.read().iter().all(|(_, child)| !holds_nothing(child)) {
+                self.entries_gone_over += over.read().len() as u64;
+                if over.read().iter().any(|(_, child)| !matches!(child, Node::Page(_))) {
+                    for (_, child) in Rc::make_mut(over).read_mut() {
+                        self.refence_if(child, level - 1, false, false)?;
+                    }
+                }
+                return Ok(());
+            }
+            *node = self.rows_noted(core::mem::replace(node, Node::Leaf(Rc::default(), Read::default())));
+        }
         let Node::Branch(entries, _) = node else { return Ok(()) };
         if level < 3 {
             // What is under it is leaves, which hold no fence.
@@ -1233,13 +1473,45 @@ impl<F: File> Db<F> {
     /// What is joined is one node, read from the pages of both. Nothing a read can see is changed: the rows
     /// are the same rows under the same branch, and the separator that was between them is gone with the entry.
     fn settle(&mut self, node: &mut Node, level: u8, wide: usize, last: bool) -> Result<(), Error> {
-        let Node::Branch(entries, read) = node else { return Ok(()) };
+        self.settle_under(node, level, wide, last, false)
+    }
+
+    /// [`Db::settle`], of a node whose children in memory are `settled` already.
+    fn settle_under(
+        &mut self,
+        node: &mut Node,
+        level: u8,
+        wide: usize,
+        last: bool,
+        settled: bool,
+    ) -> Result<(), Error> {
         let size = self.store.page_size();
+        // A branch held as its page: what is in memory under it is the children read, and they are settled. Where
+        // none of them is small, nothing of it is joined, and it stays its page. Where one is, it is joined entry by
+        // entry (W39).
+        if let Node::Over(over, _) = node {
+            self.entries_gone_over += over.read().len() as u64;
+            let len = over.len();
+            if level > 2 && over.read().iter().any(|(_, child)| matches!(child, Node::Branch(..) | Node::Over(..))) {
+                for (at, child) in Rc::make_mut(over).read_mut() {
+                    self.settle(child, level - 1, wide, last && at + 1 == len)?;
+                }
+            }
+            let is_small = |child: &Node| (1..size / 2).contains(&weight(child, size, wide));
+            let ends = |at: usize| last && at + 1 == len;
+            if len < 2 || !over.read().iter().any(|(at, child)| !ends(usize::from(*at)) && is_small(child)) {
+                return Ok(());
+            }
+            *node = self.rows_noted(core::mem::replace(node, Node::Leaf(Rc::default(), Read::default())));
+            return self.settle_under(node, level, wide, last, true);
+        }
+        let Node::Branch(entries, read) = node else { return Ok(()) };
         self.entries_gone_over += entries.len() as u64;
         let is_small = |child: &Node| (1..size / 2).contains(&weight(child, size, wide));
         // Only what is in memory is joined: a branch all of whose children are pages has nothing small in it
         // that this write made so.
-        if level > 2 && entries.iter().any(|(_, child)| matches!(child, Node::Branch(..))) {
+        if !settled && level > 2 && entries.iter().any(|(_, child)| matches!(child, Node::Branch(..) | Node::Over(..)))
+        {
             let entries = Rc::make_mut(entries);
             let count = entries.len();
             for (at, (_, child)) in entries.iter_mut().enumerate() {
@@ -1277,7 +1549,7 @@ impl<F: File> Db<F> {
                         self.neighbours_read += 1;
                         self.load_noted(child, level - 1)?
                     }
-                    node => node.clone().by_rows(),
+                    node => self.rows_noted(node.clone()),
                 };
             }
             let joined_last = last && from + 1 == entries.len();
@@ -1436,6 +1708,7 @@ impl<F: File> Db<F> {
                 let keys = fenced(entries, fence);
                 branch_cuts(keys.len(), |at| keys[at], wide, size, last)
             }
+            Node::Over(..) => return self.cut_at(&node.clone().by_rows(), fence, wide, last),
             Node::Page(_) => return None,
         };
         Some(cuts.iter().skip(1).map(|&(from, _, _)| from).collect())
@@ -1503,6 +1776,25 @@ impl<F: File> Db<F> {
                     None => (below, height - 1),
                 }
             }
+            // A root held as its page is the same: written over at the children read where it has more than one
+            // entry, and otherwise written as what is under it.
+            Node::Over(over, _) => {
+                let came = self.write_read(over, &[], seq, layout, true)?;
+                let written = match over.len() > 1 {
+                    true => self.over_written(over, &came, &[], seq, layout)?,
+                    false => None,
+                };
+                match written {
+                    Some(written) => {
+                        stood = true;
+                        (vec![(Fence::Borrowed(&[][..]), written)], height)
+                    }
+                    None => {
+                        let below = Self::below_over(over, &came, &[], seq);
+                        (below.into_iter().map(|(begins, under)| (Fence::Owned(begins), under)).collect(), height - 1)
+                    }
+                }
+            }
             root => {
                 let mut top = Vec::new();
                 self.write_out(root, &[], seq, layout, true, &mut top)?;
@@ -1510,7 +1802,7 @@ impl<F: File> Db<F> {
             }
         };
         // One child of a branch is all that is left of it: the root gave way to it.
-        let gives_way = matches!(root, Node::Branch(..)) && !stood;
+        let gives_way = matches!(root, Node::Branch(..) | Node::Over(..)) && !stood;
         let mut gave_way = gives_way && top.len() == 1;
         // Counting, nothing was written to be read, and what gives way was counted: no page is written here.
         while top.len() == 1 && level > 1 && gives_way && !self.plan.counting {
@@ -1825,6 +2117,7 @@ fn held(node: &Node) -> usize {
         Node::Leaf(rows, _) => rows.len(),
         Node::Laid(laid, _) => laid.len(),
         Node::Branch(under, _) => written(under).count(),
+        Node::Over(..) => held(&node.clone().by_rows()),
         Node::Page(_) => 0,
     }
 }
@@ -1841,6 +2134,7 @@ fn first_key(node: &Node, separator: &[u8]) -> Option<Bytes> {
             Some((_, child)) if !holds_nothing(child) => Some(separator.to_vec()),
             _ => written(entries).next().map(|(key, _)| key.to_vec()),
         },
+        Node::Over(..) => first_key(&node.clone().by_rows(), separator),
         Node::Page(_) => None,
     }
 }
@@ -1848,6 +2142,9 @@ fn first_key(node: &Node, separator: &[u8]) -> Option<Bytes> {
 /// Where in a node in memory each of `keys` is, in rows or written entries from its start, as [`held`] counts them:
 /// none is its end. A key the node no longer has is left out: an entry settling joined to the one before it.
 fn places(node: &Node, keys: &[Option<Bytes>]) -> Vec<usize> {
+    if let Node::Over(..) = node {
+        return places(&node.clone().by_rows(), keys);
+    }
     let laid = match node {
         Node::Laid(laid, _) => laid.keys(),
         _ => Vec::new(),
@@ -1856,7 +2153,7 @@ fn places(node: &Node, keys: &[Option<Bytes>]) -> Vec<usize> {
         Node::Leaf(rows, _) => rows.iter().map(|(key, _)| key.as_slice()).collect(),
         Node::Laid(..) => laid.iter().map(Vec::as_slice).collect(),
         Node::Branch(entries, _) => written(entries).map(|(key, _)| key.as_slice()).collect(),
-        Node::Page(_) => Vec::new(),
+        Node::Page(_) | Node::Over(..) => Vec::new(),
     };
     let found = keys.iter().filter_map(|key| match key {
         None => Some(have.len()),

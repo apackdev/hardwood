@@ -81,6 +81,7 @@ mod changed;
 mod cuts;
 mod laid;
 mod load;
+mod over;
 mod read;
 mod verify;
 mod write;
@@ -91,6 +92,7 @@ use crate::tracked::Ranges;
 use cuts::{branch_cuts, leaf_cuts};
 use laid::{Buffer, Laid};
 pub use load::{LOAD_EXTENT, Load};
+use over::Over;
 
 /// Bytes: a key, a value or a tree's name.
 pub type Bytes = Vec<u8>;
@@ -557,6 +559,14 @@ impl Summary {
     }
 }
 
+/// What a child read under a branch held as its page came to, written (W39).
+enum Came {
+    /// One page, under the fence it was written under.
+    One(Under),
+    /// No page, or more than one: each under the key it begins at.
+    Other(Vec<(Bytes, Under)>),
+}
+
 /// A node of a tree: a page in the file, or what a write has made of one.
 #[derive(Clone, Debug)]
 enum Node {
@@ -569,14 +579,23 @@ enum Node {
     /// Separators in order and the node each leads to, and what they were read from. The first is the branch's
     /// fence.
     Branch(Rc<Vec<(Sep, Node)>>, Read),
+    /// A branch a write passes through, as the page it was read from and the children the write read under it
+    /// (W39).
+    Over(Rc<Over>, Read),
 }
 
 impl Node {
     /// A leaf held as bytes as the rows the path of rows holds; any other node as it is. Where a leaf's rows are
     /// changed as a whole, by a cut of a range, a join or a weighing of two side by side, it is held so from then on.
+    ///
+    /// And a branch held as its page as its entries in memory, where they are changed as a whole or gone over one by
+    /// one: it has that page's entries, each in its place, and so has the page still (W38).
     fn by_rows(self) -> Node {
         match self {
             Node::Laid(laid, read) => Node::Leaf(Rc::new(laid.rows()), read),
+            Node::Over(over, read) => {
+                Node::Branch(Rc::new(over.entries()), Read { was: Some(Rc::clone(over.page())), ..read })
+            }
             node => node,
         }
     }
@@ -1199,11 +1218,11 @@ struct Had {
     runs: BTreeMap<u64, u64>,
     /// The pages the write spilled.
     spilled: BTreeSet<u64>,
-    /// Of each branch in memory that has still the page it was read from (W38), a page of a commit before: which
-    /// of its entries the write read, by where each is in the page, in order. Every other entry of it is the page
-    /// its own page names there, which the write has as it was: none of those is among [`Had::kept`], and none is
-    /// asked after (W38b).
-    stands: BTreeMap<u64, Vec<u16>>,
+    /// Of each branch in memory that has still the page it was read from (W38, W39), a page of a commit before: what
+    /// that page says of each child the write read under it, in order. Every other entry of it is the page its own
+    /// page names there, which the write has as it was: none of those is among [`Had::kept`], and none is asked
+    /// after (W38b).
+    stands: BTreeMap<u64, Vec<Child>>,
     /// In a build with checks: that every entry of every branch is gone into, as before W38b, to hold what is found
     /// so to what is found by passing over ([`Db::left`]).
     #[cfg(debug_assertions)]
@@ -1261,6 +1280,7 @@ fn in_memory(node: &Node, page: usize) -> usize {
         Node::Leaf(rows, _) => bytes_of(rows),
         Node::Laid(laid, _) => laid.bytes(),
         Node::Branch(entries, _) => page + entries.iter().map(|(_, child)| in_memory(child, page)).sum::<usize>(),
+        Node::Over(over, _) => page + over.read().iter().map(|(_, child)| in_memory(child, page)).sum::<usize>(),
     }
 }
 
@@ -1294,6 +1314,7 @@ fn values_held(node: &Node, held: &mut BTreeSet<u64>) {
             }
         }
         Node::Branch(entries, _) => entries.iter().for_each(|(_, child)| values_held(child, held)),
+        Node::Over(over, _) => over.read().iter().for_each(|(_, child)| values_held(child, held)),
     }
 }
 
@@ -1311,6 +1332,10 @@ fn holds_nothing(node: &Node) -> bool {
         Node::Leaf(rows, _) => rows.is_empty(),
         Node::Laid(laid, _) => laid.is_empty(),
         Node::Branch(entries, _) => entries.iter().all(|(_, child)| holds_nothing(child)),
+        // An entry not read is a page, which holds some.
+        Node::Over(over, _) => {
+            over.read().len() == over.len() && over.read().iter().all(|(_, child)| holds_nothing(child))
+        }
     }
 }
 
@@ -1347,6 +1372,17 @@ fn weight(node: &Node, size: usize, wide: usize) -> usize {
             let entry = |(key, _): &(Sep, Node)| 5 + Child::BYTES + wide + sizes(key, None, prefix, limits);
             20 + prefix + written(entries).map(entry).sum::<usize>()
         }
+        // Every entry of it written, it takes what its page takes: the page was laid for these separators. With a
+        // child that holds nothing it is weighed entry by entry, as it will be written.
+        Node::Over(over, _) if over.read().iter().all(|(_, child)| !holds_nothing(child)) => {
+            debug_assert_eq!(
+                over.weight(),
+                weight(&node.clone().by_rows(), size, wide),
+                "a branch held as its page weighs what its entries weigh"
+            );
+            over.weight()
+        }
+        Node::Over(..) => weight(&node.clone().by_rows(), size, wide),
     }
 }
 
@@ -3080,48 +3116,61 @@ mod tests {
     }
 
     /// A root of one entry gives way to what is under it, though it has the page it was read from and its entry came
-    /// to one page: it is not that page written over (W38). No commit writes a root of one entry, so one is made
-    /// here by hand, over a tree's own root, with the page a writer lays for it: what a file made elsewhere could
-    /// hold.
+    /// to one page: it is not that page written over (W38), held entry by entry or as its page (W39). No commit
+    /// writes a root of one entry, so one is made here by hand, over a tree's own root, with the page a writer lays
+    /// for it: what a file made elsewhere could hold.
     #[test]
     #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
     fn a_root_of_one_entry_that_has_its_page_gives_way_and_is_not_written_over() {
-        let (mut db, _) = three_levels();
-        let newest = db.commits[db.commits.len() - 1];
-        let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
-        let Some(Node::Page(under)) = &tree.root else { panic!("a tree committed is a page") };
-        let wide = tree.layout.summary();
-        let mut page = vec![0; 4096];
-        let mut writer = branch::Writer::new(&mut page, under.child.stamp, &[], wide as u8).expect("it is begun");
-        let entry = branch::Entry { key: Part::whole(&[]), child: under.child, summary: &under.summary[..wide] };
-        writer.push(&entry).expect("a page holds one entry");
-        writer.finish();
-        db.begin().expect("it begins");
-        assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
-        let write = db.write.as_mut().expect("a write is open");
-        let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
-        let root = held.root.take().expect("it has a root");
-        assert!(matches!(&root, Node::Branch(_, read) if read.was.is_some()), "the root read has its page");
-        let over = Read { was: Some(page.into()), ..Read::default() };
-        held.root = Some(Node::Branch(Rc::new(vec![(Sep::from(&[][..]), root)]), over));
-        held.height += 1;
-        let laid = db.entries_laid();
-        db.commit().expect("it is committed");
-        assert_eq!(db.entries_laid(), laid, "and what it gave way to was written over its separators");
-        let newest = db.commits[db.commits.len() - 1];
-        let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
-        assert_eq!(after.height, tree.height, "the root of one gave way to the root under it");
-        assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
-        let all = (Bound::Unbounded, Bound::Unbounded);
-        assert_eq!(db.count(At::Newest, b"t", &all), Ok(2000));
+        for as_its_page in [false, true] {
+            let (mut db, _) = three_levels();
+            let newest = db.commits[db.commits.len() - 1];
+            let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
+            let Some(Node::Page(under)) = &tree.root else { panic!("a tree committed is a page") };
+            let wide = tree.layout.summary();
+            let mut page = vec![0; 4096];
+            let mut writer = branch::Writer::new(&mut page, under.child.stamp, &[], wide as u8).expect("it is begun");
+            let entry = branch::Entry { key: Part::whole(&[]), child: under.child, summary: &under.summary[..wide] };
+            writer.push(&entry).expect("a page holds one entry");
+            writer.finish();
+            db.begin().expect("it begins");
+            assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+            let write = db.write.as_mut().expect("a write is open");
+            let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
+            let root = held.root.take().expect("it has a root");
+            assert!(matches!(&root, Node::Over(..)), "the root read is held as its page");
+            held.root = Some(match as_its_page {
+                true => {
+                    // Under a page of no number the file has: it is in no tree, and nothing is asked after it.
+                    let nowhere = Child { page: PageNumber::new(1 << 40).expect("a page"), ..under.child };
+                    let mut over = Over::of(page.into(), &nowhere);
+                    *over.child_mut(0) = root;
+                    Node::Over(Rc::new(over), Read::default())
+                }
+                false => {
+                    let over = Read { was: Some(page.into()), ..Read::default() };
+                    Node::Branch(Rc::new(vec![(Sep::from(&[][..]), root)]), over)
+                }
+            });
+            held.height += 1;
+            let laid = db.entries_laid();
+            db.commit().expect("it is committed");
+            assert_eq!(db.entries_laid(), laid, "and what it gave way to was written over its separators");
+            let newest = db.commits[db.commits.len() - 1];
+            let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
+            assert_eq!(after.height, tree.height, "the root of one gave way to the root under it");
+            assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
+            let all = (Bound::Unbounded, Bound::Unbounded);
+            assert_eq!(db.count(At::Newest, b"t", &all), Ok(2000));
+        }
     }
 
     /// A page of the write's own under a branch in memory that has the page it was read from, a page of a commit
     /// before, is gone into as any page the write spilled is, and not passed over as one the branch's page names
-    /// (W38b). No write comes to have one: a page of a commit before names none of the write's, and a spill leaves no
-    /// branch in memory. So one is made here by hand: the root as the write read it, kept from before the write
-    /// spilled, with its first entry made the page the spill wrote of the branch under it. The commit keeps that
-    /// page, and what the write put is under it.
+    /// (W38b), of a branch held entry by entry and of one held as its page (W39). No write comes to have one: a page
+    /// of a commit before names none of the write's, and a spill leaves no branch in memory. So one is made here by
+    /// hand: the root as the write read it, kept from before the write spilled, with its first entry made the page
+    /// the spill wrote of the branch under it. The commit keeps that page, and what the write put is under it.
     #[test]
     #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
     fn a_page_of_the_write_s_own_under_a_branch_that_has_its_page_is_reached_as_the_write_s_own() {
@@ -3129,28 +3178,34 @@ mod tests {
             let write = db.write.as_mut().expect("a write is open");
             write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree")
         }
-        let (mut db, _) = three_levels();
-        db.begin().expect("it begins");
-        assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
-        let seq = db.write.as_ref().expect("a write is open").seq;
-        let Some(Node::Branch(stood, read)) = tree(&mut db).root.clone() else { panic!("the root was read") };
-        assert!(read.was.is_some(), "the root read has its page");
-        // The write spills, and its tree is a page of its own.
-        db.set_bound(1);
-        assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[9; 1000]), Ok(true));
-        db.set_bound(usize::MAX);
-        let held = tree(&mut db);
-        let (Some(Node::Page(spilled)), height) = (held.root.clone(), held.height) else { panic!("the write spilled") };
-        let (under, _) = entries_of(&mut db, &spilled.child, height);
-        let Node::Page(first) = &under[0].1 else { panic!("a branch read has pages under it") };
-        assert_eq!(first.child.stamp, seq, "the branch the write changed under is a page of its own");
-        let page = first.child.page.get();
-        let mut entries = stood.to_vec();
-        entries[0].1 = under[0].1.clone();
-        tree(&mut db).root = Some(Node::Branch(Rc::new(entries), read));
-        db.commit().expect("it is committed");
-        assert!(db.space.free().all(|(first, pages)| !(first..first + pages).contains(&page)), "page {page} is kept");
-        assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![9; 1000])));
+        for as_its_page in [false, true] {
+            let (mut db, _) = three_levels();
+            db.begin().expect("it begins");
+            assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+            let seq = db.write.as_ref().expect("a write is open").seq;
+            let Some(Node::Over(stood, read)) = tree(&mut db).root.clone() else { panic!("the root was read") };
+            assert_eq!(stood.read().len(), 1, "with the one child the write went through");
+            // The write spills, and its tree is a page of its own.
+            db.set_bound(1);
+            assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[9; 1000]), Ok(true));
+            db.set_bound(usize::MAX);
+            let held = tree(&mut db);
+            let (Some(Node::Page(spilled)), height) = (held.root.clone(), held.height) else {
+                panic!("the write spilled")
+            };
+            let (under, _) = entries_of(&mut db, &spilled.child, height);
+            let Node::Page(first) = &under[0].1 else { panic!("a branch read has pages under it") };
+            assert_eq!(first.child.stamp, seq, "the branch the write changed under is a page of its own");
+            let page = first.child.page.get();
+            let mut over = Over::clone(&stood);
+            *over.child_mut(0) = under[0].1.clone();
+            let root = Node::Over(Rc::new(over), read);
+            tree(&mut db).root = Some(if as_its_page { root } else { root.by_rows() });
+            db.commit().expect("it is committed");
+            let free = |(first, pages): (u64, u64)| (first..first + pages).contains(&page);
+            assert!(!db.space.free().any(free), "page {page} is kept");
+            assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![9; 1000])));
+        }
     }
 
     /// A root that gives way to its first child, which the write changed below, writes again what it changed and no

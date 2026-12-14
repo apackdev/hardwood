@@ -4,6 +4,22 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// Note what the page of each branch held as its page names, of those in memory under a node: a page of a commit
+/// before, as [`Db::rows_noted`] notes it.
+fn note_held(noted: &mut Noted, seq: Seq, node: &Node) {
+    match node {
+        Node::Page(_) | Node::Leaf(..) | Node::Laid(..) => {}
+        Node::Branch(entries, _) => entries.iter().for_each(|(_, child)| note_held(noted, seq, child)),
+        Node::Over(over, _) => {
+            let child = over.child();
+            if child.stamp != seq {
+                noted.insert(child.page.get(), (*child, (Vec::new(), over.children())));
+            }
+            over.read().iter().for_each(|(_, child)| note_held(noted, seq, child));
+        }
+    }
+}
+
 impl<F: File> Db<F> {
     /// A node of `level` levels that holds nothing.
     fn nothing(&self, level: u8) -> Node {
@@ -120,6 +136,13 @@ impl<F: File> Db<F> {
                 let at = Self::under(entries, key);
                 self.change_with(&mut entries[at].1, level - 1, key, reads, with)
             }
+            // The entry found where the page has it, and the child under it changed: the one read, or the page the
+            // entry names, read where it now is. No other entry of the branch is touched (W39).
+            Node::Over(over, _) => {
+                let at = over.under(key);
+                // What is shared with a mark is copied here: the children read, and not the page.
+                self.change_with(Rc::make_mut(over).child_mut(at), level - 1, key, reads, with)
+            }
         }
     }
 
@@ -227,15 +250,20 @@ impl<F: File> Db<F> {
         if let Node::Page(child) = node {
             *node = self.load_noted(child, level)?;
         }
-        // A cut changes a leaf's rows as a whole.
-        if let Node::Laid(laid, _) = node {
-            let held = laid.bytes();
-            *node = node.clone().by_rows();
+        // A cut changes a leaf's rows as a whole, and may take entries from a branch.
+        if let Node::Laid(..) | Node::Over(..) = node {
+            let held = match node {
+                Node::Laid(laid, _) => Some(laid.bytes()),
+                _ => None,
+            };
+            *node = self.rows_noted(core::mem::replace(node, Node::Leaf(Rc::default(), Read::default())));
             // Rows are whole keys, where a page has what they share once: what they are more in memory is brought.
-            self.brought += in_memory(node, self.store.page_size()).saturating_sub(held);
+            if let Some(held) = held {
+                self.brought += in_memory(node, self.store.page_size()).saturating_sub(held);
+            }
         }
         match node {
-            Node::Page(_) | Node::Laid(..) => unreachable!("it was read into memory, as rows"),
+            Node::Page(_) | Node::Laid(..) | Node::Over(..) => unreachable!("it was read into memory, as rows"),
             Node::Leaf(rows, _) => {
                 let before = rows.len();
                 let rows = Rc::make_mut(rows);
@@ -264,7 +292,13 @@ impl<F: File> Db<F> {
                             let seq = self.making();
                             match entries.get_mut(neighbour) {
                                 Some((_, Node::Page(under))) => under.child.interval = seq,
-                                Some((_, Node::Leaf(_, read) | Node::Laid(_, read) | Node::Branch(_, read))) => {
+                                Some((
+                                    _,
+                                    Node::Leaf(_, read)
+                                    | Node::Laid(_, read)
+                                    | Node::Branch(_, read)
+                                    | Node::Over(_, read),
+                                )) => {
                                     read.interval = None;
                                     // A join's keys came to its last part if it is the one before, or to its first
                                     // if it is the one after: the others cover what they covered.
@@ -491,6 +525,9 @@ impl<F: File> Db<F> {
         for name in &names {
             let tree = write.trees[name].as_ref().expect("it is there");
             Self::pages_of(tree.root.as_ref().expect("it has one"), &mut had);
+            // No branch stands in memory over its page once the spill has written it, so what each such page names
+            // is noted here for the commit (W39), as it is of any other node where it is loaded.
+            note_held(&mut write.noted, seq, tree.root.as_ref().expect("it has one"));
         }
         // A page a leaf or a branch in memory was read from is reached by nothing: the node is written again below. So
         // is a value in pages of its own that such a leaf held when it was read, and no leaf in memory holds now: put

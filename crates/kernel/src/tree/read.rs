@@ -133,6 +133,17 @@ impl<F: File> Db<F> {
         }
     }
 
+    /// A node a write has in memory, to be changed entry by entry or row by row ([`Node::by_rows`]). Of a branch held
+    /// as its page, what the page names is noted for the write here, as it is where any other node a write changes
+    /// is loaded: nothing is noted of one where it is read (W39), and its commit asks only after the children read
+    /// while it has its page, which it may not have once its entries change.
+    pub(super) fn rows_noted(&mut self, node: Node) -> Node {
+        if let Node::Over(over, _) = &node {
+            self.note(true, over.child(), (Vec::new(), over.children()));
+        }
+        node.by_rows()
+    }
+
     /// [`Db::load`], of a node a write is to change: a leaf laid as the writer lays it is held as its page's bytes
     /// (W5), with the rests of its long keys read and each held to its hash, after just what its rows are held to.
     pub(super) fn load_as(&mut self, child: &Child, level: u8, changing: bool) -> Result<Node, Error> {
@@ -174,6 +185,22 @@ impl<F: File> Db<F> {
             && !Leaf::open(&bytes).is_ok_and(|leaf| leaf.every_value_here())
         {
             return Err(Error::NotTheTree(Malformed::Reserved));
+        }
+        // A branch a write passes through is held as its page, and what the write reads under it (W39): held to its
+        // structure as a read holds it, once for as long as it is believed (R3), with an entry or more, and no
+        // separator that goes on elsewhere. Nothing is made of its entries, and nothing it names is noted: what its
+        // commit stops using of it is found from the children read.
+        if kind == Kind::Branch && level >= 2 && laid && !self.holds_rows() {
+            let expected = (child.checksum, child.stamp);
+            let branch = Branch::open(&bytes)?;
+            if !self.store.structure_held(child.page, expected) {
+                self.believe_branch(&branch)?;
+                self.store.hold_structure(child.page, expected);
+            }
+            if !branch.is_empty() && !branch.any_goes_on() {
+                self.brought += bytes.len();
+                return Ok(Node::Over(Rc::new(Over::of(Rc::clone(&bytes), child)), Read::of(child)));
+            }
         }
         match (kind, level) {
             // Its structure is held: a read walked it, each value's pages held to the file, each key's rest read and
@@ -389,6 +416,14 @@ impl<F: File> Db<F> {
             },
             Node::Branch(entries, _) if entries.is_empty() => Ok(None),
             Node::Branch(entries, _) => self.get_in_with(&entries[Self::under(entries, key)].1, level - 1, key, with),
+            // The entry found where the page has it, and under it the child read or the page the entry names.
+            Node::Over(over, _) => {
+                let at = over.under(key);
+                match over.at(at) {
+                    Some(child) => self.get_in_with(child, level - 1, key, with),
+                    None => self.get_on_page_with(&over.says(at).child, level - 1, key, with),
+                }
+            }
         }
     }
 
@@ -929,7 +964,7 @@ impl<F: File> Db<F> {
                 let mut key = Vec::with_capacity(limits.prefix + limits.key);
                 self.walk_on_page(child, level, range, backward, each, &mut key)
             }
-            Node::Laid(..) => self.walk(&node.clone().by_rows(), level, range, backward, each),
+            Node::Laid(..) | Node::Over(..) => self.walk(&node.clone().by_rows(), level, range, backward, each),
             Node::Leaf(rows, _) => {
                 for nth in 0..rows.len() {
                     let (key, value) = &rows[if backward { rows.len() - 1 - nth } else { nth }];
@@ -984,7 +1019,7 @@ impl<F: File> Db<F> {
             Node::Leaf(rows, _) => {
                 Ok(rows.iter().filter(|(key, _)| after_start(range, key) && before_end(range, key)).count() as u64)
             }
-            Node::Laid(..) => self.count_in(&node.clone().by_rows(), level, range, low, high),
+            Node::Laid(..) | Node::Over(..) => self.count_in(&node.clone().by_rows(), level, range, low, high),
             Node::Branch(entries, _) => {
                 let mut count = 0;
                 for (at, (separator, child)) in entries.iter().enumerate() {
@@ -1172,6 +1207,7 @@ impl<F: File> Db<F> {
         each: &mut dyn FnMut(usize, Option<&[u8]>),
     ) -> Result<(), Error> {
         match node {
+            Node::Over(..) => self.many_in(&node.clone().by_rows(), level, keys, first, each),
             Node::Page(child) => self.many_on_page(child, level, keys, first, each),
             Node::Leaf(rows, _) => {
                 for (nth, key) in keys.iter().enumerate() {
@@ -1389,6 +1425,10 @@ impl<F: File> Db<F> {
             Node::Leaf(rows, _) => rows.len() as u64,
             Node::Laid(laid, _) => laid.len() as u64,
             Node::Branch(entries, _) => entries.iter().map(|(_, child)| Self::count_of(child)).sum(),
+            Node::Over(over, _) => {
+                let read: u64 = over.read().iter().map(|(_, child)| Self::count_of(child)).sum();
+                read + over.unread().map(|(_, under)| under.count).sum::<u64>()
+            }
         }
     }
 
@@ -1397,7 +1437,7 @@ impl<F: File> Db<F> {
         match node {
             Node::Page(under) => u128::from_le_bytes(under.hash),
             Node::Leaf(rows, _) => rows.iter().fold(0, |hash, (key, value)| hash.wrapping_add(value.lift(key))),
-            Node::Laid(..) => Self::hash_of(&node.clone().by_rows()),
+            Node::Laid(..) | Node::Over(..) => Self::hash_of(&node.clone().by_rows()),
             Node::Branch(entries, _) => {
                 entries.iter().fold(0, |hash, (_, child)| hash.wrapping_add(Self::hash_of(child)))
             }
@@ -1407,6 +1447,7 @@ impl<F: File> Db<F> {
     /// The row of `node` with `n` rows before it.
     fn select_in(&mut self, node: &Node, level: u8, mut n: u64) -> Result<Option<(Bytes, Bytes)>, Error> {
         match node {
+            Node::Over(..) => self.select_in(&node.clone().by_rows(), level, n),
             Node::Page(under) if n >= under.count => Ok(None),
             Node::Page(under) => self.select_on_page(under, level, n),
             Node::Leaf(rows, _) => match usize::try_from(n).ok().and_then(|n| rows.get(n)) {
@@ -1446,7 +1487,9 @@ impl<F: File> Db<F> {
         match node {
             Node::Page(under) if all => Ok(Summary::read(layout, &under.summary)),
             Node::Page(under) => self.summary_on_page(under, level, layout, range, covered(range, low, high)),
-            Node::Laid(..) => self.summary_in(&node.clone().by_rows(), level, layout, range, low, high),
+            Node::Laid(..) | Node::Over(..) => {
+                self.summary_in(&node.clone().by_rows(), level, layout, range, low, high)
+            }
             Node::Leaf(rows, _) => {
                 let within = rows.iter().filter(|(key, _)| after_start(range, key) && before_end(range, key));
                 let mut summary = Summary::NONE;
