@@ -1568,27 +1568,29 @@ quarter, and the library's.
 
 **W32 and W33 in time (2026-12-13, an M1 Pro under other work, a load of 5 to 27).** One side of the paired measure
 built from master `dc948ec` and one from it with W32 and W33, each loaded with the same trace, and each the only one
-working at any moment: for a row, 240 things unkept on each, then blocks of things, the two taking turns a b b a,
-each thing timed by its own side. A thing of one side is the same thing of the other, so the two are also read by
-pairs: the mean of the logarithms of each pair's ratio, give or take two of its standard errors.
+working at any moment: for a row, 240 things unkept on each, then blocks of 64 things, the two taking turns a b b a,
+each thing timed by its own side. A thing of one side is the same thing of the other. A step is read by pairs: the
+mean of the logarithms of each pair's ratio, give or take two of its standard errors. A reply is read as
+`speed-step-and-reply` reads it, whole: its 240 flushes summed.
 
-| Row | Things a side | Master, median | With W32 and W33 | Shorter by, in 100, by pairs | By the medians of blocks | Written before |
-| --- | --- | --- | --- | --- | --- | --- |
-| A step, nothing synced | 7,680 | 684.1 µs | 656.5 µs | 3.6, give or take 0.5 | 4.5 | 5.4, give or take 1.5 |
-| A flush as the app writes it | 7,680 | 278.0 µs | 261.8 µs | 4.1, give or take 0.65 | 5.2 | 4, give or take 1.5 |
-| A flush appended to | 360 | 32.89 ms | 32.41 ms | 0.2, give or take 3.0 | 1.3 | 4, give or take 1.5 |
+| Row | Read of | Master, median | With W32 and W33 | Shorter by, in 100 | Written before |
+| --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 7,680 steps a side | 684.1 µs | 656.5 µs | 3.6 by pairs, give or take 0.5; 4.0 by the medians | 5.4, give or take 1.5 |
+| A reply as the app writes one | 32 replies a side | 470.84 ms | 458.12 ms | 2.7 by the medians; 3.3 at the median of each reply against the same reply | 4, give or take 1.5 |
+| A reply appended to | One and a half a side | 9.17 s | 9.30 s | Not read | 4, give or take 1.5 |
 
-- **The step and the flush as the app writes it are within what was written**, the step at its low end. **Why low:**
-  the 7.9 parts called CRC32C were two functions. 6.8 is the processor's instruction, which W32 makes 2.4; 1.1 is the
+- **The step and the reply as the app writes it are within what was written, both at the low end.** **Why low:** the
+  7.9 parts called CRC32C were two functions. 6.8 is the processor's instruction, which W32 makes 2.4; 1.1 is the
   format's sum by tables, in the space's chain read and in a leaf laid again in memory, which W32 does not reach. So
-  4.4 and W33's 0.4 was what to write, and 3.6 to 4.5 is what was read.
-- **The flush appended to is not read.** 360 flushes a side tell 4 from nothing only weakly: a flush is from 12 ms to
-  53 ms as its reply grows, and the pairs spread by three parts either way. It is read again of 2,400 a side, and
-  until then its prediction is neither held nor missed.
-- **A row's whole is not its median.** The flush as the app writes it has a tail of flushes a checkpoint is in, of
-  50 ms where the median is 0.28: the sum of all 7,680 is no shorter (0.999 of master's), though the flush a reader
-  waits for is. What is recorded of a row is its median, as `speed-step-and-reply` reads it.
-- No side of LMDB was in this reading, so the step's ratio to LMDB's is not read here. It is the paired measure's.
+  4.4 and W33's 0.4 was what to write of a step.
+- **The reply appended to is not read.** 360 flushes a side are one reply and half of another. It is read again of
+  2,400 a side, ten replies, and until then its prediction is neither held nor missed.
+- **A reply as the app writes it is its folds.** Of its 240 flushes, the eight or so that fold the segments into the
+  message are 10 ms to 50 ms each where the flush at the median is 0.28 ms, and they are 79 parts in 100 of the
+  reply's time. A flush at the median is 4.1 parts shorter by pairs, give or take 0.65, and is not what the row
+  reads. So the profile's shares of this row are a fold's, a large write, and so are the appended row's, whose
+  every flush is one of 12 ms to 53 ms.
+- No side of LMDB was in this reading, so no row's ratio to LMDB's is read here. That is the paired measure's.
 
 ### What a reply flush as the app writes it asks for
 
