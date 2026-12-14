@@ -1367,6 +1367,52 @@ What the count does not say: that the bytes are where the time is. LMDB at 16 Ki
 and its path, more bytes than this. The floor's count of the same row has the door turning pages into rows and
 calling for pages several times a page written, which W5 and W6 began on.
 
+### W34. A long value is hashed once
+
+**2026-12-13, by the measurer.** Found in the profile of a paired side's load, some twenty minutes of one core on
+an M1 Pro: BLAKE3 is 43 parts in 100 of it (1,725 of 4,022 samples), in three places a third each. A value too long
+for a cell was hashed where it is put, for its row's part of the content hash (`lift`, 595 samples); again where
+the commit writes its pages, to say its hash in its cell (`Db::spill`, 590); and whole each time it is read back
+(`Db::spilled`, 564). The kernel's BLAKE3 reads 600 to 780 MB/s on that processor, and a compression function
+that reads its words by a table and moves none read the same, so what there is to have is in hashing fewer bytes.
+
+**The piece** is the second of the three. A value longer than `LIFTED` is hashed where a put, a load or an append
+that still fits a cell brings its bytes into the write, and held with what it hashed to (`Value::Hashed`): its row
+is lifted by that hash, and the commit says it of the pages it writes. A value is the 40 bytes it was, a row 64
+and a node 112, measured both ways. What is made of a value and more bytes is hashed anew, and a leaf held as its
+page's bytes keeps nothing of a hash for a value in a cell.
+
+**Written before it** (`6c20c8c`, a count case failing): the blocks the hash's compression function is given,
+counted by a build with checks in a program of one test (`crates/kernel/tests/hashed.rs`). A put of a long value
+and its commit hash it 5 times in a build with checks and 3 in a release build (the put, the commit's spill, the
+journal's chain over the record that holds it, and two checks that lift every row); 2 after, in both. The load's
+processor time 14.7 parts in 100 shorter, give or take 2, and the hash's share of it from 42.9 to 34. The three
+rows with nothing synced: no change, within 1 part each.
+
+**Read:**
+
+- The count: 2. "1360 blocks more for 16384 bytes more, which hashed once is 272" before.
+- The load, two sides of the paired measure loading the same trace at once, one of master with W32 and W33 and one
+  of that with this: 1,217.01 s of a processor to 1,046.61 s, **14.0 parts in 100 shorter**; 1,447 s to 1,255 s by
+  the clock, 13.3. Within what was written. The hash's share was not profiled again.
+- The rows are not read. They were timed in the same run, the step's row in eleven seconds of it, while hand
+  mutants of another piece were compiling on the machine: the step read 2.4 parts longer by pairs, by quarters
+  of those seconds 0.9, 0.9, 3.3 and 2.1, and the two replies 0.7 and 1.9 shorter. They are read again with
+  nothing of the measurer's beside them, and until then nothing is said of them.
+
+**Mutants, twelve by hand, all failing a case:** the commit hashing what it writes whatever it was given; a put
+bringing its value unhashed, and a load; hashed from its length and not past it; never hashed where it is
+brought; the row lifted by hashing its bytes again; hashed of all but its first byte; the commit saying no hash;
+what it hashed to carried over an append that still fits a cell; one hashed never too long for a cell, and taking
+a cell whatever its length; one hashed weighed as no bytes in what a write holds. Two lived until a case was
+written for each (`appends.rs`): the hash carried over an append, which only a leaf held as rows on pages of 16
+KiB can show, a leaf held as bytes having such a value in a cell with nothing of its hash; and the weight.
+
+**What is left of a long value's hashing:** the read back, a third of the load's, where a value read is to be
+believed as kept bytes by its first page, its length and its hash, as a page is by its sum, which is a design
+note and a claim before it is a piece; and the journal's chain over a record that holds the value, the second of
+the two hashings a put still has.
+
 ### W13. A put copies its value once
 
 Writer: the kernel's. Bookkeeping: what is written to the file and to the journal is byte for byte as before,
