@@ -1566,6 +1566,30 @@ fewest that tells them apart. **Mutants, eight by hand, all failing the case:** 
 far, the halves taken the wrong way, the last entry never asked of, one after another from either end, a cut at a
 quarter, and the library's.
 
+**W32 and W33 in time (2026-12-13, an M1 Pro under other work, a load of 5 to 27).** One side of the paired measure
+built from master `dc948ec` and one from it with W32 and W33, each loaded with the same trace, and each the only one
+working at any moment: for a row, 240 things unkept on each, then blocks of things, the two taking turns a b b a,
+each thing timed by its own side. A thing of one side is the same thing of the other, so the two are also read by
+pairs: the mean of the logarithms of each pair's ratio, give or take two of its standard errors.
+
+| Row | Things a side | Master, median | With W32 and W33 | Shorter by, in 100, by pairs | By the medians of blocks | Written before |
+| --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 7,680 | 684.1 µs | 656.5 µs | 3.6, give or take 0.5 | 4.5 | 5.4, give or take 1.5 |
+| A flush as the app writes it | 7,680 | 278.0 µs | 261.8 µs | 4.1, give or take 0.65 | 5.2 | 4, give or take 1.5 |
+| A flush appended to | 360 | 32.89 ms | 32.41 ms | 0.2, give or take 3.0 | 1.3 | 4, give or take 1.5 |
+
+- **The step and the flush as the app writes it are within what was written**, the step at its low end. **Why low:**
+  the 7.9 parts called CRC32C were two functions. 6.8 is the processor's instruction, which W32 makes 2.4; 1.1 is the
+  format's sum by tables, in the space's chain read and in a leaf laid again in memory, which W32 does not reach. So
+  4.4 and W33's 0.4 was what to write, and 3.6 to 4.5 is what was read.
+- **The flush appended to is not read.** 360 flushes a side tell 4 from nothing only weakly: a flush is from 12 ms to
+  53 ms as its reply grows, and the pairs spread by three parts either way. It is read again of 2,400 a side, and
+  until then its prediction is neither held nor missed.
+- **A row's whole is not its median.** The flush as the app writes it has a tail of flushes a checkpoint is in, of
+  50 ms where the median is 0.28: the sum of all 7,680 is no shorter (0.999 of master's), though the flush a reader
+  waits for is. What is recorded of a row is its median, as `speed-step-and-reply` reads it.
+- No side of LMDB was in this reading, so the step's ratio to LMDB's is not read here. It is the paired measure's.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system
@@ -2249,7 +2273,9 @@ reply appended to. Parts in 100 of the row's time in the store:
 | Filling a buffer with zeros | 3.2 | 2.7 | 2.8 |
 
 A step's CRC32C is 2.1 in its gets, 1.3 in pages taken in, 2.9 in the build, 0.7 reading the space's chain and 0.4
-in a leaf laid again by a change, whose sum nothing reads. The three rows are one shape: a commit of a few dozen
+in a leaf laid again by a change, whose sum nothing reads. The last two, 1.1 together, are the format's sum by
+tables and not the processor's instruction (found when W32's timing came in under what was written): 6.8 of the 7.9
+is the instruction's. The three rows are one shape: a commit of a few dozen
 pages, and the same parts in nearly the same shares. So one set of pieces is for all three.
 
 **The load is another matter.** A side's load is some twenty minutes of one core here, and BLAKE3 is 43 to 49
@@ -2266,7 +2292,8 @@ in 100 of a step:
 | Piece | Now | After | By |
 | --- | --- | --- | --- |
 | Branches held as their page under a write, a child's entry written where it lies (W5's other half) | 19: 9.3 written, about 4.5 taken in, 1.4 copied after a mark, 2.1 settled, 1.5 dropped | About 4 | The measurer, once the kernel's writer's runs piece has landed in `build.rs` |
-| CRC32C three words at a step | 7.9 | 2.9 | W32 |
+| CRC32C three words at a step | 6.8 by the instruction, of the 7.9 | 2.4 | W32 |
+| The two sums still taken by tables: the space's chain read by the system's sum, and a leaf laid again in memory not summed until the commit seals it | 0.7 and 0.4 | 0.25 and 0 | The first is in `space.rs`, the kernel's writer's; the second the measurer's |
 | What a commit stops using found from what the write noted (W6), and nothing sorted | 5.7 | About 1 | The measurer, after the same |
 | What waits to be free queued and made free in runs | 7.8, and 0.9 queuing | The kernel's writer's to say | The kernel's writer |
 | A page read with no fill before the copy | 1.6 | About 0.9: most of the fill is the buffer's pages touched first, which the copy then pays | Not begun: a count cannot see a fill |
