@@ -277,10 +277,18 @@ pub struct Kept {
     /// How many pages that are not branches are kept, and how many branches.
     keeps: usize,
     above_keeps: usize,
+    known: Knowns,
     /// The room of a page that was let go of while nothing else held it, for the next page read ([`Kept::room`]):
     /// one, since a page is read for each pushed out.
     spare: Option<Rc<[u8]>>,
 }
+
+/// TRIAL: what a search learned of a branch's page: where its prefix lies, where what its separators share lies,
+/// and its separators' numbers.
+pub type Known = ((u16, u16), (u16, u16), Rc<[Cell<u64>]>);
+
+/// TRIAL: what is known of branches, by page number, each of the page whose sum and stamp are these.
+pub type Knowns = Rc<RefCell<alloc::collections::BTreeMap<u64, ([u8; 12], Known)>>>;
 
 /// How many pages that are not branches a database keeps in memory.
 pub const KEEPS: usize = 256;
@@ -307,6 +315,7 @@ impl Kept {
             above: VecDeque::new(),
             keeps,
             above_keeps: keeps,
+            known: Rc::default(),
             spare: None,
         }
     }
@@ -337,6 +346,12 @@ impl Kept {
     }
 
     /// A page is kept no longer: if nothing else holds it, its room is the next page's.
+    /// TRIAL: what is known of branches.
+    #[must_use]
+    pub fn known(&self) -> Knowns {
+        Rc::clone(&self.known)
+    }
+
     fn let_go(&mut self, bytes: Rc<[u8]>) {
         Kept::spared(&mut self.spare, bytes);
     }

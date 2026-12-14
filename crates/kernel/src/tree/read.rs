@@ -197,7 +197,24 @@ impl<F: File> Db<F> {
                 self.believe_branch(&branch)?;
                 self.store.hold_structure(child.page, expected);
             }
-            if let Some(over) = Over::of(Rc::clone(&bytes), child) {
+            let knowns = self.kept.known();
+            let id: [u8; 12] = bytes[4..16].try_into().expect("twelve bytes");
+            let known = knowns.borrow().get(&child.page.get()).filter(|(of, _)| *of == id).map(|(_, known)| known.clone());
+            let over = match known {
+                Some(known) => Some(Over::of_known(Rc::clone(&bytes), child, known)),
+                None => {
+                    let over = Over::of(Rc::clone(&bytes), child);
+                    if let Some(over) = &over {
+                        let mut knowns = knowns.borrow_mut();
+                        if knowns.len() > 65_536 {
+                            knowns.clear();
+                        }
+                        knowns.insert(child.page.get(), (id, over.known()));
+                    }
+                    over
+                }
+            };
+            if let Some(over) = over {
                 self.brought += bytes.len();
                 return Ok(Node::Over(Rc::new(over), Read::of(child)));
             }

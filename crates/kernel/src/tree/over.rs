@@ -96,6 +96,16 @@ impl Over {
         Some(Over { page, child: *child, read: Vec::new(), prefix, shared, numbers })
     }
 
+    /// TRIAL: what a search has learned of the page.
+    pub(super) fn known(&self) -> crate::store::Known {
+        (self.prefix, self.shared, Rc::clone(&self.numbers))
+    }
+
+    /// TRIAL: the branch `page` is, of which this is known.
+    pub(super) fn of_known(page: Rc<[u8]>, child: &Child, known: crate::store::Known) -> Over {
+        Over { page, child: *child, read: Vec::new(), prefix: known.0, shared: known.1, numbers: known.2 }
+    }
+
     /// What its parent said of the page when it was read.
     pub(super) fn child(&self) -> &Child {
         &self.child

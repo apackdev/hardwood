@@ -1302,6 +1302,10 @@ impl<F: File> Db<F> {
             self.plan.laid_out += 1;
         }
         let number = self.place(1)?;
+        {
+            let id: [u8; 12] = page[4..16].try_into().expect("twelve bytes");
+            self.kept.known().borrow_mut().insert(number.get(), (id, over.known()));
+        }
         self.out_node(number, page);
         let child = Child { page: number, checksum, stamp: seq, interval: seq, count, hash: hash.to_le_bytes() };
         Ok(Some(Under { child, summary: summary.bytes(layout) }))
