@@ -853,7 +853,8 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
 /// ask for next to none.
 ///
 /// Written before the change: 1,000 to 1,100 for the first and under 40 for each after it, where each asked for
-/// 1,018 to 1,030. Read: 519, 16 and 7. The first is half of what I wrote: I had not counted the load, whose commit
+/// 1,018 to 1,030. Read: 519, 16 and 7, and each is held to a few over that, a branch laid out in room asked for
+/// being nine more. The first is half of what I wrote: I had not counted the load, whose commit
 /// had laid out more than five hundred pages and given their rooms back.
 #[test]
 fn a_write_takes_the_rooms_of_the_write_before_it() {
@@ -875,7 +876,7 @@ fn a_write_takes_the_rooms_of_the_write_before_it() {
         assert!(asked[1..].iter().all(|after| after + 500 < asked[0]), "{asked:?}: five hundred fewer after the first");
     } else {
         assert!((500..=540).contains(&asked[0]), "{asked:?}: the first write asks for each room it reads a leaf into");
-        assert!(asked[1..].iter().all(|asked| *asked < 40), "{asked:?}: and the writes after it for next to none");
+        assert!(asked[1] <= 20 && asked[2] <= 10, "{asked:?}: and the writes after it for next to none");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

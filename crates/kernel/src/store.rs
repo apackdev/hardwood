@@ -327,7 +327,7 @@ impl Rooms {
         >,
     ) {
         let mut read = self.read.borrow_mut();
-        if Rc::strong_count(&room) != 1 || room.is_empty() || read.len() >= ROOMS {
+        if Rc::strong_count(&room) != 1 || read.len() >= ROOMS {
             return;
         }
         // Nothing is to be read of what was not copied: where a build checks itself, what was there is no longer

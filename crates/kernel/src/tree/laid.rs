@@ -847,6 +847,28 @@ mod tests {
         assert!(hardwood_format::page::check(&written(&buffer)).is_ok(), "written, it is sealed");
     }
 
+    /// The room a leaf's page was read into is given back when the last buffer that holds the page is dropped
+    /// (W48), and not before: a copy made after a savepoint holds the same page. A page laid in memory was read
+    /// into no room and gives none back.
+    #[test]
+    fn a_buffer_dropped_gives_its_page_s_room_back_once_nothing_holds_the_page() {
+        let rows: Vec<Row> = (0..10_u8).map(|n| (vec![b'k', n], Value::Here(vec![n; 8].into()))).collect();
+        let laid = Buffer::lay(&rows, 4096).expect("ten rows fit a page");
+        let rooms = Rc::new(Rooms::default());
+        let mut room = rooms.take(4096);
+        Rc::get_mut(&mut room).expect("nothing else holds it").copy_from_slice(&laid.page);
+        let at = Rc::as_ptr(&room);
+        let buffer = Buffer::of(room, BTreeMap::new(), &rooms);
+        let copy = buffer.clone();
+        drop(buffer);
+        assert_eq!(rooms.kept(), (0, 0), "a copy holds the page still");
+        drop(copy);
+        assert_eq!(rooms.kept(), (1, 0), "and the last to hold it gives its room back");
+        assert!(core::ptr::eq(at, Rc::as_ptr(&rooms.take(4096))), "the room it was read into");
+        drop(laid);
+        assert_eq!(rooms.kept(), (0, 0), "a page laid in memory gives none");
+    }
+
     /// A small generator, so that a seed draws the same run everywhere.
     struct Drawn(u64);
 
