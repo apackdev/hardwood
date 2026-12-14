@@ -177,8 +177,8 @@ impl<F: File> Db<F> {
             return Err(Error::NotTheTree(Malformed::Reserved));
         }
         // A branch a write passes through is held as its page, and what the write reads under it (W39): held to its
-        // structure as a read holds it, once for as long as it is believed (R3), with an entry or more, and no
-        // separator that goes on elsewhere. Nothing is made of its entries, and nothing it names is noted: what its
+        // structure as a read holds it, once for as long as it is believed (R3), where it has an entry or more and
+        // no separator that goes on elsewhere ([`Over::of`]). Nothing is made of its entries, and nothing it names is noted: what its
         // commit stops using of it is found from the children read.
         if kind == Kind::Branch && level >= 2 && laid && !self.holds_rows() {
             let expected = (child.checksum, child.stamp);
@@ -187,9 +187,9 @@ impl<F: File> Db<F> {
                 self.believe_branch(&branch)?;
                 self.store.hold_structure(child.page, expected);
             }
-            if !branch.is_empty() && !branch.any_goes_on() {
+            if let Some(over) = Over::of(Rc::clone(&bytes), child) {
                 self.brought += bytes.len();
-                return Ok(Node::Over(Rc::new(Over::of(Rc::clone(&bytes), child)), Read::of(child)));
+                return Ok(Node::Over(Rc::new(over), Read::of(child)));
             }
         }
         match (kind, level) {

@@ -261,9 +261,23 @@ impl<F: File> Db<F> {
                 had.read.extend(from.pages.iter().map(|page| page.get()));
                 entries.iter().for_each(|(_, child)| Self::pages_of(child, had));
             }
+            // A branch of the catalog held as its page, which a commit reads only from a commit before: it stands
+            // over its page as a tree's does where it is reached, so only the children read are asked after, and no
+            // entry not read is looked at (W38b, W39). A build with checks, finding it all again every entry gone
+            // into, says each entry not read is kept.
             Node::Over(over, from) => {
                 had.read.extend(from.pages.iter().map(|page| page.get()));
-                had.kept.extend(over.unread().map(|(_, under)| under.page.get()));
+                #[cfg(debug_assertions)]
+                let every_entry = had.every_entry;
+                #[cfg(not(debug_assertions))]
+                let every_entry = false;
+                match from.pages.first() {
+                    Some(page) if !every_entry => {
+                        let read = over.read().iter().map(|(at, _)| over.says(usize::from(*at)).child);
+                        had.stands.insert(page.get(), read.collect());
+                    }
+                    _ => had.kept.extend(over.unread().map(|(_, under)| under.page.get())),
+                }
                 over.read().iter().for_each(|(_, child)| Self::pages_of(child, had));
             }
         }

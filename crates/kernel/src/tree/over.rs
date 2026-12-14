@@ -8,8 +8,9 @@
 //! by halving over the page's separators where they lie, and the commit goes over the children read. Every other
 //! entry is the page its entry names, which the write has as it was.
 //!
-//! The page is one a read holds to its structure, of an entry or more, none of whose separators goes on elsewhere:
-//! so every entry of it is read where it lies and none is refused, and the branch written again with each child
+//! The page is one a read holds to its structure, which whoever makes one of these has seen to, of an entry or more,
+//! none of whose separators goes on elsewhere, which [`Over::of`] sees to: so every entry of it is read where it
+//! lies and none is refused, and the branch written again with each child
 //! read come to one page is a copy of the page with those entries written over (`branch::write_over_at`). What
 //! changes a branch's entries makes it entries in memory first ([`Over::entries`]), as a leaf held as bytes is made
 //! rows: a range cut out of it, a join, a child that comes to nothing or to more than one page.
@@ -37,11 +38,15 @@ pub(super) struct Over {
 }
 
 impl Over {
-    /// The branch `page` is, nothing read under it, with what its parent says is under it. The page is held to its
-    /// structure, has an entry or more, and none of its separators goes on elsewhere: whoever makes it has seen to
-    /// that.
-    pub(super) fn of(page: Rc<[u8]>, child: &Child) -> Over {
-        Over { page, child: *child, read: Vec::new() }
+    /// The branch `page` is, nothing read under it, with what its parent says is under it: of a page held to its
+    /// structure, which whoever makes it has seen to. None, of a page with no entry, which no writer lays and a
+    /// file made elsewhere could hold, or with a separator that goes on elsewhere: neither is held so.
+    pub(super) fn of(page: Rc<[u8]>, child: &Child) -> Option<Over> {
+        let branch = Branch::open(&page).ok()?;
+        if branch.is_empty() || branch.any_goes_on() {
+            return None;
+        }
+        Some(Over { page, child: *child, read: Vec::new() })
     }
 
     /// What its parent said of the page when it was read.

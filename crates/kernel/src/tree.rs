@@ -3092,7 +3092,7 @@ mod tests {
                 true => {
                     // Under a page of no number the file has: it is in no tree, and nothing is asked after it.
                     let nowhere = Child { page: PageNumber::new(1 << 40).expect("a page"), ..under.child };
-                    let mut over = Over::of(page.into(), &nowhere);
+                    let mut over = Over::of(page.into(), &nowhere).expect("a page of an entry");
                     *over.child_mut(0) = root;
                     Node::Over(Rc::new(over), Read::default())
                 }
@@ -3111,6 +3111,136 @@ mod tests {
             assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
             let all = (Bound::Unbounded, Bound::Unbounded);
             assert_eq!(db.count(At::Newest, b"t", &all), Ok(2000));
+        }
+    }
+
+    /// And a root of one entry held as its page over a leaf, which nothing sees to entry by entry before it is
+    /// written, there being no fence under it, gives way to the leaf (W39).
+    #[test]
+    fn a_root_of_one_entry_held_as_its_page_over_a_leaf_gives_way_to_it() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        db.put(b"t", b"a", &[7; 100]).expect("it is put");
+        db.commit().expect("it is committed");
+        let newest = db.commits[db.commits.len() - 1];
+        let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        let Some(Node::Page(under)) = &tree.root else { panic!("a tree committed is a page") };
+        assert_eq!(tree.height, 1, "a tree of one leaf");
+        let wide = tree.layout.summary();
+        let mut page = vec![0; 4096];
+        let mut writer = branch::Writer::new(&mut page, under.child.stamp, &[], wide as u8).expect("it is begun");
+        let entry = branch::Entry { key: Part::whole(&[]), child: under.child, summary: &under.summary[..wide] };
+        writer.push(&entry).expect("a page holds one entry");
+        writer.finish();
+        db.begin().expect("it begins");
+        assert_eq!(db.put(b"t", b"b", &[8; 100]), Ok(false));
+        let write = db.write.as_mut().expect("a write is open");
+        let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
+        let root = held.root.take().expect("it has a root");
+        // Under a page of no number the file has: it is in no tree, and nothing is asked after it.
+        let nowhere = Child { page: PageNumber::new(1 << 40).expect("a page"), ..under.child };
+        let mut over = Over::of(page.into(), &nowhere).expect("a page of an entry");
+        *over.child_mut(0) = root;
+        held.root = Some(Node::Over(Rc::new(over), Read::default()));
+        held.height = 2;
+        db.commit().expect("it is committed");
+        let newest = db.commits[db.commits.len() - 1];
+        let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        assert_eq!(after.height, 1, "the root of one gave way to the leaf under it");
+        assert_eq!(db.get(At::Newest, b"t", b"a"), Ok(Some(vec![7; 100])));
+        assert_eq!(db.get(At::Newest, b"t", b"b"), Ok(Some(vec![8; 100])));
+    }
+
+    /// A root of two entries is one of more than one: with a row put over under it, it stands, written over at the
+    /// entry read, and no entry of it is laid (W38, W39).
+    #[test]
+    fn a_root_of_two_entries_stands_and_is_written_over() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        for key in 0..6_u32 {
+            db.put(b"t", &key.to_be_bytes(), &[7; 1000]).expect("it is put");
+        }
+        db.commit().expect("it is committed");
+        let (entries, level) = root_entries(&mut db);
+        assert_eq!((entries.len(), level), (2, 1), "a root of two leaves");
+        let since = db.commits[db.commits.len() - 1].seq;
+        db.begin().expect("it begins");
+        assert_eq!(db.put(b"t", &0_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+        let laid = db.entries_laid();
+        db.commit().expect("it is committed");
+        assert_eq!(db.entries_laid(), laid, "no entry of the root was laid");
+        let newest = db.commits[db.commits.len() - 1];
+        let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        assert!(after.swapped <= since, "and the root did not give way");
+        assert_eq!(db.get(At::Newest, b"t", &0_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
+        assert_eq!(db.get(At::Newest, b"t", &5_u32.to_be_bytes()), Ok(Some(vec![7; 1000])));
+    }
+
+    /// A branch page is held as its page only where it has an entry and none of its separators goes on elsewhere
+    /// (W39): one of no entry, which no writer lays and a file made elsewhere could hold, has no entry for a key to
+    /// be under, and a separator that goes on elsewhere is not whole where it lies.
+    #[test]
+    fn a_page_of_no_entry_or_with_a_separator_that_goes_on_elsewhere_is_not_held_as_its_page() {
+        let limits = Limits::of(4096);
+        let child = Child {
+            page: PageNumber::new(9).expect("a page"),
+            checksum: 0,
+            stamp: Seq::NONE,
+            interval: Seq::NONE,
+            count: 1,
+            hash: [0; 16],
+        };
+        let long = [b'g'; 1024];
+        let elsewhere = Spill { page: PageNumber::new(7).expect("a page"), len: 900, hash: [1; 16], head: false };
+        let goes_on = Part { here: &long[..limits.key], rest: Some(elsewhere) };
+        let laid = |keys: &[Part<'_>]| -> Rc<[u8]> {
+            let mut page = vec![0; 4096];
+            let mut writer = branch::Writer::new(&mut page, Seq::NONE, &[], 0).expect("it is begun");
+            for key in keys {
+                writer.push(&branch::Entry { key: *key, child, summary: &[] }).expect("a page holds it");
+            }
+            writer.finish();
+            page.into()
+        };
+        assert!(Over::of(laid(&[]), &child).is_none(), "a page of no entry");
+        assert!(Over::of(laid(&[Part::whole(b""), goes_on]), &child).is_none(), "a separator that goes on elsewhere");
+        let over = Over::of(laid(&[Part::whole(b""), Part::whole(b"m")]), &child).expect("a page of two entries");
+        assert_eq!((over.len(), over.under(b"a"), over.under(b"m"), over.under(b"z")), (2, 0, 1, 1));
+    }
+
+    /// A commit that changes one tree of a catalog of two levels or more reads no page of the catalog again to find
+    /// what it stops using, and asks after the pages it read and no other (W38b, W39): the catalog's branches are held
+    /// as their pages, and every leaf of the catalog it did not read is kept, and is there after commits more.
+    #[test]
+    #[cfg_attr(miri, ignore = "hours under Miri, for the size of its catalog: see `three_levels`")]
+    fn a_commit_asks_after_the_pages_of_the_catalog_it_read_and_no_other() {
+        let named = |n: u32| [vec![b'n'; 600], n.to_be_bytes().to_vec()].concat();
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        for name in 0..800_u32 {
+            db.put(&named(name), b"k", b"v").expect("it is put");
+        }
+        db.commit().expect("it is committed");
+        let (entries, level) = catalog_entries(&mut db);
+        assert!(level >= 2 && entries.len() > 1, "a catalog of three levels or more");
+        for round in 0..40_u32 {
+            #[cfg(debug_assertions)]
+            let read = db.left_read();
+            let asked = db.asked_after();
+            db.begin().expect("it begins");
+            db.put(&named(round * 19), b"k", &round.to_be_bytes()).expect("it is put");
+            db.commit().expect("it is committed");
+            // The catalog's root, a branch under it and a leaf under that, and the tree's one leaf: each asked after
+            // once as a page read, and under each that stands the one child read.
+            let asked = db.asked_after() - asked;
+            assert!(asked <= 12, "round {round}: {asked} pages asked after");
+            #[cfg(debug_assertions)]
+            assert_eq!(db.left_read().1, read.1, "round {round}: a page read again that nothing noted");
+        }
+        for name in 0..800_u32 {
+            let value =
+                if name % 19 == 0 && name / 19 < 40 { (name / 19).to_be_bytes().to_vec() } else { b"v".to_vec() };
+            assert_eq!(db.get(At::Newest, &named(name), b"k"), Ok(Some(value)), "tree {name}");
         }
     }
 
