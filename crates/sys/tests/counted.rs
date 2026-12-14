@@ -804,6 +804,44 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A branch a write copies, to change under it after a savepoint, asks for no numbers of its own (W41): the numbers
+/// of a branch held as its page are of the page, which no copy changes, and every copy of the branch has the ones
+/// any search under any of them made.
+///
+/// Forty rows put, one in a leaf, a savepoint, and the same forty put again: each leaf and each branch over them
+/// is copied by the first change after the savepoint. Counted are the asks of the second forty puts, beside the
+/// same with no savepoint.
+#[test]
+fn a_branch_copied_after_a_savepoint_asks_for_no_numbers_of_its_own() {
+    let (dir, mut hold) = twenty_thousand("counted-numbers-shared");
+    let mut each = Vec::new();
+    for marked in [false, true, false, true] {
+        let asked = hold
+            .transact(|db| {
+                (0..20_000).step_by(500).try_for_each(|n| db.put(b"t", &key(n), &[1; 100]).map(|_| ()))?;
+                let mark = if marked { Some(db.savepoint()?) } else { None };
+                let was = asks();
+                (0..20_000).step_by(500).try_for_each(|n| db.put(b"t", &key(n), &[2; 100]).map(|_| ()))?;
+                let asked = asks().0 - was.0;
+                if let Some(mark) = mark {
+                    db.release(mark)?;
+                }
+                Ok(asked)
+            })
+            .expect("it is committed")
+            .1;
+        each.push(asked);
+    }
+    // Three asks a put with no savepoint, 120, in either build. With one, 325 while each copy of a branch asked for
+    // numbers of its own: 205 more, for the forty leaves copied and the branches over them. Written before the
+    // change: one fewer for each branch copied, which of some 700 leaves under a root are between two and fifteen,
+    // 190 to 203 more.
+    assert_eq!((each[0], each[2]), (120, 120), "{each:?}");
+    assert_eq!(each[1], each[3], "{each:?}");
+    assert!((190..=203).contains(&(each[1] - each[0])), "{each:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A page read into memory takes the room of the page it pushes out of what is kept (W37): no room is asked for,
 /// and none is filled before the page is copied into it. What is kept is 256 leaves, so of 600 leaves read whole,
 /// each by two gets one after the other, the first 256 ask for room and no other does but the first pushed out,
