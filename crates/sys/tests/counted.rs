@@ -685,8 +685,11 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         // the branch the put goes through is not made entries. Read on the two together, not written before: 98 to
         // 118 asks for 123,821 to 137,357 bytes, and with checks 677 to 722 for 339,341 to 357,037, the first put
         // asking least often.
+        // W43: the value's pages and the leaf's are written from where they lie, and the room they were gathered
+        // in is not asked for, 24,000 to 32,000 bytes: 99 to 118 asks for 91,669 to 105,205 bytes, and with checks
+        // 678 to 722 for 307,189 to 324,885.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (660..=740, 332_000..=364_000) } else { (93..=125, 119_000..=143_000) };
+            if cfg!(debug_assertions) { (660..=740, 300_000..=332_000) } else { (93..=125, 88_000..=110_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -1109,15 +1112,20 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // made when a search first comes to the separator, which was written before it: five asks a flush and 1,496
         // bytes, 159 to 184 asks for 116,611 to 186,763 bytes; where it folds seven and 2,112, 1,342 to 1,350 for
         // 465,634 to 504,754.
-        (false, false, false) => (160..=185, 112_500..=151_500),
-        (false, false, true) => (154..=190, 113_500..=193_500),
-        (false, true, false) => (2_195..=2_975, 876_500..=1_016_500),
-        (false, true, true) => (2_195..=2_975, 879_500..=1_021_500),
+        // W43: a run of pages is written from where its pages lie, and the room a run was gathered in is not asked
+        // for: a flush's ten pages lie in three to six runs, and those of more than a page were five to ten of them,
+        // 20,000 to 40,000 bytes. Read: 159 to 183 asks for 87,915 to 146,043 bytes, and 1,341 to 1,347 for 409,954
+        // to 455,954 where it folds; with checks 2,244 to 2,923 for 860,768 to 973,088, and 6,119 to 6,144 for
+        // 1,792,214 to 1,834,614.
+        (false, false, false) => (160..=185, 92_000..=122_000),
+        (false, false, true) => (154..=190, 84_000..=152_000),
+        (false, true, false) => (2_195..=2_975, 850_000..=980_000),
+        (false, true, true) => (2_195..=2_975, 848_000..=988_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_335..=1_354, 460_000..=497_000),
-        (true, false, true) => (1_335..=1_359, 461_000..=511_000),
-        (true, true, false) => (6_097..=6_147, 1_827_000..=1_887_000),
-        (true, true, true) => (6_097..=6_172, 1_830_000..=1_902_000),
+        (true, false, false) => (1_335..=1_354, 415_000..=457_000),
+        (true, false, true) => (1_335..=1_359, 404_000..=462_000),
+        (true, true, false) => (6_097..=6_147, 1_785_000..=1_843_000),
+        (true, true, true) => (6_097..=6_172, 1_780_000..=1_847_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).

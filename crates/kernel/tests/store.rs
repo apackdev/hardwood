@@ -324,6 +324,49 @@ fn a_run_of_pages_is_written_in_one_call_and_one_that_is_not_whole_pages_given_o
     assert!(store.file().bytes() == file, "nothing of a refused run is written");
 }
 
+/// Pages one after another written each from where it lies (W43) read as each was written alone, in one call of the
+/// system, which is given them as they lie and not joined: the file of these tests joins them, as any file does
+/// whose system has no call for parts. A run of no pages is refused, and one with a part that is not a page, and
+/// one that reaches a page not given out, or the file's first: nothing of it is written. And a page believed is
+/// believed no longer once a run is written over it.
+#[test]
+fn a_run_of_pages_is_written_from_where_they_lie_as_it_would_be_joined() {
+    let mut store = made();
+    let mut kept = Kept::new(4);
+    assert_eq!(store.take(4), Ok(number(1)));
+    let pages: Vec<Vec<u8>> = (2..5).map(|page| leaf(page, Seq::new(1, page as u32))).collect();
+    let run: Vec<&[u8]> = pages.iter().map(|page| &page[..]).collect();
+    let before = store.file().asked(Call::Write).0;
+    store.write_run(number(2), &run).expect("they were given out");
+    assert_eq!(store.file().asked(Call::Write).0, before + 1, "one call for the run");
+    for page in 2..5 {
+        let read = store.page(&mut kept, number(page), None).expect("it was written");
+        assert_eq!(*read, *leaf(page, Seq::new(1, page as u32)));
+    }
+    // The same pages written joined leave the same file.
+    let file = store.file().bytes().to_vec();
+    store.write_pages(number(2), &run.concat()).expect("they were given out");
+    assert!(store.file().bytes() == file, "a run written from where it lies is the run written joined");
+    assert_eq!(store.write_run(number(1), &[]).err(), Some(Error::NotAPage(0)));
+    let (short, long) = (&run[1][..PAGE - 1], [run[1], &run[2][..100]].concat());
+    assert_eq!(store.write_run(number(1), &[run[0], short]).err(), Some(Error::NotAPage(PAGE - 1)));
+    assert_eq!(store.write_run(number(1), &[run[0], &long]).err(), Some(Error::NotAPage(PAGE + 100)));
+    // Pages 3 to 5: the last was never given out. Page 0 is no tree's.
+    assert_eq!(store.write_run(number(3), &run).err(), Some(Error::NoSuchPage(number(3))));
+    assert_eq!(store.write_run(number(0), &run[..1]).err(), Some(Error::NoSuchPage(number(0))));
+    assert!(store.file().bytes() == file, "nothing of a refused run is written");
+    // Each page of the run was read and is believed: written over, by other pages, none is, and each is read again.
+    let was = store.pages_read();
+    let over: Vec<Vec<u8>> = (2..5).map(|page| leaf(page, Seq::new(2, page as u32))).collect();
+    store.write_run(number(2), &over.iter().map(|page| &page[..]).collect::<Vec<_>>()).expect("they were given out");
+    let mut kept = Kept::new(4);
+    for page in 2..5 {
+        let read = store.page(&mut kept, number(page), None).expect("it was written");
+        assert_eq!(*read, *leaf(page, Seq::new(2, page as u32)));
+    }
+    assert_eq!(store.pages_read() - was, 3, "each page written over is read from the file again");
+}
+
 /// A store is given out to the end another process's commit says it is, and the file is not grown for it: followed
 /// outside the writer lock, a grow could set the file shorter than another process had just grown it.
 #[test]
