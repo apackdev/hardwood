@@ -206,7 +206,9 @@ impl Buffer {
                 held.insert(key.clone(), value.clone());
             }
         }
-        writer.finish();
+        // No sum is taken of it (W35): the commit that writes it seals a copy under its own stamp, and until then a
+        // change made where it lies would leave one stale. Its header is written, and its sum's place says none.
+        writer.finish_by(|_, _| 0);
         Some(Buffer {
             page: page.into(),
             held: Rc::new(held),
