@@ -342,17 +342,16 @@ impl<F: File> Db<F> {
         change: impl FnOnce(&mut Self, &mut Tree) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
         let write = self.write.as_mut().ok_or(Error::NoWrite)?;
-        // A tree the write has is put back under the name it was kept under, which is asked for once a write (W31).
-        let (held, kept) = match write.trees.remove_entry(name) {
-            Some((kept, Some(touched))) => (Some(touched), Some(kept)),
+        // A tree the write has is taken from under its name and put back there, the name staying where it is
+        // among the write's (W42): it is asked for once a write (W31). Meanwhile nothing is under the name, as when
+        // the write has taken the tree away.
+        let (held, kept) = match write.trees.get_mut(name) {
+            Some(tree @ Some(_)) => (tree.take(), true),
             // Taken away by this write: the name is free, and stays so unless a tree is made.
-            Some((kept, None)) => {
-                write.trees.insert(kept, None);
-                (None, None)
-            }
+            Some(None) => (None, false),
             None => {
                 let newest = self.commits[self.commits.len() - 1];
-                (self.committed(newest, name)?, None)
+                (self.committed(newest, name)?, false)
             }
         };
         let made = held.is_none() && make;
@@ -360,8 +359,8 @@ impl<F: File> Db<F> {
             return Ok(None);
         };
         let answered = change(self, &mut held);
-        match kept {
-            Some(kept) => drop(self.write.as_mut().and_then(|write| write.trees.insert(kept, Some(held)))),
+        match self.write.as_mut().and_then(|write| write.trees.get_mut(name)).filter(|_| kept) {
+            Some(tree) => *tree = Some(held),
             None if answered.is_ok() => self.set(name, Some(held)),
             None => {}
         }

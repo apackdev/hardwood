@@ -114,8 +114,13 @@ impl Over {
     /// Whether its first separator, its fence, is `fence`.
     pub(super) fn fenced_by(&self, fence: &[u8]) -> bool {
         let branch = self.branch();
-        let here = branch.entry(0).expect(HELD).key.here;
-        fence.strip_prefix(branch.prefix()) == Some(here)
+        let (prefix, here) = (branch.prefix(), branch.key(0).expect(HELD).here);
+        // The page's prefix and then what the first entry has: each against as much of the fence, with nothing
+        // called for either (W42).
+        fence.len() == prefix.len() + here.len() && {
+            let (begins, rest) = fence.split_at(prefix.len());
+            cells::order_alike(prefix, begins).is_eq() && cells::order_alike(here, rest).is_eq()
+        }
     }
 
     fn branch(&self) -> Branch<'_> {
@@ -160,7 +165,7 @@ impl Over {
         };
         let begins = within(&self.page, self.shared);
         let common = begins.len().min(left.len());
-        match begins[..common].cmp(&left[..common]) {
+        match cells::order_alike(&begins[..common], &left[..common]) {
             // The key ends within what the separators share: every one of them goes on past it.
             Ordering::Equal if left.len() < begins.len() => return 0,
             Ordering::Equal => {}
@@ -232,7 +237,8 @@ impl Over {
         if prefix.is_empty() {
             return Vec::new();
         }
-        let here = |at: &u16| branch.entry(usize::from(*at)).expect(HELD).key.here;
+        // A separator is read alone, as a search reads it: not what its entry says of its child (W42).
+        let here = |at: &u16| branch.key(usize::from(*at)).expect(HELD).here;
         let all: usize = self.read.iter().map(|(at, _)| prefix.len() + here(at).len()).sum();
         let mut keys = Vec::with_capacity(all);
         for (at, _) in &self.read {
@@ -247,7 +253,7 @@ impl Over {
     pub(super) fn separator_read<'a>(&'a self, nth: usize, keys: &'a [u8], from: &mut usize) -> &'a [u8] {
         let page: &'a [u8] = &self.page;
         let branch = Branch::open(page).expect(HELD);
-        let here = branch.entry(nth).expect(HELD).key.here;
+        let here = branch.key(nth).expect(HELD).here;
         if branch.prefix().is_empty() {
             return here;
         }
