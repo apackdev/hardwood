@@ -327,6 +327,7 @@ impl<F: File> Db<F> {
                     .collect();
                 self.brought += bytes.len();
                 self.as_rows += 1;
+                self.entries_gone_over += entries.len() as u64;
                 // The page is kept beside its entries where every separator is whole in it: what the branch is
                 // written over if its separators stand (W38).
                 let was = spills.is_empty().then(|| Rc::clone(&bytes));

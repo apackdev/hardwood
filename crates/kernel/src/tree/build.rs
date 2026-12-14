@@ -352,6 +352,7 @@ impl<F: File> Db<F> {
             }
             Node::Branch(entries, from) => {
                 had.read.extend(from.pages.iter().map(|page| page.get()));
+                self.entries_gone_over += entries.len() as u64;
                 // A branch that has the page it was read from has that page's entries, each in its place (W38). Where
                 // the page is of a commit before, an entry that is a page still is the page that page names there,
                 // which names no page of this write: it is kept by being passed over here and not asked after by
@@ -511,9 +512,10 @@ impl<F: File> Db<F> {
         // the system refuses it a page, nothing is held.
         #[cfg(debug_assertions)]
         {
-            let counted = (self.asked_after, self.left_read, self.reached_laid, self.cells_read);
+            let counted =
+                (self.asked_after, self.left_read, self.reached_laid, self.cells_read, self.entries_gone_over);
             let every = self.left_by(write, catalog, rests, true);
-            (self.asked_after, self.left_read, self.reached_laid, self.cells_read) = counted;
+            (self.asked_after, self.left_read, self.reached_laid, self.cells_read, self.entries_gone_over) = counted;
             if let Ok(every) = every {
                 assert_eq!(left, every, "what a commit stops using is what it is with every entry gone into");
             }
@@ -952,6 +954,7 @@ impl<F: File> Db<F> {
         // Whether every entry came to one page: then each is under the separator its entry has, the first under the
         // fence, and the branch has the entries it had (W38).
         let mut one_each = true;
+        self.entries_gone_over += entries.len() as u64;
         for (at, (separator, child)) in entries.iter().enumerate() {
             // The first thing written is under the fence, whatever separator its entry had: what was first may
             // hold nothing now.
@@ -1174,6 +1177,7 @@ impl<F: File> Db<F> {
             // What is under it is leaves, which hold no fence.
             return Ok(());
         }
+        self.entries_gone_over += entries.len() as u64;
         let mut holding = entries.iter().enumerate().filter(|(_, (_, child))| !holds_nothing(child)).map(|(at, _)| at);
         let (first, alone) = (holding.next(), holding.next().is_none());
         if root && alone {
@@ -1231,6 +1235,7 @@ impl<F: File> Db<F> {
     fn settle(&mut self, node: &mut Node, level: u8, wide: usize, last: bool) -> Result<(), Error> {
         let Node::Branch(entries, read) = node else { return Ok(()) };
         let size = self.store.page_size();
+        self.entries_gone_over += entries.len() as u64;
         let is_small = |child: &Node| (1..size / 2).contains(&weight(child, size, wide));
         // Only what is in memory is joined: a branch all of whose children are pages has nothing small in it
         // that this write made so.

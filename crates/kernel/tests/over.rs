@@ -245,3 +245,24 @@ fn a_commit_asks_after_the_pages_its_write_read_and_no_child_a_branch_kept() {
     }
     holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![2; 100] } else { vec![n as u8; 100] }));
 }
+
+/// The figure written before it was built (W39): a write that passes through a branch has of it the page it read
+/// and the children it read under it, and its commit goes over those children and no other entry of the branch.
+/// Fifty rows are put over, one in each of fifty leaves, under every branch of a tree of some six hundred leaves: the
+/// dozen entries of the root that were read and the fifty of the branches under it, once for each time the commit
+/// goes over the write's tree, where every entry of every branch was made in memory and gone over each time.
+#[test]
+fn a_write_and_its_commit_go_over_the_entries_the_write_read_and_no_other() {
+    let mut db = twenty_thousand();
+    for fill in [1u8, 2] {
+        let before = db.entries_gone_over();
+        db.begin().expect("no write is open");
+        for n in (0..20_000).step_by(400) {
+            db.put(b"t", &row(n), &[fill; 100]).expect("a write is open");
+        }
+        db.commit().expect("it is committed");
+        let over = db.entries_gone_over() - before;
+        assert!(over <= 400, "{over} entries of branches gone over by a write of fifty leaves, fill {fill}");
+    }
+    holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![2; 100] } else { vec![n as u8; 100] }));
+}
