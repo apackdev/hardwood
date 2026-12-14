@@ -100,15 +100,19 @@ pub(super) fn run_before<K, E>(keys: &[K], mut before: impl FnMut(&K) -> Result<
 
 /// The first eight bytes of `bytes` as a number, with zeros where it ends before eight: the numbers of two runs of
 /// bytes are ordered as the runs are wherever the numbers differ, and where they are one number only all the bytes
-/// tell the two apart (W41).
+/// tell the two apart (W41). Nothing is called to make it: a run shorter than eight is read as its first four
+/// bytes and its last four, which lie over one another, or as its first byte, its middle one and its last.
 pub(super) fn head(bytes: &[u8]) -> u64 {
-    match bytes.first_chunk::<8>() {
-        Some(eight) => u64::from_be_bytes(*eight),
-        None => {
-            let mut eight = [0; 8];
-            eight[..bytes.len()].copy_from_slice(bytes);
-            u64::from_be_bytes(eight)
-        }
+    let len = bytes.len();
+    if let Some(eight) = bytes.first_chunk::<8>() {
+        u64::from_be_bytes(*eight)
+    } else if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        u64::from(u32::from_be_bytes(*first)) << 32 | u64::from(u32::from_be_bytes(*last)) << (8 * (8 - len))
+    } else if let (Some(first), Some(last)) = (bytes.first(), bytes.last()) {
+        let at = |nth: usize| 56 - 8 * nth;
+        u64::from(*first) << 56 | u64::from(bytes[len / 2]) << at(len / 2) | u64::from(*last) << at(len - 1)
+    } else {
+        0
     }
 }
 

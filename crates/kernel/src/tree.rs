@@ -3398,8 +3398,10 @@ mod tests {
     /// past the key, and the first if none. Of pages with a prefix and with none, under a fence of no bytes and under
     /// one of some, whose separators share nothing or share bytes, are told apart within eight bytes past what they
     /// share or only after, end where another goes on, and end with a byte that is zero. Each key looked for is a
-    /// separator, one with a byte more or a byte fewer, or begins otherwise. And the page is read only for the
-    /// separators whose first eight bytes are the key's.
+    /// separator, one with a byte more or a byte fewer, or begins otherwise. A separator is read where it lies for
+    /// its number once, by the first search that comes to it: the searches of a page read no more separators for
+    /// their numbers than it has, and a key looked for again reads only the separators whose first eight bytes
+    /// are its own, by halving among them.
     #[test]
     fn a_key_is_under_the_entry_its_bytes_say_whatever_the_separators_share_or_begin_with() {
         let child = Child {
@@ -3458,33 +3460,75 @@ mod tests {
                                 keys.push([prefix, shared, tail].concat());
                                 keys.push([prefix, shared, middle, tail, b"1"].concat());
                             }
+                            let mut for_numbers = 0;
                             for key in &keys {
                                 let says = whole[1..].iter().filter(|separator| separator.as_slice() <= key).count();
-                                let (mut ordered, mut separators) = (0, 0);
-                                let under = over.under(key, &mut ordered, &mut separators);
+                                let (mut ordered, mut first) = (0, 0);
+                                let under = over.under(key, &mut ordered, &mut first);
                                 assert_eq!(under, says, "{key:?} under {whole:?}");
                                 assert_eq!(ordered, 1, "the page's prefix, once");
-                                // No more of the page is read than a halving among the separators that begin as the
-                                // key does for eight bytes past what is shared.
+                                // Looked for again, no more of the page is read than a halving among the separators
+                                // that begin as the key does for eight bytes past what is shared.
+                                let (mut ordered, mut separators) = (0, 0);
+                                assert_eq!(over.under(key, &mut ordered, &mut separators), says, "{key:?} again");
                                 let rest = key.strip_prefix(prefix).and_then(|rest| rest.strip_prefix(shared));
                                 let begin_alike = rest.map_or(0, |rest| {
                                     let begins = |bytes: &[u8]| bytes[..bytes.len().min(8)].to_vec();
-                                    let number = |bytes: &[u8]| [begins(bytes), vec![0; 8]].concat()[..8].to_vec();
+                                    let number = |bytes: &[u8]| {
+                                        let mut number = [begins(bytes), vec![0; 8]].concat()[..8].to_vec();
+                                        number[7] |= 1;
+                                        number
+                                    };
                                     let alike = |here: &&Vec<u8>| number(&here[shared.len()..]) == number(rest);
                                     heres[1..].iter().filter(alike).count() as u64
                                 });
                                 let most = u64::from(u64::BITS - begin_alike.leading_zeros());
                                 assert!(separators <= most, "{separators} read for {begin_alike} alike: {key:?}");
+                                assert!(first >= separators, "{first} at first and {separators} again: {key:?}");
+                                for_numbers += first - separators;
                                 looked += 1;
                                 read += separators;
                                 told_by_number += u64::from(separators == 0);
                             }
+                            assert!(for_numbers > 0 || heres.len() == 1, "{whole:?}");
+                            assert!(for_numbers < heres.len() as u64, "{for_numbers} read for numbers: {whole:?}");
                         }
                     }
                 }
             }
         }
         assert!(looked > 10_000 && told_by_number > looked / 2 && read > 5_000, "{looked} {told_by_number} {read}");
+    }
+
+    /// A page whose separators are not in order is no page a writer lays, and a store that laid a page believes it
+    /// without a pass over its order (W26): a key looked for under one is answered some entry the page has, and
+    /// nothing is read outside the page or the numbers. Here the second separator and the last share six bytes,
+    /// one between is shorter than that, and one differs from them within it.
+    #[test]
+    fn a_key_looked_for_under_a_page_whose_separators_are_not_in_order_is_answered_an_entry_it_has() {
+        let child = Child {
+            page: PageNumber::new(9).expect("a page"),
+            checksum: 0,
+            stamp: Seq::NONE,
+            interval: Seq::NONE,
+            count: 1,
+            hash: [0; 16],
+        };
+        let heres: [&[u8]; 7] = [b"", b"kept/zz", b"k", b"kept/a", b"", b"kept/zzzzzzzzzzzz", b"kept/zb"];
+        let mut page = vec![0; 4_096];
+        let mut writer = branch::Writer::new(&mut page, Seq::NONE, b"", 0).expect("it is begun");
+        for here in heres {
+            writer.push(&branch::Entry { key: Part::whole(here), child, summary: &[] }).expect("a page holds it");
+        }
+        writer.finish();
+        let over = Over::of(page.into(), &child).expect("a page of entries, each whole where it lies");
+        let keys: [&[u8]; 9] =
+            [b"", b"a", b"k", b"kept/", b"kept/a", b"kept/z", b"kept/zb", b"kept/zzzzzzzzzzzz", b"z"];
+        for key in keys {
+            let (mut ordered, mut separators) = (0, 0);
+            assert!(over.under(key, &mut ordered, &mut separators) < heres.len(), "{key:?}");
+            assert!(separators <= 3, "{separators} read for {key:?}");
+        }
     }
 
     /// A branch page is held as its page only where it has an entry and none of its separators goes on elsewhere

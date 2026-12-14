@@ -86,23 +86,30 @@ fn a_scan_orders_its_ends_against_the_prefix_of_each_page_once() {
     assert!(prefixes <= scans * 16, "{prefixes} prefixes ordered by {scans} scans of ten rows");
 }
 
-/// The figure written before W41 was built: inside a write, a key is found under a branch held as its page by the
-/// first eight bytes of each separator past what the separators share, kept in order beside the page, and no
-/// separator is read where it lies in the page unless those eight bytes are the key's too. Here they never are: a
-/// row's key is told from every separator by the six digits it ends with.
+/// Inside a write, a key is found under a branch held as its page by the first eight bytes of each separator past
+/// what the separators share, as a number kept beside the page once a search has looked at the separator: a
+/// separator is read where it lies in the page by the first search that comes to it, and after that only by a
+/// search whose key has those eight bytes too. Here none has: a row's key is told from every separator by the six
+/// digits it ends with. So fifty puts and a hundred gets read fewer separators than they look at, and the same
+/// fifty and hundred again read none.
 #[test]
-fn a_key_is_found_under_a_branch_held_as_its_page_with_no_separator_read_from_the_page() {
+fn a_separator_of_a_branch_held_as_its_page_is_read_from_the_page_by_the_first_search_that_comes_to_it() {
     let mut db = twenty_thousand();
     db.begin().expect("no write is open");
-    let before = db.separators_ordered();
-    for n in (0..20_000).step_by(400) {
-        assert_eq!(db.put(b"t", &row(n), &[1; 100]), Ok(true));
-        assert_eq!(db.get(At::Writing, b"t", &row(n)), Ok(Some(vec![1; 100])));
-        let between = [row(n), b"+".to_vec()].concat();
-        assert_eq!(db.get(At::Writing, b"t", &between), Ok(None), "after row {n}");
+    let mut read = [0; 2];
+    for read in &mut read {
+        let before = db.separators_ordered();
+        for n in (0..20_000).step_by(400) {
+            assert_eq!(db.put(b"t", &row(n), &[1; 100]), Ok(true));
+            assert_eq!(db.get(At::Writing, b"t", &row(n)), Ok(Some(vec![1; 100])));
+            let between = [row(n), b"+".to_vec()].concat();
+            assert_eq!(db.get(At::Writing, b"t", &between), Ok(None), "after row {n}");
+        }
+        *read = db.separators_ordered() - before;
     }
-    let read = db.separators_ordered() - before;
-    assert_eq!(read, 0, "{read} separators read from their pages by fifty puts and a hundred gets");
+    let [first, again] = read;
+    assert!((1..=700).contains(&first), "{first} separators read from their pages by fifty puts and a hundred gets");
+    assert_eq!(again, 0, "{again} separators read from their pages by the same fifty and hundred again");
     db.commit().expect("it is committed");
 }
 
