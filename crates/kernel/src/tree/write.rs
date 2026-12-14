@@ -106,11 +106,14 @@ impl<F: File> Db<F> {
         }
         let none = Value::Here(Shared::default());
         let mut grown = match was.unwrap_or(&none) {
-            Value::Here(here) if here.len() + bytes.len() <= Limits::of(self.store.page_size()).value => {
-                // One buffer of the two, asked for once at their length.
-                return Ok(Value::Here(here.iter().chain(bytes).copied().collect()));
+            Value::Here(here) | Value::Hashed(here, _)
+                if here.len() + bytes.len() <= Limits::of(self.store.page_size()).value =>
+            {
+                // One buffer of the two, asked for once at their length. It is other bytes than either, so what the
+                // bytes it grew from hashed to is not carried to it: it is hashed anew if it is long.
+                return Ok(Value::brought(here.iter().chain(bytes).copied().collect()));
             }
-            Value::Here(here) => Grown::of(here),
+            Value::Here(here) | Value::Hashed(here, _) => Grown::of(here),
             Value::There(spill) => self.reopened(spill)?,
             Value::Grown(grown) => Grown::clone(grown),
         };
@@ -635,7 +638,7 @@ impl<F: File> Db<F> {
                 None => db.empty_leaf(),
             };
             // Nothing is changed until the leaf is reached, and a page read on the way is the page it was.
-            let was = db.change(&mut root, height, key, Some(Value::Here(value.clone())));
+            let was = db.change(&mut root, height, key, Some(Value::brought(value.clone())));
             (held.root, held.height) = (Some(root), height);
             was
         })?;

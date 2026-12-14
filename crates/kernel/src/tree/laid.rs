@@ -92,7 +92,7 @@ fn stand_in(value: &Value) -> Spill {
 /// Whether a value has no place yet: put longer than a cell holds, or appended to.
 fn waits(value: &Value, limits: Limits) -> bool {
     match value {
-        Value::Here(bytes) => bytes.len() > limits.value,
+        Value::Here(bytes) | Value::Hashed(bytes, _) => bytes.len() > limits.value,
         Value::There(_) => false,
         Value::Grown(_) => true,
     }
@@ -249,9 +249,9 @@ impl Buffer {
     /// What of a value a cell has: its bytes, where it lies, or a stand-in for where it will.
     fn value_part(value: &Value, limits: Limits) -> Part<'_> {
         match value {
-            Value::Here(bytes) if bytes.len() <= limits.value => Part::whole(bytes),
+            Value::Here(bytes) | Value::Hashed(bytes, _) if bytes.len() <= limits.value => Part::whole(bytes),
             Value::There(spill) => Part { here: &[], rest: Some(*spill) },
-            Value::Here(_) | Value::Grown(_) => Part { here: &[], rest: Some(stand_in(value)) },
+            Value::Here(_) | Value::Hashed(..) | Value::Grown(_) => Part { here: &[], rest: Some(stand_in(value)) },
         }
     }
 
@@ -767,7 +767,7 @@ mod tests {
                 let len = if drawn.below(40) == 0 { limits.key + 8 } else { drawn.below(6) };
                 key.extend((0..len).map(|_| b'a' + drawn.below(4) as u8));
                 let value = match drawn.below(30) {
-                    0 => Value::Here(vec![7; limits.value + 1].into()),
+                    0 => Value::brought(vec![7; limits.value + 1].into()),
                     3 => Value::There(Spill {
                         len: 1 + drawn.below(limits.value) as u64,
                         page: PageNumber::new(5).expect("a page"),
