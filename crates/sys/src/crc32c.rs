@@ -326,6 +326,10 @@ mod tests {
         // A page of 16 KiB: twelve runs and seven words.
         let page = bytes(0x9A6F, 16384);
         assert_eq!(steps(|| _ = crc32c(0, &page[8..])), 4 * 170 + 7);
+        // Exactly three runs are three runs, of either length, and one byte fewer is not.
+        assert_eq!(steps(|| _ = crc32c(0, &page[..3 * 1360])), 170);
+        assert_eq!(steps(|| _ = crc32c(0, &page[..3 * 128])), 16);
+        assert_eq!(steps(|| _ = crc32c(0, &page[..3 * 128 - 1])), 47 + 7);
     }
 
     /// Whatever is long enough to be three runs is taken three words at a step: an input's steps are a third of
