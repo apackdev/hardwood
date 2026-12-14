@@ -1475,6 +1475,37 @@ thing done, and something else done leaving the keys done before it (the kernel'
 nothing toward the bound, and the bound not held after a put (its `spill` cases). **In time: not read**; the reading
 is the next run of the rows on CI.
 
+**W30. What was under a key is copied out only for what reads it (2026-12-13, by the measurer).** Found reading
+`change_with` for the put's share of a flush: its laid arm copied the row's value out of its cell (`laid.get`) for
+every put and delete and gave it to a closure that, for those two, reads nothing; only an append reads what was
+there. `change_with` is now told whether its closure reads, by a word a branch passes down. **Written before it**
+(`e48328c`, four count cases failing in release and three with checks; counted by a plant read at each section's
+ends at W28's head, the figures re-read there with sources touched): 202 asks fewer a commit of the every-leaf case,
+its 200 puts and two of the catalog's; 4 a reply flush; 39 a flush that folds; 2 the large put; 40 for forty more
+puts of one key. **Read, release:** 1,624 to 1,634, 249 to 252, 1,518 to 1,537 and 153 to 158, each as written. With
+checks 23,735 to 23,771 and 5,111 to 5,155, one and three fewer than written. The large put 119 to 137 where 120 to
+137 was written: its first round asks 3 fewer, which the plant showed and was written down as 2. **Mutants, five by
+hand, all failing a case:** a put reading what was there, the copy made only when not read, and a branch passing
+down that it reads (four count cases); an append given nothing (eleven of the kernel's `appends` cases); a branch
+passing down that it does not read (one). **In time: not read.**
+
+**W31. A tree the write has is kept under the name it had (2026-12-13, by the measurer).** Found by listing the size
+of each ask of a put done again (a plant in `counted.rs`'s allocator, reversed): beside the value's own, one ask of
+the tree's name's length. `changing`, the one way a tree is changed, takes the tree out of the write's trees and
+puts it back, and put it back under a copy of its name. It is now taken out with the name it was kept under
+(`remove_entry`) and put back under that. **Written before it** (`W30`'s head re-read, sources touched; three count
+cases failing first in both builds): 199 asks fewer a commit of the every-leaf case, 98 a flush that folds, 1 a
+reply flush, none the large put, 40 for forty more puts of a key. **Read:** 1,425 to 1,435 and 23,536 to 23,572 with
+checks; 1,420 to 1,439 and 5,013 to 5,057; 119 to 137; 113 to 118: each as written. **Mutants, four by hand:** the
+tree put back under a copy of its name fails four count cases; a tree taken away forgotten, a `replay` case; a
+failed change losing the write's tree, `a_commit_the_system_refuses_is_made_again_and_nothing_is_lost`. **One
+survived every case I had run:** a failed change to a tree not yet the write's making it the write's, a guard older
+than this piece. I took it for one no case could see, a failed change having changed no row. The kernel's writer
+gave the input that sees it: a refused change has read its leaf into memory on the way down, so a tree wrongly kept
+is written again by the commit. `a_refused_change_leaves_its_tree_out_of_the_write` holds it: two databases made
+alike, one refused an append in the write and one not, end at the same page; under the mutant, at page 12 where 10.
+**In time: not read.**
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system
