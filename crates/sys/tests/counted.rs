@@ -664,7 +664,7 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         assert_eq!((as_rows, copied, held), (1, copies, 0), "put {round}: {work:?}");
         // A build with checks asks about twice as often, for its checks. W37 took a room or two from each.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (580..=680, 305_000..=345_000) } else { (115..=150, 165_000..=190_000) };
+            if cfg!(debug_assertions) { (580..=680, 320_000..=345_000) } else { (100..=130, 175_000..=195_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -735,8 +735,7 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    // W37: a room fewer for each leaf, the page read being the write's own to change: 1,415 to 1,445 were read.
-    let often = if cfg!(debug_assertions) { 23_480..=23_585 } else { 1_350..=1_390 };
+    let often = if cfg!(debug_assertions) { 23_525..=23_585 } else { 1_405..=1_430 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -989,18 +988,19 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     assert_eq!(commit.to_data % u64::from(PAGE), 0, "flush {flush}");
     // A build with checks asks more than twice as often, for its checks.
     let checked = cfg!(debug_assertions);
+    // W38: a branch written over the separators it was read with asks for its page and for nothing else, where
+    // laying it asked for its parts, its cuts and its page: 185 to 200 asks a flush where 240 to 266 were, and
+    // 1,350 to 1,370 where it folds.
     let (often, bytes) = match (folds, checked, checkpointed) {
-        // W37: a leaf read to be changed is copied into memory once, and a page read takes the room of one let go
-        // of. Some 12,000 bytes fewer a flush and 30,000 where it folds, three rooms and seven.
-        (false, false, false) => (230..=262, 270_000..=320_000),
-        (false, false, true) => (230..=290, 270_000..=365_000),
-        (false, true, false) => (1_850..=2_650, 740_000..=860_000),
-        (false, true, true) => (1_850..=2_650, 740_000..=885_000),
+        (false, false, false) => (180..=206, 280_000..=325_000),
+        (false, false, true) => (175..=240, 275_000..=345_000),
+        (false, true, false) => (1_850..=2_650, 760_000..=890_000),
+        (false, true, true) => (1_850..=2_650, 760_000..=915_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_395..=1_440, 630_000..=680_000),
-        (true, false, true) => (1_395..=1_440, 630_000..=700_000),
-        (true, true, false) => (4_990..=5_070, 1_450_000..=1_520_000),
-        (true, true, true) => (4_990..=5_070, 1_450_000..=1_560_000),
+        (true, false, false) => (1_345..=1_385, 660_000..=700_000),
+        (true, false, true) => (1_345..=1_385, 670_000..=720_000),
+        (true, true, false) => (4_940..=5_030, 1_500_000..=1_610_000),
+        (true, true, true) => (4_940..=5_030, 1_500_000..=1_665_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).

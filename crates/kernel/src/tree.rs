@@ -594,6 +594,24 @@ struct Read {
     /// Of a node others were joined to, each in order: where it began, as its parent's separator had it, and its
     /// entry's interval, none if it came to cover keys another covered. The node's own interval is then none.
     parts: Vec<(Bytes, Option<Seq>)>,
+    /// Of a branch: the page it was read from, where none of its separators goes on elsewhere. Written again over
+    /// those separators, each leading to one page still, the branch is that page with what it says of its children
+    /// written over (W38): [`Db::written_over`].
+    was: Option<Was>,
+}
+
+/// A branch's page as it was read, and the buffer its separators were read into, each whole and one after another:
+/// an entry under a separator that lies in this buffer is an entry of this page.
+#[derive(Clone)]
+struct Was {
+    page: Rc<[u8]>,
+    keys: Rc<Vec<u8>>,
+}
+
+impl core::fmt::Debug for Was {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "a page of {} bytes", self.page.len())
+    }
 }
 
 /// Whether two runs of keys, each from its separator to where the next begins, none for the last, have a key in
@@ -606,7 +624,7 @@ fn meets((low, high): (&[u8], Option<&[u8]>), (from, to): (&[u8], Option<&[u8]>)
 impl Read {
     /// What a node read from this page, as its parent says it, was read from.
     fn of(child: &Child) -> Read {
-        Read { pages: vec![child.page], interval: Some(child.interval), parts: Vec::new() }
+        Read { pages: vec![child.page], interval: Some(child.interval), parts: Vec::new(), was: None }
     }
 }
 
@@ -1080,6 +1098,8 @@ pub struct Db<F: File> {
     /// [`Db::leaf_walks`].
     #[cfg(debug_assertions)]
     leaf_walks: (u64, u64),
+    /// [`Db::entries_laid`].
+    entries_laid: u64,
     /// How many of its commits began the space's chain again, writing it whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     begun_again: u64,
@@ -1515,6 +1535,7 @@ impl<F: File> Db<F> {
             cells_read: 0,
             #[cfg(debug_assertions)]
             leaf_walks: (0, 0),
+            entries_laid: 0,
             #[cfg(debug_assertions)]
             begun_again: 0,
             #[cfg(debug_assertions)]
@@ -1623,6 +1644,14 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn leaf_walks(&self) -> (u64, u64) {
         self.leaf_walks
+    }
+
+    /// How many entries of branches the commits of this store have laid one by one, since it was opened: a separator
+    /// read, weighed for a cut and laid, with what its entry says of its child. A branch written over the separators
+    /// it was read with lays none (W38).
+    #[must_use]
+    pub fn entries_laid(&self) -> u64 {
+        self.entries_laid
     }
 
     /// What it has cost since it was made or opened, of what the file it writes does not say: for a check that each is
@@ -2422,7 +2451,7 @@ mod tests {
             .zip(cuts)
             .map(|(page, begins)| (Bytes::from(*begins), Under { child: child(page), summary: [0; catalog::SUMMARY] }));
         let parts = parts.iter().map(|(begins, interval)| (Bytes::from(*begins), interval.map(|at| Seq::new(1, at))));
-        let read = Read { pages: Vec::new(), interval: None, parts: parts.collect() };
+        let read = Read { pages: Vec::new(), interval: None, parts: parts.collect(), was: None };
         let mut written: Vec<(Bytes, Under)> = written.collect();
         Db::<Memory>::kept(&mut written, &read);
         written.iter().map(|(_, under)| under.child.interval.place()).collect()
