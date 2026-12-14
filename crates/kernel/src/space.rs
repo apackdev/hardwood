@@ -47,6 +47,8 @@ pub struct Space {
     queued: BTreeMap<u64, Vec<Extent>>,
     /// How many pages wait under each commit.
     queued_pages: BTreeMap<u64, u64>,
+    /// How many of those wait under a commit and not young: their sum, kept as they wait and stop waiting.
+    waiting_old: u64,
     /// What is leased, and the parts of it that are free: held out, and given to nothing meanwhile.
     leased: Vec<Extent>,
     out: Vec<Extent>,
@@ -438,6 +440,8 @@ impl Space {
             assert_eq!(self.queued_pages.get(commit), Some(&pages), "the pages waiting under {commit}");
         }
         assert_eq!(self.queued_pages.len(), self.queued.len(), "a count of pages waiting under no commit");
+        let old: u64 = self.queued_pages.range(..YOUNG).map(|(_, pages)| pages).sum();
+        assert_eq!(self.waiting_old, old, "the count of pages waiting, not young");
     }
 
     /// How many extents [`Space::free_and_out`] can come to, at most.
@@ -457,7 +461,7 @@ impl Space {
     /// What waits under a commit comes to, or stops: what was said of it is what changed, undone.
     fn wait(&mut self, entry: (u64, Extent), waits: bool) {
         let (to, from) = if waits {
-            *self.queued_pages.entry(entry.0).or_default() += entry.1.1;
+            self.count(entry.0, entry.1.1, true);
             (&mut self.changed.waiting_in, &mut self.changed.waiting_out)
         } else {
             (&mut self.changed.waiting_out, &mut self.changed.waiting_in)
@@ -506,7 +510,8 @@ impl Space {
         self.look(extents.len() as u64);
         #[cfg(debug_assertions)]
         self.released.0.set(self.released.0.get() + extents.len() as u64);
-        self.queued_pages.remove(&commit);
+        let pages = extents.iter().map(|&(_, pages)| pages).sum();
+        self.count(commit, pages, false);
         for &extent in &extents {
             self.wait((commit, extent), false);
         }
@@ -543,8 +548,31 @@ impl Space {
     /// which the commits between checkpoints bound, and not in the extents or the pages.
     #[must_use]
     pub fn waiting(&self, oldest: Option<u64>) -> u64 {
-        let oldest = oldest.unwrap_or(YOUNG - 1);
-        self.queued_pages.range(..=oldest).inspect(|_| self.look(1)).map(|(_, pages)| pages).sum()
+        // What waits under the commits after the oldest held, which are the few since the oldest reader, is taken from
+        // the count of all of it.
+        let after = match oldest {
+            Some(oldest) if oldest < YOUNG - 1 => {
+                self.queued_pages.range(oldest + 1..YOUNG).inspect(|_| self.look(1)).map(|(_, pages)| pages).sum()
+            }
+            _ => 0,
+        };
+        self.waiting_old - after
+    }
+
+    /// That `pages` more wait under `commit`, or stopped waiting under it: counted under it, and among those not young.
+    fn count(&mut self, commit: u64, pages: u64, waits: bool) {
+        let old = if commit & YOUNG == 0 { pages } else { 0 };
+        if waits {
+            *self.queued_pages.entry(commit).or_default() += pages;
+            self.waiting_old += old;
+        } else {
+            let under = self.queued_pages.get_mut(&commit).expect("what stops waiting is counted");
+            *under -= pages;
+            if *under == 0 {
+                self.queued_pages.remove(&commit);
+            }
+            self.waiting_old -= old;
+        }
     }
 
     /// How many pages are free.
@@ -660,11 +688,7 @@ impl Space {
             if left {
                 self.queued.remove(&commit);
             }
-            let pages = self.queued_pages.get_mut(&commit).expect("what waited is counted");
-            *pages -= extents.iter().map(|&(_, pages)| pages).sum::<u64>();
-            if *pages == 0 {
-                self.queued_pages.remove(&commit);
-            }
+            self.count(commit, extents.iter().map(|&(_, pages)| pages).sum(), false);
             for extent in extents {
                 self.wait((commit, extent), false);
             }
@@ -751,11 +775,7 @@ impl Space {
                         self.queued.remove(&commit);
                     }
                     self.wait((commit, extent), false);
-                    let pages = self.queued_pages.get_mut(&commit).expect("what was queued is counted");
-                    *pages -= extent.1;
-                    if *pages == 0 {
-                        self.queued_pages.remove(&commit);
-                    }
+                    self.count(commit, extent.1, false);
                 }
                 Step::Released(commit, extents) => {
                     for &extent in &extents {
