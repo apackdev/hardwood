@@ -317,12 +317,28 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
         }
         if !each {
             let said = page[1] & EVERY_VALUE_HERE != 0;
+            // The header the leaf is written under, made beside it as it lies (W47): what settling it finds, where
+            // a change took a value elsewhere out, is found without changing it, by reading the same cells.
+            let lies = page.clone();
+            let leaf = Leaf::open(&lies).expect("a leaf");
+            let (here, read) = leaf.settled();
+            let first = rows.iter().position(|(_, value)| matches!(value, Value::There(..)));
+            assert_eq!(here, first.is_none(), "seed {seed}: whether every value is here");
+            assert_eq!(
+                read,
+                if said { 0 } else { first.map_or(rows.len(), |nth| nth + 1) },
+                "seed {seed}: what it reads"
+            );
+            let (header, sum) = leaf.headed_by(STAMP, said || took && here, hardwood_format::hash::crc32c);
             let mut changing = Changing::held(&mut page).expect("a leaf");
             if took {
                 settle(&mut changing, &rows, &mut outcomes);
             }
-            changing.finish(STAMP);
+            let finished = changing.finish(STAMP);
             assert_eq!(page, laid(&rows, size).expect("the rows fit"), "seed {seed}: finished after its changes");
+            assert_eq!(sum, finished, "seed {seed}: the sum of a header made beside its leaf");
+            assert_eq!(header, page[..16], "seed {seed}: a header made beside its leaf is the one finishing writes");
+            assert_eq!(lies[16..], page[16..], "seed {seed}: finishing a leaf changes its header alone");
             outcomes.settled += usize::from(!said && page[1] & EVERY_VALUE_HERE != 0);
         }
     }
@@ -485,15 +501,43 @@ fn a_leaf_is_settled_only_where_a_change_took_a_value_elsewhere_out() {
         assert!(!changing.took_elsewhere(), "round {round}");
         rows[nth].1 = value;
     }
+    assert_eq!(Leaf::open(&page).expect("a leaf").settled(), (false, 60), "its last value lies elsewhere");
     let bytes = bytes_of(&Value::Here(1, 5));
     let mut changing = Changing::held(&mut page).expect("a leaf");
     changing.put_over(59, &cell(&rows[59].0, &Value::Here(1, 5), prefix, limits, &bytes)).expect("it fits");
     rows[59].1 = Value::Here(1, 5);
     assert!(changing.took_elsewhere());
+    // Looked at where it lies, the leaf is found to have every value here by reading every cell, and is not changed.
+    assert_eq!(changing.leaf().settled(), (true, 60));
+    assert!(!changing.leaf().every_value_here());
     assert_eq!(changing.settle(), 60);
     assert_eq!(changing.settle(), 0, "settled, it says every value is here");
+    assert_eq!(changing.leaf().settled(), (true, 0), "a leaf that says so is read no cell of");
     changing.finish(STAMP);
     assert_eq!(page, laid(&rows, size).expect("they fit"));
+}
+
+/// A leaf one of whose cells is no cell is not found to have every value here, and is read up to that cell: what is
+/// not known to be here is not said to be.
+#[test]
+fn a_leaf_with_a_cell_that_is_none_is_not_settled_as_having_every_value_here() {
+    let size = 4096;
+    let rows: Vec<(Vec<u8>, Value)> =
+        (0..40u8).map(|n| (format!("k/{n:03}").into_bytes(), Value::Here(n, 20))).collect();
+    let mut page = laid(&rows, size).expect("they fit");
+    // Changed since it was laid so that it no longer says so, as a leaf a value elsewhere was taken out of.
+    page[1] &= !EVERY_VALUE_HERE;
+    assert_eq!(Leaf::open(&page).expect("a leaf").settled(), (true, 40));
+    // The first byte past the header that, set, leaves a leaf whose sixth cell is none and whose first five are cells.
+    let broken = (16..size)
+        .find_map(|at| {
+            let mut broken = page.clone();
+            broken[at] = 0xFF;
+            let leaf = Leaf::open(&broken).ok()?;
+            ((0..5).all(|nth| leaf.cell(nth).is_ok()) && leaf.cell(5).is_err()).then_some(broken)
+        })
+        .expect("a byte of a cell says how long it is");
+    assert_eq!(Leaf::open(&broken).expect("a leaf").settled(), (false, 6));
 }
 
 /// A leaf finished after a change took its last value elsewhere out and nothing settled it says too little, and a

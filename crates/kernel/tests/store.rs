@@ -358,6 +358,10 @@ fn a_run_of_pages_is_written_from_where_they_lie_as_it_would_be_joined() {
     assert_eq!(store.write_run(number(1), 2, &run).err(), Some(Error::NotAPage(3 * PAGE)));
     assert_eq!(store.write_run(number(1), 4, &run).err(), Some(Error::NotAPage(3 * PAGE)));
     assert_eq!(store.write_run(number(1), u64::MAX, &run).err(), Some(Error::NotAPage(3 * PAGE)));
+    // So many that their bytes, counted in a number that wraps, would come round to these.
+    let wraps = u64::MAX / PAGE as u64 + 4;
+    assert_eq!(wraps.wrapping_mul(PAGE as u64), 3 * PAGE as u64);
+    assert_eq!(store.write_run(number(1), wraps, &run).err(), Some(Error::NotAPage(3 * PAGE)));
     // Pages 3 to 5: the last was never given out. Page 0 is no tree's.
     assert_eq!(store.write_run(number(3), 3, &run).err(), Some(Error::NoSuchPage(number(3))));
     assert_eq!(store.write_run(number(0), 1, &run[..1]).err(), Some(Error::NoSuchPage(number(0))));

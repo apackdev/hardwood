@@ -172,8 +172,9 @@ pub fn check_by(page: &[u8], sum: impl Fn(u32, &[u8]) -> u32) -> Result<Header, 
 
 #[cfg(test)]
 mod tests {
-    use super::{Header, Kind, check, checksum, seal};
+    use super::{Header, Kind, check, checksum, seal, seal_beside_by};
     use crate::Malformed;
+    use crate::hash::crc32c;
     use crate::seq::Seq;
 
     /// A branch page of three entries that the ninth commit of the second epoch wrote, and four bytes after its
@@ -207,6 +208,30 @@ mod tests {
         assert_eq!(page, golden());
         assert_eq!(check(&page), Ok(header));
         assert_eq!(Header::read(&page), Ok(header));
+    }
+
+    /// A header sealed beside its page is the header the page sealed has, and the sum is the page's: whatever stood
+    /// where the header's sum goes, which is taken as zero, and of a page that is a header and nothing after it.
+    #[test]
+    fn a_header_sealed_beside_its_page_is_the_page_s_sealed() {
+        let whole = golden();
+        for stood in [[0; 4], [0xFF; 4], SUM.to_le_bytes()] {
+            let mut header: [u8; 16] = GOLDEN[..16].try_into().expect("sixteen of them");
+            header[4..8].copy_from_slice(&stood);
+            assert_eq!(seal_beside_by(&mut header, &GOLDEN[16..], crc32c), SUM);
+            assert_eq!(header, whole[..16]);
+        }
+        // Each byte of the header but its sum's, and each after it, is summed: one changed is another sum.
+        for bit in (0..GOLDEN.len() * 8).filter(|bit| !(4..8).contains(&(bit / 8))) {
+            let mut page = GOLDEN;
+            page[bit / 8] ^= 1 << (bit % 8);
+            let mut header: [u8; 16] = page[..16].try_into().expect("sixteen of them");
+            assert_ne!(seal_beside_by(&mut header, &page[16..], crc32c), SUM, "bit {bit}");
+        }
+        let mut alone: [u8; 16] = GOLDEN[..16].try_into().expect("sixteen of them");
+        let mut page = alone;
+        assert_eq!(seal_beside_by(&mut alone, &[], crc32c), seal(&mut page).expect("it is a header long"));
+        assert_eq!(alone, page);
     }
 
     #[test]
