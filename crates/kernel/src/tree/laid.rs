@@ -464,7 +464,8 @@ impl Buffer {
             Bound::Included(end) => self.find(end, ordered).map_or_else(|at| at, |at| at + 1),
             Bound::Excluded(end) => self.find(end, ordered).unwrap_or_else(|at| at),
         };
-        start..end.max(start)
+        // A start past its end is a range of no cell.
+        start..end
     }
 
     /// Its rows whose keys are in `range`, in order or backward, each given to `each` where it lies until `each`
@@ -486,7 +487,6 @@ impl Buffer {
         key.extend_from_slice(leaf.prefix());
         for nth in 0..within.len() {
             let at = if backward { within.end - 1 - nth } else { within.start + nth };
-            self.reads.one();
             let cell = leaf.cell(at).expect("its cells are cells");
             key.truncate(prefix);
             key.extend_from_slice(cell.key.here);
