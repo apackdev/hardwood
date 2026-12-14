@@ -329,7 +329,7 @@ impl<F: File> Db<F> {
                 self.as_rows += 1;
                 // The page is kept beside its entries where every separator is whole in it: what the branch is
                 // written over if its separators stand (W38).
-                let was = spills.is_empty().then(|| Was { page: Rc::clone(&bytes), keys: Rc::clone(&keys) });
+                let was = spills.is_empty().then(|| Rc::clone(&bytes));
                 self.note(changing, child, (spills, children));
                 Ok(Node::Branch(Rc::new(entries), Read { was, ..Read::of(child) }))
             }

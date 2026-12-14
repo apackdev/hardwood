@@ -352,9 +352,37 @@ impl<F: File> Db<F> {
             }
             Node::Branch(entries, from) => {
                 had.read.extend(from.pages.iter().map(|page| page.get()));
-                for (_, child) in entries.iter() {
-                    self.reached(child, level - 1, seq, had, live)?;
+                // A branch that has the page it was read from has that page's entries, each in its place (W38). Where
+                // the page is of a commit before, an entry that is a page still is the page that page names there,
+                // which names no page of this write: it is kept by being passed over here and not asked after by
+                // `leaves`, and only the entries the write read are gone into. A page the write spilled is stamped
+                // with the write's number and is asked after by nobody: what a branch read from one still has is
+                // kept as any page is. It is told by its stamp and not by what the write says it spilled, which a
+                // spill the system refused has already taken the page out of.
+                let stands = match (&from.was, from.pages.first()) {
+                    (Some(was), Some(page)) if page::Header::read(was).is_ok_and(|header| header.stamp != seq) => {
+                        Some(page.get())
+                    }
+                    _ => None,
+                };
+                // A build with checks finds it all again as it was found before, every entry gone into (`Db::left`).
+                #[cfg(debug_assertions)]
+                let stands = stands.filter(|_| !had.every_entry);
+                let Some(page) = stands else {
+                    for (_, child) in entries.iter() {
+                        self.reached(child, level - 1, seq, had, live)?;
+                    }
+                    return Ok(());
+                };
+                let mut read = Vec::new();
+                for (at, (_, child)) in entries.iter().enumerate() {
+                    if !matches!(child, Node::Page(under) if under.child.stamp != seq) {
+                        read.push(at as u16);
+                        self.reached(child, level - 1, seq, had, live)?;
+                    }
                 }
+                let before = had.stands.insert(page, read);
+                debug_assert!(before.is_none(), "page {page} is the page of two branches in memory");
             }
         }
         Ok(())
@@ -409,6 +437,7 @@ impl<F: File> Db<F> {
     /// the page is read for it otherwise. In a build with checks the page is read either way, and the two held equal.
     fn leaves(&mut self, child: &Child, level: u8, had: &Had, noted: &Noted, left: &mut Left) -> Result<(), Error> {
         let page = child.page.get();
+        self.asked_after += 1;
         if had.keeps(page) {
             return Ok(());
         }
@@ -420,12 +449,24 @@ impl<F: File> Db<F> {
         // write's own pages are not noted, and what was noted building is cleared where a write begins. Matched on the
         // whole child all the same, so that a note can never stand for another version of its page.
         let found = noted.get(&page).or_else(|| self.noted_building.get(&page)).filter(|(named, _)| named == child);
-        let (spills, children) = match found.cloned() {
-            Some((_, parts)) => {
+        // Of a branch that stands in memory over this page, only the children the write read are asked after: the
+        // rest the write has as this page names them (W38b). Of any other page read, every child is.
+        let stands = had.stands.get(&page);
+        let asked = |children: &[Child]| -> Vec<Child> {
+            match stands {
+                Some(read) => read.iter().map(|at| children[usize::from(*at)]).collect(),
+                None => children.to_vec(),
+            }
+        };
+        #[cfg(debug_assertions)]
+        let noted_whole = found.map(|(_, parts)| parts.clone());
+        let (spills, children) = match found.map(|(_, (spills, children))| (spills.clone(), asked(children))) {
+            Some(parts) => {
                 #[cfg(debug_assertions)]
                 {
                     self.left_read.0 += 1;
-                    assert_eq!(self.parts(child, level)?, parts, "what was noted of page {page} is what it names");
+                    let named = self.parts(child, level)?;
+                    assert_eq!(Some(named), noted_whole, "what was noted of page {page} is what it names");
                 }
                 parts
             }
@@ -434,7 +475,8 @@ impl<F: File> Db<F> {
                 {
                     self.left_read.1 += 1;
                 }
-                self.parts(child, level)?
+                let (spills, children) = self.parts(child, level)?;
+                (spills, asked(&children))
             }
         };
         // Born after every checkpoint held, it is in no checkpoint's tree: young. A planted page is stamped before the
@@ -462,12 +504,42 @@ impl<F: File> Db<F> {
     /// Everything a write stops using of the commit it began from, the catalog as the write leaves it being
     /// `catalog`: the pages, and the subtrees that went whole.
     fn left(&mut self, write: &Write, catalog: &Node, rests: &BTreeMap<u64, Spill>) -> Result<Left, Error> {
+        let left = self.left_by(write, catalog, rests, false)?;
+        // A build with checks finds it again as it was found before a branch that has its page was passed over
+        // (W38b), every entry of every branch gone into and every child of every page read asked after, and holds
+        // the two to be the same pages in the same order. What the second finding counts is not counted, and where
+        // the system refuses it a page, nothing is held.
+        #[cfg(debug_assertions)]
+        {
+            let counted = (self.asked_after, self.left_read, self.reached_laid, self.cells_read);
+            let every = self.left_by(write, catalog, rests, true);
+            (self.asked_after, self.left_read, self.reached_laid, self.cells_read) = counted;
+            if let Ok(every) = every {
+                assert_eq!(left, every, "what a commit stops using is what it is with every entry gone into");
+            }
+        }
+        Ok(left)
+    }
+
+    /// [`Db::left`], with every entry of every branch gone into if `every_entry`: as it was found before W38b.
+    fn left_by(
+        &mut self,
+        write: &Write,
+        catalog: &Node,
+        rests: &BTreeMap<u64, Spill>,
+        every_entry: bool,
+    ) -> Result<Left, Error> {
         let before = self.commits[self.commits.len() - 1];
         let mut had = Had {
             read: write.read.iter().copied().collect(),
             spilled: write.spilled.iter().copied().collect(),
             ..Had::default()
         };
+        #[cfg(debug_assertions)]
+        {
+            had.every_entry = every_entry;
+        }
+        let _ = every_entry;
         let mut left = Left::default();
         for tree in write.trees.values().flatten() {
             if let Some(root) = &tree.root {
@@ -917,11 +989,11 @@ impl<F: File> Db<F> {
     /// hundred children one of which changed, laying it again entry by entry was a ninth of a large write's time.
     /// Nothing, where it is not such a branch, and [`Db::write_branches`] writes it.
     ///
-    /// It is such a branch where its page was kept as it was read ([`Read::was`]: no separator of it goes on
-    /// elsewhere), every entry is under a separator read from that page, they are all of the page's and in its
-    /// order, the first is the fence the branch is written under, each came to one page, and the summary is as wide
-    /// as the page has it. The page a writer lays for those separators is then the page read, but for the children:
-    /// a build with checks lays it as well, and holds the two equal.
+    /// It is such a branch where it has the page it was read from still ([`Read::was`]: its entries are the page's,
+    /// and none of its separators goes on elsewhere) and is written under the fence it had, its first separator.
+    /// `below` is what its entries came to, one page each, which whoever calls this has seen to. The page a writer
+    /// lays for those separators is then the page read, but for the children: a build with checks lays it as well,
+    /// and holds the two equal.
     fn written_over(
         &mut self,
         entries: &[(Sep, Node)],
@@ -931,28 +1003,11 @@ impl<F: File> Db<F> {
         seq: Seq,
         layout: Layout,
     ) -> Result<Option<Under>, Error> {
-        let Some(Was { page: was, keys }) = &read.was else { return Ok(None) };
-        let wide = layout.summary();
-        let stands = below.len() == entries.len()
-            && was.len() == self.store.page_size()
-            && Branch::open(was).is_ok_and(|branch| branch.len() == entries.len() && branch.summary() == wide)
-            && entries.first().is_some_and(|(first, _)| first.as_slice() == fence)
-            && entries
-                .iter()
-                .try_fold(0, |from, (separator, _)| match separator {
-                    Sep::Read(buffer, begins, ends) if Rc::ptr_eq(buffer, keys) && *begins == from => Some(*ends),
-                    _ => None,
-                })
-                .is_some_and(|ends| ends as usize == keys.len())
-            // What each child was written under is the separator its entry has, and the first the fence: the very
-            // bytes, where a page not changed or a leaf held as its page was written under what it was given.
-            && entries.iter().zip(below).enumerate().all(|(at, ((separator, _), (under, _)))| {
-                let (separator, under): (&[u8], &[u8]) = (if at == 0 { fence } else { separator }, under);
-                core::ptr::eq(separator, under) || separator == under
-            });
-        if !stands {
+        let Some(was) = &read.was else { return Ok(None) };
+        if entries.first().is_none_or(|(first, _)| first.as_slice() != fence) {
             return Ok(None);
         }
+        let wide = layout.summary();
         if self.plan.counting && !self.plan.whole {
             #[cfg(debug_assertions)]
             {
@@ -976,9 +1031,12 @@ impl<F: File> Db<F> {
             branch::write_over(&mut page, seq, under, |before, input| file.crc32c(before, input))
         }
         .map_err(Error::NotTheTree)?;
+        // Each child was written under the separator its entry has, the first under the fence: a node written as one
+        // page is under the fence it was given. So the writer, given what was written, lays this page.
         #[cfg(debug_assertions)]
         {
             let size = self.store.page_size();
+            assert_eq!(below.len(), entries.len(), "each entry of a branch written over came to one page");
             let cuts = branch_cuts(below.len(), |at| below[at].0.as_ref(), wide, size, false);
             assert_eq!(cuts.len(), 1, "a branch written over its separators is one page as a writer cuts it");
             let (from, to, prefix) = cuts[0];
@@ -1171,7 +1229,7 @@ impl<F: File> Db<F> {
     /// What is joined is one node, read from the pages of both. Nothing a read can see is changed: the rows
     /// are the same rows under the same branch, and the separator that was between them is gone with the entry.
     fn settle(&mut self, node: &mut Node, level: u8, wide: usize, last: bool) -> Result<(), Error> {
-        let Node::Branch(entries, _) = node else { return Ok(()) };
+        let Node::Branch(entries, read) = node else { return Ok(()) };
         let size = self.store.page_size();
         let is_small = |child: &Node| (1..size / 2).contains(&weight(child, size, wide));
         // Only what is in memory is joined: a branch all of whose children are pages has nothing small in it
@@ -1249,6 +1307,8 @@ impl<F: File> Db<F> {
             let [one, other] = both;
             (entries[into].1, entries[from].1) = (one, other);
             let (separator, joined) = entries.remove(from);
+            // The branch has an entry fewer than its page, and is not that page written over (W38).
+            read.was = None;
             let begins = entries[into].0.clone();
             // Kept in every build: whether the next join gives back the pages read is weighed by it.
             let met_now;
@@ -1312,6 +1372,8 @@ impl<F: File> Db<F> {
                         first.0 = separator;
                     }
                     Rc::make_mut(under).append(more);
+                    // It has the other's entries with its own, and is no page written over (W38).
+                    read.was = None;
                     // Where the two met is recorded by a key the joined branch has before anything settles: its first
                     // written entry's, which the separator is where that entry was the first. A branch's first entry
                     // keeps the key it was written with, which may be below the separator its parent holds for it.

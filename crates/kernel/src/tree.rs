@@ -594,24 +594,12 @@ struct Read {
     /// Of a node others were joined to, each in order: where it began, as its parent's separator had it, and its
     /// entry's interval, none if it came to cover keys another covered. The node's own interval is then none.
     parts: Vec<(Bytes, Option<Seq>)>,
-    /// Of a branch: the page it was read from, where none of its separators goes on elsewhere. Written again over
-    /// those separators, each leading to one page still, the branch is that page with what it says of its children
-    /// written over (W38): [`Db::written_over`].
-    was: Option<Was>,
-}
-
-/// A branch's page as it was read, and the buffer its separators were read into, each whole and one after another:
-/// an entry under a separator that lies in this buffer is an entry of this page.
-#[derive(Clone)]
-struct Was {
-    page: Rc<[u8]>,
-    keys: Rc<Vec<u8>>,
-}
-
-impl core::fmt::Debug for Was {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "a page of {} bytes", self.page.len())
-    }
+    /// Of a branch: the page it was read from, while its entries are that page's, each in its place, and none of its
+    /// separators goes on elsewhere. Written again with each entry leading to one page still, the branch is this
+    /// page with what it says of its children written over (W38): [`Db::written_over`]. Whatever takes an entry
+    /// from a branch in memory or gives it one lets go of the page: a range cut out of it, and a join, of the branch
+    /// an entry is taken from and of the branch that is given another's entries.
+    was: Option<Rc<[u8]>>,
 }
 
 /// Whether two runs of keys, each from its separator to where the next begins, none for the last, have a key in
@@ -1100,6 +1088,8 @@ pub struct Db<F: File> {
     leaf_walks: (u64, u64),
     /// [`Db::entries_laid`].
     entries_laid: u64,
+    /// [`Db::asked_after`].
+    asked_after: u64,
     /// How many of its commits began the space's chain again, writing it whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     begun_again: u64,
@@ -1207,6 +1197,15 @@ struct Had {
     runs: BTreeMap<u64, u64>,
     /// The pages the write spilled.
     spilled: BTreeSet<u64>,
+    /// Of each branch in memory that has still the page it was read from (W38), a page of a commit before: which
+    /// of its entries the write read, by where each is in the page, in order. Every other entry of it is the page
+    /// its own page names there, which the write has as it was: none of those is among [`Had::kept`], and none is
+    /// asked after (W38b).
+    stands: BTreeMap<u64, Vec<u16>>,
+    /// In a build with checks: that every entry of every branch is gone into, as before W38b, to hold what is found
+    /// so to what is found by passing over ([`Db::left`]).
+    #[cfg(debug_assertions)]
+    every_entry: bool,
 }
 
 impl Had {
@@ -1219,7 +1218,7 @@ impl Had {
 
 /// What a commit stops using of the commit before it: pages, and subtrees that went whole, each the root as
 /// its parent said it and its level.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq)]
 struct Left {
     freed: Vec<Extent>,
     /// Of the pages it frees, those born after every checkpoint held: young.
@@ -1536,6 +1535,7 @@ impl<F: File> Db<F> {
             #[cfg(debug_assertions)]
             leaf_walks: (0, 0),
             entries_laid: 0,
+            asked_after: 0,
             #[cfg(debug_assertions)]
             begun_again: 0,
             #[cfg(debug_assertions)]
@@ -1652,6 +1652,14 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn entries_laid(&self) -> u64 {
         self.entries_laid
+    }
+
+    /// How many pages of the commits before them the commits of this store have asked after, since it was opened, to
+    /// find what they stop using: whether the write still has the page, read it to write it again, or let it go with
+    /// everything under it. Each page a write read is asked after, and of a page read each child.
+    #[must_use]
+    pub fn asked_after(&self) -> u64 {
+        self.asked_after
     }
 
     /// What it has cost since it was made or opened, of what the file it writes does not say: for a check that each is
@@ -3057,6 +3065,64 @@ mod tests {
             (0..2000_u32).map(u32::to_be_bytes).filter(|key| key[..] >= separator[..] && key[..] < under[1].0[..]);
         let all = (Bound::Unbounded, Bound::Unbounded);
         assert_eq!(db.count(At::Newest, b"t", &all), Ok(held.count() as u64));
+    }
+
+    /// A root of one entry gives way to what is under it, though it has the page it was read from and its entry came
+    /// to one page: it is not that page written over (W38). No commit writes a root of one entry, so one is made
+    /// here by hand, over a tree's own root, with the page a writer lays for it: what a file made elsewhere could
+    /// hold.
+    #[test]
+    #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
+    fn a_root_of_one_entry_that_has_its_page_gives_way_and_is_not_written_over() {
+        let (mut db, _) = three_levels();
+        let newest = db.commits[db.commits.len() - 1];
+        let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        let Some(Node::Page(under)) = &tree.root else { panic!("a tree committed is a page") };
+        let wide = tree.layout.summary();
+        let mut page = vec![0; 4096];
+        let mut writer = branch::Writer::new(&mut page, under.child.stamp, &[], wide as u8).expect("it is begun");
+        let entry = branch::Entry { key: Part::whole(&[]), child: under.child, summary: &under.summary[..wide] };
+        writer.push(&entry).expect("a page holds one entry");
+        writer.finish();
+        db.begin().expect("it begins");
+        assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+        let write = db.write.as_mut().expect("a write is open");
+        let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
+        let root = held.root.take().expect("it has a root");
+        assert!(matches!(&root, Node::Branch(_, read) if read.was.is_some()), "the root read has its page");
+        let over = Read { was: Some(page.into()), ..Read::default() };
+        held.root = Some(Node::Branch(Rc::new(vec![(Sep::from(&[][..]), root)]), over));
+        held.height += 1;
+        let laid = db.entries_laid();
+        db.commit().expect("it is committed");
+        assert_eq!(db.entries_laid(), laid, "and what it gave way to was written over its separators");
+        let newest = db.commits[db.commits.len() - 1];
+        let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        assert_eq!(after.height, tree.height, "the root of one gave way to the root under it");
+        assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
+        let all = (Bound::Unbounded, Bound::Unbounded);
+        assert_eq!(db.count(At::Newest, b"t", &all), Ok(2000));
+    }
+
+    /// An entry of a branch that has its page, and is a page stamped by the write itself, is reached as a page the
+    /// write spilled is, and not passed over as one the branch's page names (W38b). No write comes to have one: a
+    /// page of a commit before names none of the write's, and a spill leaves no branch in memory. So one is made
+    /// here by hand, of a page that is not the write's: the commit reads it as the write's own, finds it is not,
+    /// and refuses.
+    #[test]
+    #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
+    fn a_page_of_the_write_s_own_under_a_branch_that_has_its_page_is_reached_as_the_write_s_own() {
+        let (mut db, _) = three_levels();
+        db.begin().expect("it begins");
+        assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+        let write = db.write.as_mut().expect("a write is open");
+        let seq = write.seq;
+        let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
+        let Some(Node::Branch(entries, read)) = held.root.as_mut() else { panic!("the root was read") };
+        assert!(read.was.is_some(), "the root read has its page");
+        let Some((_, Node::Page(last))) = Rc::make_mut(entries).last_mut() else { panic!("the last was not read") };
+        last.child.stamp = seq;
+        assert!(db.commit().is_err(), "a page that is not the write's was taken for a page the root's page names");
     }
 
     /// A root that gives way to its first child, which the write changed below, writes again what it changed and no
