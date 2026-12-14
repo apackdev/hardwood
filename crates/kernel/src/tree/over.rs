@@ -18,7 +18,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::cells::Past;
 use super::*;
-use alloc::boxed::Box;
 use core::cell::Cell;
 use core::hint;
 
@@ -62,7 +61,11 @@ pub(super) struct Over {
     /// has (W41). A key is looked for among these, and a separator is read where it lies once, by the first
     /// search that comes to it. A write's bound counts a branch in memory as a page whatever it is held as, and
     /// counts none of this.
-    numbers: Box<[Cell<u64>]>,
+    ///
+    /// They are of the page, which no copy of the branch changes: a copy, which the first change under the branch
+    /// after a savepoint makes, shares them by a count of references, asks for none and copies none, and a number
+    /// a search under one copy made is there for a search under any.
+    numbers: Rc<[Cell<u64>]>,
 }
 
 impl Over {
