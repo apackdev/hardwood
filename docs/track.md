@@ -1815,6 +1815,84 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
 
+**W46. While nothing is leased, what a commit says is free is what is free (2026-12-14, by the measurer).** From
+the profile of W41 and W42: making free what waits under a commit is 7.4 parts in 100 of a step by samples, 3.8
+of a reply as the app writes one and 2.0 of a reply appended to, and taking the runs a commit writes in is 1.9 of
+a step. The space kept the free extents in three ordered maps of some 44,000 entries each at the full shape: by
+where they are, by how long, and as a commit says them (`told`), which is what is free and what is held out for a
+lease, joined. With no lease nothing is held out, and the third was the first, extent for extent, kept and
+looked at beside it at every give and take.
+
+**The piece.** `told` is kept only while something is leased. It is made of what is free when a lease begins,
+let go when the last ends, and made again where a write gone back from had ended one. While it is not kept, a
+give says of what it joined what the join found, and a take of the extent it took from; what reads what a
+commit says reads what is free. The check the space makes of itself now holds `told`, where it is kept, to what
+is free and what is held out, joined, and to nothing where it is not. With it, in the same file: what undoes a
+write's changes of the space is kept in room the space has from the write before, up to 4,096 changes, and a
+change is forty bytes where it was 104 (what was said, four ordered sets, is kept elsewhere).
+
+**Counted.** `space.rs`, `what_a_commit_says_is_free_is_looked_at_apart_only_while_something_is_leased`: a give
+looks at 2 extents where 4, a take at 1 where 2, the largest taken at 2 where 3; with a lease, as they were.
+`counted.rs`, `what_undoes_a_write_s_changes_of_the_space_is_kept_in_room_the_space_has`: a mark of eight hundred
+changes asked for 106,496 bytes at once, every mark; after the first it asks for under 1,024, kept or gone back
+from, and the mark after one of more than 4,096 changes asks again.
+
+**Written before it was timed** (`f4c4d968`), against W45, cycles fewer in 100, and read (four sides by turns:
+W43, W45, this, and a trial over W45; `ab-vyzk`, the machine at a load of 6 to 7 of 10 cores):
+
+| | Written | Read, cycles | Read, instructions | Read, the clock |
+| --- | --- | --- | --- | --- |
+| A step | 2 to 4 | 1.9 | 1.3 | 1.4 faster by whole rounds; 0.3 pair by pair, give or take 0.4 |
+| A reply as the app writes one | 0.7 to 1.5 | 1.2 | 1.2 | 2.9 faster pair by pair, give or take 0.5 |
+| A reply appended to | 0.3 to 1 | -1.1 | 1.0 | 3.1 slower pair by pair; 1.2 by whole replies |
+
+The load ran 1.1 fewer instructions and 1.5 fewer cycles. The app's reply is as written. A step is a hair under:
+I took `told` for four in ten of what a give does to the three maps, by counting lookups and changes, and it is
+1.3 in 100 of a step's instructions and 1.9 of its cycles. I counted a lookup or a change of one map as
+alike to one of another, and have not counted which map's the misses are. A reply appended to reads 1.1 more cycles on 1.0 fewer instructions. Two sides of one code differ on that row by 0.4
+and 1.2 in the two runs of this day, so it is not told from nothing, and nothing of what it runs was made
+longer.
+
+**Mutants by hand, with checks**, thirty-two: of when `told` is kept and what reads it; of what a give and each
+take say with no lease; of the three places it is made, let go and made again; of the room kept. Thirty failed a
+case as the cases were first written, six of them the count case alone. Run again with that case left out, five
+of the six fail the cases that hold the space to its pages and a database to its accounts; the sixth, `told`
+kept with no lease, is the kernel as it was, and only a count tells it. Two lived:
+
+- *A take of no pages says the extent it is of is cut*: it says the extent is no longer one and then that it
+  is, which is no change. The guard was a line no case could tell from its absence, and is gone.
+- *Room for any number of changes is kept*: no case had a write longer than the bound. The count case now has
+  one, and the mark after it asks for room again.
+
+**W45 read again in the same run**, against W43: 1.0, 2.6 and 0.4 fewer cycles for a step, the app's reply and a
+reply appended to (0.9, 2.4 and 1.2 the first time), on 0.4, 3.5 and -0.2 fewer instructions. The reply it is
+for holds. A step reads one in a hundred fewer both times, which I did not write and have not found the reason
+for; a reply appended to is within what two sides differ by.
+
+**The trial of a page believed as written, with 256 pages kept where 4,096** (`scratch/trial-kept-as-laid`,
+written before in its commit: a step no slower than W45, a reply appended to keeping 3 to 5 of its 4.8).
+Read against W45: a step 1.2 more cycles on 1.2 fewer instructions, the app's reply 0.1 more, a reply appended
+to 0.1 more. Both missed. A step's loss halves and does not go: it is not the pool alone, and I have not
+counted what the rest is. A reply's gain goes altogether: a reply flush lays more pages than 256, so what it
+reads back at the next flush was already pushed out. What the trial is worth to a reply is what it keeps of a
+whole flush, and to a step it is so far a loss.
+
+**The door's profile beside LMDB's, of the two replies** (W41 and W42, by samples; LMDB as elmdb opens it, pages
+of 16 KiB):
+
+| Of a flush of a reply appended to | The door | LMDB |
+| --- | --- | --- |
+| The time, at the gate's reading | 18.2 ms | 11.3 ms |
+| In the system's write | 12 in 100 (2.2 ms) | 54 in 100 (6.1 ms) |
+| Gets | 21 (3.8 ms), 45 in 100 of it reading a page back and summing it | 24 (2.7 ms) |
+| Puts | 25 (4.6 ms) | 17 (1.9 ms) |
+| The commit, but the write | 41 (7.4 ms) | about 1 (0.15 ms) |
+
+The door asks less of the system than LMDB does, a third of it, at pages a quarter the size. What it is behind
+by is work in the process, and most of that is the commit: a leaf a write changed is copied into memory, laid
+again as a page, summed and written, and read back and summed by the next write, where LMDB changes its copy of
+the page and writes it. A get apart from reading a page back is faster than LMDB's.
+
 **W45. A scan inside a write walks a leaf the write has changed where it lies (2026-12-14, by the measurer).** From
 the profile of W41 and W42: a reply as the app writes one scans inside its write at every flush, a few rows of a
 tree it has just put rows into, and 2.8 parts in 100 of that reply by samples were under turning a changed leaf
