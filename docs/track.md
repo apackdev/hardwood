@@ -3576,6 +3576,45 @@ copied a leaf; R16's bytes would take that away for a reader that holds its comm
 each run's first key from its first entry. `cost.keys-in-one-descent` is declared and its check is its
 reviewer's.
 
+## Telling one build from another in time
+
+By the measurer, 2026-12-13. A count says what a piece took away. Whether a write is faster for it is a reading in
+time, and three ways of taking one on a hosted runner were tried before one could be read.
+
+**Whole rows in turns: not a reading.** Run 49102882241 ran the rows build after build, the same build more than
+once. The same binary read 9 to 65 in a hundred apart between its own turns, and three of the six predictions
+written for it missed. So W13, W27 and W28 are held by their counts, and their records' "in time: not read" stands:
+nothing of that run says they are faster or slower.
+
+**Pairs, one side loaded after the other: caught by its floor.** `hardwood-measure paired` (#444) has each thing of
+a row done by one build and then the other and reads the median of the ratios, and reads a build against itself
+first, the floor. Its first run, 49123053040, read a build against itself at a median of 0.4644 on the step, the
+halves 0.3991 and 0.5317, 549 of 960 pairs beyond 2 or a half, a pair saying 0.238 of the next. **Why:** the first
+side was loaded and warmed and then lay idle some thirty minutes while the second loaded, and the system had taken
+its pages back. **Written and missed:** five minutes a pair of sides was written; it was 62, nearly all of it
+loading, and the run was stopped at 180 minutes with one row done. Nothing of it is read.
+
+**Four sides at once.** Every side loads at the same time and a round of the row's things is done by all and not
+kept before any pair is. A second design, three sides of the build read from and one of the other, was not run: the
+reviewer found that the one build's program is then in three processes and the other's in one, which a build
+against itself cannot see. As it stands: two sides of each build in a ring, a1 a2 b2 b1; a thing is done along
+the ring from one of the four, either way round; the three pairs that ran one straight after the other are kept.
+Of eight things each of the four pairs is kept six times, three with either side first. Each build's two sides are
+a floor, and each of one build's with one of the other's is read.
+
+**What is read as another build.** A floor passes its gate where its median is within three errors of one, each half
+within three of a half's, and its orders within three errors of their difference of each other; the error of a
+median of n pairs is 1.2533 s / sqrt(n), s the spread written, 0.15, or by blocks of 20 where a pair says over
+0.2 of the next. The other build is read past a floor only where the medians differ by more than three errors of
+their difference, each reading's error by its own spread or the one written, whichever is wider. **A verdict that
+was no test, found by the reviewer:** the first rule read a build as another where its median lay outside the
+floor's median and halves. A build that is the same build lies outside those three 61 times in a hundred, and
+outside two floors' six 30 times. By the rule as it stands the same build is read as another 3 times in a
+thousand. At 960 pairs a floor and 1,920 read, a build is told from another past 2.2 in a hundred.
+
+**What it cannot see** is said at the head of `crates/measure/src/bin/hardwood-measure/paired.rs`: each side's
+files are its own, and a pair's place in the line of four is balanced and not read.
+
 ## The step's budget
 
 `speed.step-and-reply` holds only if a step with nothing synced is faster than LMDB's at the median, and LMDB's is
