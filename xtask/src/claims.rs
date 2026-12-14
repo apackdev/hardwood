@@ -377,6 +377,15 @@ const CLAIMS: &[Claim] = &[
         "Every on-disk encoding has golden bytes, and a changed byte without a version change fails.",
         &[by(1, Sim)],
     ),
+    // W29 (track.md): a commit asks a leaf that says every value of it is here for none elsewhere.
+    claim(
+        "format.a-leaf-says-every-value-here",
+        "A leaf's header says every value of it lies in its cell exactly when none lies elsewhere. A leaf the writer \
+         lays says so exactly, an empty one included; a page that says it while a value lies elsewhere is refused \
+         at that cell by every read of a cell, and one that does not say it while none does is refused where the \
+         whole page is believed. No other bit of that byte is a leaf's, and no bit of it another kind of page's.",
+        &[by(5, Sim)],
+    ),
     // The commit protocol.
     claim(
         "replay.equals-live",

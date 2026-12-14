@@ -698,12 +698,15 @@ impl<F: File> Db<F> {
             into.push((Fence::Borrowed(fence), Self::counted(self.place(1)?, seq)));
             return Ok(());
         }
+        // What settling the page reads, where a change took a value elsewhere out of it (W29), is counted with the rest.
+        let was_written = buffer.reads();
         let (page, checksum) = if self.plan.counting {
             buffer.with_placed(&keys, &placed, seq, hardwood_format::hash::crc32c)
         } else {
             let file = self.store.file();
             buffer.with_placed(&keys, &placed, seq, |before, input| file.crc32c(before, input))
         };
+        self.count_cells(buffer.reads() - was_written);
         if cfg!(debug_assertions) {
             let rows = buffer.rows_placed(&placed);
             let cuts = leaf_cuts(rows.len(), |at| &rows[at], size, last);
