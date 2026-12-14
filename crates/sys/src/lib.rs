@@ -204,7 +204,7 @@ impl system::File for Handle {
         if !within && let Some(past) = Fault::past_the_end(at, len, self.len()) {
             return Err(past);
         }
-        os::write_parts_at(&self.file, parts, at).map_err(|error| fault(&error))
+        os::write_parts_at(&self.file, parts, at).map(|_| ()).map_err(|error| fault(&error))
     }
 
     fn grow(&mut self, len: u64) -> Result<(), Fault> {

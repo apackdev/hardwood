@@ -34,8 +34,9 @@ pub(crate) fn write_at(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
 const PARTS_A_CALL: usize = 64;
 
 /// Write `parts` one after another at `at`, each from where it lies: `pwritev`, a call for every
-/// [`PARTS_A_CALL`] of them (W43).
-pub(crate) fn write_parts_at(file: &File, parts: &[&[u8]], at: u64) -> io::Result<()> {
+/// [`PARTS_A_CALL`] of them (W43). It says how many of its calls did not write all they were given and were made
+/// good part by part, which is none where nothing went wrong.
+pub(crate) fn write_parts_at(file: &File, parts: &[&[u8]], at: u64) -> io::Result<usize> {
     write_parts_by(file, parts, at, |given, at| {
         // SAFETY: the descriptor is open for as long as `file` is borrowed; `given` says where each of the parts
         // lies and how long it is, each a slice borrowed until this returns, and the call writes to none of them.
@@ -52,7 +53,8 @@ fn write_parts_by(
     parts: &[&[u8]],
     mut at: u64,
     gathered: impl Fn(&[libc::iovec], libc::off_t) -> isize,
-) -> io::Result<()> {
+) -> io::Result<usize> {
+    let mut made_good = 0;
     let mut given = [libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 }; PARTS_A_CALL];
     for some in parts.chunks(PARTS_A_CALL) {
         for (given, part) in given.iter_mut().zip(some) {
@@ -61,6 +63,7 @@ fn write_parts_by(
         let whole: usize = some.iter().map(|part| part.len()).sum();
         let place = libc::off_t::try_from(at).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         if usize::try_from(gathered(&given[..some.len()], place)).ok() != Some(whole) {
+            made_good += 1;
             let mut at = at;
             for part in some {
                 file.write_all_at(part, at)?;
@@ -69,7 +72,7 @@ fn write_parts_by(
         }
         at += whole as u64;
     }
-    Ok(())
+    Ok(made_good)
 }
 
 /// Give back the room of `len` bytes at `at`, the file as long as it was: `fallocate` punching a hole.
@@ -485,11 +488,11 @@ mod tests {
         let (dir, file) = filled("joined", joined.len() + 40);
         let lie: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         assert!(lie.len() > 2 * PARTS_A_CALL && !lie.len().is_multiple_of(PARTS_A_CALL));
-        write_parts_at(&file, &lie, 7).expect("written");
+        assert_eq!(write_parts_at(&file, &lie, 7).ok(), Some(0), "each call wrote all it was given");
         let expected = [&[0xee; 7][..], &joined, &[0xee; 33][..]].concat();
         assert!(whole(&file) == expected, "the parts, joined, at their place and nowhere else");
         // And none at all, which writes nothing.
-        write_parts_at(&file, &[], 3).expect("nothing to write");
+        assert_eq!(write_parts_at(&file, &[], 3).ok(), Some(0), "nothing to write");
         assert!(whole(&file) == expected);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -524,13 +527,13 @@ mod tests {
         for (name, call) in calls {
             let (dir, file) = filled("short", joined.len() + 40);
             let asked = Cell::new(Vec::new());
-            write_parts_by(&file, &lie, 7, |given, at| {
+            let made_good = write_parts_by(&file, &lie, 7, |given, at| {
                 let mut so_far = asked.take();
                 so_far.push((given.len(), sum(given), at));
                 asked.set(so_far);
                 call((&file, given, at))
-            })
-            .expect("written");
+            });
+            assert_eq!(made_good.ok(), Some(if name == "nothing, said whole" { 0 } else { 3 }), "{name}");
             let mut at = 7;
             let expected: Vec<(usize, usize, libc::off_t)> = parts
                 .chunks(PARTS_A_CALL)
