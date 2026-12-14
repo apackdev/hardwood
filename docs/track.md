@@ -1842,7 +1842,7 @@ of a reply appended to; parts in 100 of each, a function with all under it):
 | The journal's record (`append_commit`) | 4.8 | 9.1 | 4.2 |
 | `Space::release_young` | 8.0 | 3.1 | 2.0 |
 | A page read from the file (`Store::page`) | 13.0 | 11.0 | 10.2 |
-| of which for a get of a leaf the write has not loaded | 8.7 | 6.9 | 9.8 |
+| of which under a get, of pages the write has not loaded | 8.7 | 6.9 | 9.8 |
 | A get | 12.9 | 15.9 | 23.8 |
 | A put | 18.3 | 18.9 | 27.0 |
 | `load_given` | 8.1 | 8.5 | 4.8 |
@@ -1857,11 +1857,12 @@ of a reply appended to; parts in 100 of each, a function with all under it):
   pieces follow from it: the first bytes of a separator compared where the look is, with no call; and a write
   that remembers the leaf its last key was in and the keys that bound it, so that a key between them goes down
   no branch.
-- **A get inside a write copies the leaf it reads.** A leaf the write has not loaded is read whole out of the
+- **A get inside a write copies the pages it reads.** A page the write has not loaded is read whole out of the
   file for a get (`Db::believed` under `get_on_page_with`): 8.7 parts of a step, 6.9 and 9.8 of the replies; of
-  it a third to a half the copy, 15 to 21 in 100 the sum, 13 to 20 the zeroing #452 takes out. A leaf the commit
-  before wrote has a new number, so it is never among the pages kept. Not reading back what the store wrote is
-  W26's second part, the owner's to decide (plan.md).
+  it a third to a half the copy, 15 to 21 in 100 the sum, 13 to 20 the zeroing #452 takes out. A page the commit
+  before wrote has a new number, so it is not among the pages kept until it is read once. Not reading back what
+  the store wrote is W26's second part, the owner's to decide (plan.md). How many of these reads are of pages
+  the commit before wrote, and how many of pages pushed out of what is kept, is not counted yet.
 - **`release_young` is 8.0 parts of a step after the runs piece**, `Space::give` 7.6 under it.
 - **The trace's own work is in the step**: 2.6 parts are `elmdb_v2::packed`, the harness compressing a value
   inside what is timed, on both stores' sides alike.
