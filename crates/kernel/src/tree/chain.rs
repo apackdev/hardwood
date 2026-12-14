@@ -472,7 +472,7 @@ impl<F: File> Db<F> {
         &mut self,
         seq: Seq,
         number: u64,
-        pages: &mut BTreeMap<u64, Vec<u8>>,
+        pages: &mut BTreeMap<u64, alloc::rc::Rc<[u8]>>,
     ) -> Result<(Spill, Said), Error> {
         let said = self.said.take();
         let written = self.write_space_after(seq, number, said.as_ref(), pages);
@@ -491,7 +491,7 @@ impl<F: File> Db<F> {
         seq: Seq,
         number: u64,
         said: Option<&Said>,
-        pages: &mut BTreeMap<u64, Vec<u8>>,
+        pages: &mut BTreeMap<u64, alloc::rc::Rc<[u8]>>,
     ) -> Result<(Spill, Said), Error> {
         let size = self.store.page_size();
         // The chain is begun again once its pages after its whole are as many as the whole was when it began.
@@ -591,7 +591,7 @@ impl<F: File> Db<F> {
             let checksum = space::write_by(&mut bytes, seq, chain.last().copied(), &part, |before, input| {
                 file.crc32c(before, input)
             });
-            pages.insert(page, bytes.clone());
+            pages.insert(page, alloc::rc::Rc::from(&bytes[..]));
             let page = PageNumber::new(page).ok_or(FULL)?;
             chain.push(Before { page, checksum, stamp: seq });
             last = bytes;

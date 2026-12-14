@@ -1191,7 +1191,7 @@ struct Plan {
     whole: bool,
     /// The pages laid out, by where each was placed, to be written once the build is done: a run of them one after
     /// another in one call ([`Db::put_out`]).
-    pages: BTreeMap<u64, Vec<u8>>,
+    pages: BTreeMap<u64, Rc<[u8]>>,
     /// Which of them are leaves and branches the build laid: what the store is told is well formed as it is written
     /// (W26). The rest are bytes of values and of keys, and heads.
     laid: Vec<u64>,

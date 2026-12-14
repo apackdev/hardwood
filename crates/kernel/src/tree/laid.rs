@@ -329,9 +329,10 @@ impl Buffer {
         values: &[(usize, Spill)],
         stamp: Seq,
         sum: impl Fn(u32, &[u8]) -> u32,
-    ) -> (Vec<u8>, u32) {
-        let mut page = self.page.to_vec();
-        let mut changing = Changing::held(&mut page).expect("it is laid");
+    ) -> (Rc<[u8]>, u32) {
+        let mut page: Rc<[u8]> = Rc::from(&self.page[..]);
+        let mut changing =
+            Changing::held(Rc::get_mut(&mut page).expect("nothing else has it yet")).expect("it is laid");
         self.settle(&mut changing);
         for &(nth, spill) in keys {
             changing.place_key(nth, spill).expect("a stand-in is a key's rest elsewhere");

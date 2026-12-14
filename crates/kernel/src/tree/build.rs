@@ -117,14 +117,14 @@ impl<F: File> Db<F> {
 
     /// Keep a page of the commit being made, to be written where it was placed once the build is done. Counting,
     /// nothing is.
-    fn out(&mut self, page: PageNumber, bytes: Vec<u8>) {
+    fn out(&mut self, page: PageNumber, bytes: impl Into<Rc<[u8]>>) {
         if !self.plan.counting {
-            self.plan.pages.insert(page.get(), bytes);
+            self.plan.pages.insert(page.get(), bytes.into());
         }
     }
 
     /// Keep a leaf or a branch the build laid, as [`Db::out`] keeps a page, and that it is one.
-    fn out_node(&mut self, page: PageNumber, bytes: Vec<u8>) {
+    fn out_node(&mut self, page: PageNumber, bytes: impl Into<Rc<[u8]>>) {
         if !self.plan.counting {
             self.plan.laid.push(page.get());
         }
@@ -134,7 +134,17 @@ impl<F: File> Db<F> {
     /// Write the pages a build laid out: each run of them, one after another in the file, in one call, so that the
     /// system is asked once a run and not once a page. A build that checks itself may be asked to write a page at a
     /// time instead ([`Db::write_by_page`]), for a check that the file comes to the same bytes.
-    pub(super) fn put_out(&mut self, pages: BTreeMap<u64, Vec<u8>>, laid: &[u64]) -> Result<(), Error> {
+    pub(super) fn put_out(&mut self, pages: BTreeMap<u64, Rc<[u8]>>, laid: &[u64]) -> Result<(), Error> {
+        self.put_out_keeping(pages, laid, true)
+    }
+
+    /// TRIAL: [`Db::put_out`], keeping each leaf and branch laid as it was written or not.
+    pub(super) fn put_out_keeping(
+        &mut self,
+        pages: BTreeMap<u64, Rc<[u8]>>,
+        laid: &[u64],
+        keeping: bool,
+    ) -> Result<(), Error> {
         #[cfg(debug_assertions)]
         {
             let breaks = pages.keys().zip(pages.keys().skip(1)).filter(|(at, next)| *at + 1 != **next).count();
@@ -158,7 +168,8 @@ impl<F: File> Db<F> {
             })
             .collect();
         #[cfg(debug_assertions)]
-        let checked: Vec<Vec<u8>> = laid.iter().filter_map(|number| pages.get(number).cloned()).collect();
+        let checked: Vec<Vec<u8>> =
+            laid.iter().filter_map(|number| pages.get(number).map(|page| page.to_vec())).collect();
         // Each run is written from where its pages lie (W43): which pages those are is all that is gathered, in
         // room asked for once a commit, where every page of a run was copied into room as long as the run.
         let mut run: Vec<&[u8]> = Vec::with_capacity(pages.len().min(RUN));
@@ -187,6 +198,15 @@ impl<F: File> Db<F> {
         for (number, header) in told {
             if let Some(page) = PageNumber::new(number) {
                 self.store.laid(page, &header);
+            }
+        }
+        // TRIAL: each leaf and branch laid is kept as it was written, the room it was laid in and no copy of it.
+        if keeping {
+            let mut pages = pages;
+            for number in laid {
+                if let Some(bytes) = pages.remove(number) {
+                    self.kept.keep_written(*number, bytes);
+                }
             }
         }
         Ok(())
@@ -1260,17 +1280,19 @@ impl<F: File> Db<F> {
                 summary = summary.with(Summary::read(layout, &under.summary));
             }
         }
-        let mut page = over.page().to_vec();
+        let mut shared: Rc<[u8]> = Rc::from(&over.page()[..]);
+        let page = Rc::get_mut(&mut shared).expect("nothing else has it yet");
         let read = over.read().iter().zip(came);
         let under = read.map(|((at, _), (_, under))| (usize::from(*at), under.child, &under.summary[..wide]));
         // Summed as a branch laid is: by the system's sum, and by the format's where a count builds the page whole.
         let checksum = if self.plan.counting {
-            branch::write_over_at(&mut page, seq, under, hardwood_format::hash::crc32c)
+            branch::write_over_at(page, seq, under, hardwood_format::hash::crc32c)
         } else {
             let file = self.store.file();
-            branch::write_over_at(&mut page, seq, under, |before, input| file.crc32c(before, input))
+            branch::write_over_at(page, seq, under, |before, input| file.crc32c(before, input))
         }
         .map_err(Error::NotTheTree)?;
+        let page = shared;
         #[cfg(debug_assertions)]
         {
             let size = self.store.page_size();
@@ -1295,7 +1317,7 @@ impl<F: File> Db<F> {
                 summed = summed.with(Summary::read(layout, &under.summary));
             }
             writer.finish();
-            assert!(laid == page, "a branch written over at the children read is the branch a writer lays");
+            assert!(*laid == *page, "a branch written over at the children read is the branch a writer lays");
             assert_eq!((count, hash), (counted, hashed), "and what is under it is what its entries say, summed");
             assert_eq!(summary.bytes(layout), summed.bytes(layout), "and its summary is theirs");
             self.plan.nodes += 1;
