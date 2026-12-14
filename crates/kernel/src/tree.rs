@@ -1160,6 +1160,43 @@ pub struct Wholes {
     pub skipped: u64,
 }
 
+/// A page a build laid out, kept until its run is written.
+#[derive(Debug)]
+enum Out {
+    /// Its bytes.
+    Whole(Vec<u8>),
+    /// A leaf held as its page's bytes that had nothing to place (W47): the header its commit gives it, and the page
+    /// it is held as, whose bytes after a header's length are the page's. It is written as those two parts, each
+    /// from where it lies, and the page is not copied to have the header written into the copy.
+    Headed([u8; page::Header::BYTES], Rc<[u8]>),
+}
+
+impl Out {
+    /// The header it is written under.
+    fn header(&self) -> Option<[u8; page::Header::BYTES]> {
+        match self {
+            Out::Whole(bytes) => bytes.first_chunk().copied(),
+            Out::Headed(header, _) => Some(*header),
+        }
+    }
+
+    /// Its parts, in the order they lie in the page, pushed onto `parts`.
+    fn parts<'a>(&'a self, parts: &mut Vec<&'a [u8]>) {
+        match self {
+            Out::Whole(bytes) => parts.push(bytes),
+            Out::Headed(header, lies) => parts.extend([&header[..], &lies[page::Header::BYTES..]]),
+        }
+    }
+
+    /// Its bytes, joined: for a build with checks, which holds a page to its structure and may write one at a time.
+    #[cfg(debug_assertions)]
+    fn whole(&self) -> Vec<u8> {
+        let mut parts = Vec::new();
+        self.parts(&mut parts);
+        parts.concat()
+    }
+}
+
 /// Where a commit's pages go. They are counted first, since the smallest free extent that holds them all is
 /// found by their count, and then written.
 #[derive(Default, Debug)]
@@ -1191,7 +1228,7 @@ struct Plan {
     whole: bool,
     /// The pages laid out, by where each was placed, to be written once the build is done: a run of them one after
     /// another in one call ([`Db::put_out`]).
-    pages: BTreeMap<u64, Vec<u8>>,
+    pages: BTreeMap<u64, Out>,
     /// Which of them are leaves and branches the build laid: what the store is told is well formed as it is written
     /// (W26). The rest are bytes of values and of keys, and heads.
     laid: Vec<u64>,

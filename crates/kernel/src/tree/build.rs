@@ -119,7 +119,16 @@ impl<F: File> Db<F> {
     /// nothing is.
     fn out(&mut self, page: PageNumber, bytes: Vec<u8>) {
         if !self.plan.counting {
-            self.plan.pages.insert(page.get(), bytes);
+            self.plan.pages.insert(page.get(), Out::Whole(bytes));
+        }
+    }
+
+    /// Keep a leaf the build writes from where it lies (W47), as [`Db::out_node`] keeps one it laid: the header it
+    /// is written under, and the page it is held as.
+    fn out_headed(&mut self, page: PageNumber, header: [u8; page::Header::BYTES], lies: Rc<[u8]>) {
+        if !self.plan.counting {
+            self.plan.laid.push(page.get());
+            self.plan.pages.insert(page.get(), Out::Headed(header, lies));
         }
     }
 
@@ -134,7 +143,7 @@ impl<F: File> Db<F> {
     /// Write the pages a build laid out: each run of them, one after another in the file, in one call, so that the
     /// system is asked once a run and not once a page. A build that checks itself may be asked to write a page at a
     /// time instead ([`Db::write_by_page`]), for a check that the file comes to the same bytes.
-    pub(super) fn put_out(&mut self, pages: BTreeMap<u64, Vec<u8>>, laid: &[u64]) -> Result<(), Error> {
+    pub(super) fn put_out(&mut self, pages: BTreeMap<u64, Out>, laid: &[u64]) -> Result<(), Error> {
         #[cfg(debug_assertions)]
         {
             let breaks = pages.keys().zip(pages.keys().skip(1)).filter(|(at, next)| *at + 1 != **next).count();
@@ -143,39 +152,35 @@ impl<F: File> Db<F> {
         }
         #[cfg(debug_assertions)]
         if self.by_page {
-            for (page, bytes) in &pages {
-                own(&mut self.store)?.write(PageNumber::new(*page).ok_or(FULL)?, bytes)?;
+            for (page, out) in &pages {
+                own(&mut self.store)?.write(PageNumber::new(*page).ok_or(FULL)?, &out.whole())?;
             }
             return Ok(());
         }
         // What the store is told of each leaf and branch laid, once all are written: the checksum and the stamp it
         // carries (W26). A write refused leaves nothing told.
-        let told: Vec<(u64, [u8; page::Header::BYTES])> = laid
-            .iter()
-            .filter_map(|number| {
-                let bytes = pages.get(number)?;
-                Some((*number, bytes.get(..page::Header::BYTES)?.try_into().ok()?))
-            })
-            .collect();
+        let told: Vec<(u64, [u8; page::Header::BYTES])> =
+            laid.iter().filter_map(|number| Some((*number, pages.get(number)?.header()?))).collect();
         #[cfg(debug_assertions)]
-        let checked: Vec<Vec<u8>> = laid.iter().filter_map(|number| pages.get(number).cloned()).collect();
+        let checked: Vec<Vec<u8>> = laid.iter().filter_map(|number| pages.get(number).map(Out::whole)).collect();
         // Each run is written from where its pages lie (W43): which pages those are is all that is gathered, in
-        // room asked for once a commit, where every page of a run was copied into room as long as the run.
+        // room asked for once a commit, where every page of a run was copied into room as long as the run. A page
+        // is a part, or two where its header lies beside it (W47).
         let mut run: Vec<&[u8]> = Vec::with_capacity(pages.len().min(RUN));
         let mut left = pages.iter().peekable();
-        while let Some((&first, bytes)) = left.next() {
+        while let Some((&first, out)) = left.next() {
             run.clear();
-            run.push(bytes);
+            out.parts(&mut run);
             // The pages that follow it in the file with none between.
             let mut next = first + 1;
             while let Some((_, more)) = left.next_if(|(page, _)| **page == next) {
-                run.push(more);
+                more.parts(&mut run);
                 next += 1;
             }
             let at = PageNumber::new(first).ok_or(FULL)?;
             match run.as_slice() {
                 [alone] => own(&mut self.store)?.write_pages(at, alone)?,
-                pages => own(&mut self.store)?.write_run(at, pages)?,
+                parts => own(&mut self.store)?.write_run(at, next - first, parts)?,
             }
         }
         // A build with checks holds each to its structure here, as a read would and refusing as it would: the store
@@ -857,13 +862,27 @@ impl<F: File> Db<F> {
         }
         // What settling the page reads, where a change took a value elsewhere out of it (W29), is counted with the rest.
         let was_written = buffer.reads();
+        // With nothing to place, the page as the commit writes it is the page as it lies under another header: the
+        // header is made beside it, and the page is written from where it lies (W47). A count writes nothing.
+        let mut headed = None;
         let (page, checksum) = if self.plan.counting {
             buffer.with_placed(&keys, &placed, seq, hardwood_format::hash::crc32c)
+        } else if keys.is_empty() && placed.is_empty() {
+            let file = self.store.file();
+            let (header, checksum) = buffer.headed(seq, |before, input| file.crc32c(before, input));
+            headed = Some(header);
+            (Vec::new(), checksum)
         } else {
             let file = self.store.file();
             buffer.with_placed(&keys, &placed, seq, |before, input| file.crc32c(before, input))
         };
         self.count_cells(buffer.reads() - was_written);
+        // A build with checks holds the page so written to the one the writer lays, as it holds any.
+        #[cfg(debug_assertions)]
+        let page = match headed {
+            Some(header) => [&header[..], &buffer.lies()[page::Header::BYTES..]].concat(),
+            None => page,
+        };
         if cfg!(debug_assertions) {
             let rows = buffer.rows_placed(&placed);
             let cuts = leaf_cuts(rows.len(), |at| &rows[at], size, last);
@@ -913,7 +932,10 @@ impl<F: File> Db<F> {
             self.plan.nodes += 1;
             self.plan.laid_out += 1;
         }
-        self.out_node(number, page);
+        match headed {
+            Some(header) => self.out_headed(number, header, buffer.lies()),
+            None => self.out_node(number, page),
+        }
         let count = buffer.len() as u64;
         let child = Child { page: number, checksum, stamp: seq, interval: seq, count, hash: hash.to_le_bytes() };
         into.push((Fence::Borrowed(fence), Under { child, summary: summary.bytes(layout) }));

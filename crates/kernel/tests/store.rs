@@ -337,7 +337,7 @@ fn a_run_of_pages_is_written_from_where_they_lie_as_it_would_be_joined() {
     let pages: Vec<Vec<u8>> = (2..5).map(|page| leaf(page, Seq::new(1, page as u32))).collect();
     let run: Vec<&[u8]> = pages.iter().map(|page| &page[..]).collect();
     let before = store.file().asked(Call::Write).0;
-    store.write_run(number(2), &run).expect("they were given out");
+    store.write_run(number(2), 3, &run).expect("they were given out");
     assert_eq!(store.file().asked(Call::Write).0, before + 1, "one call for the run");
     for page in 2..5 {
         let read = store.page(&mut kept, number(page), None).expect("it was written");
@@ -347,18 +347,29 @@ fn a_run_of_pages_is_written_from_where_they_lie_as_it_would_be_joined() {
     let file = store.file().bytes().to_vec();
     store.write_pages(number(2), &run.concat()).expect("they were given out");
     assert!(store.file().bytes() == file, "a run written from where it lies is the run written joined");
-    assert_eq!(store.write_run(number(1), &[]).err(), Some(Error::NotAPage(0)));
+    // A run of no pages is refused, with parts or without, and one whose parts joined are not the pages it says:
+    // short of them, past them, or whole pages that are more or fewer.
+    assert_eq!(store.write_run(number(1), 0, &[]).err(), Some(Error::NotAPage(0)));
+    assert_eq!(store.write_run(number(1), 1, &[]).err(), Some(Error::NotAPage(0)));
+    assert_eq!(store.write_run(number(1), 0, &run[..1]).err(), Some(Error::NotAPage(PAGE)));
     let (short, long) = (&run[1][..PAGE - 1], [run[1], &run[2][..100]].concat());
-    assert_eq!(store.write_run(number(1), &[run[0], short]).err(), Some(Error::NotAPage(PAGE - 1)));
-    assert_eq!(store.write_run(number(1), &[run[0], &long]).err(), Some(Error::NotAPage(PAGE + 100)));
+    assert_eq!(store.write_run(number(1), 2, &[run[0], short]).err(), Some(Error::NotAPage(2 * PAGE - 1)));
+    assert_eq!(store.write_run(number(1), 2, &[run[0], &long]).err(), Some(Error::NotAPage(2 * PAGE + 100)));
+    assert_eq!(store.write_run(number(1), 2, &run).err(), Some(Error::NotAPage(3 * PAGE)));
+    assert_eq!(store.write_run(number(1), 4, &run).err(), Some(Error::NotAPage(3 * PAGE)));
+    assert_eq!(store.write_run(number(1), u64::MAX, &run).err(), Some(Error::NotAPage(3 * PAGE)));
     // Pages 3 to 5: the last was never given out. Page 0 is no tree's.
-    assert_eq!(store.write_run(number(3), &run).err(), Some(Error::NoSuchPage(number(3))));
-    assert_eq!(store.write_run(number(0), &run[..1]).err(), Some(Error::NoSuchPage(number(0))));
+    assert_eq!(store.write_run(number(3), 3, &run).err(), Some(Error::NoSuchPage(number(3))));
+    assert_eq!(store.write_run(number(0), 1, &run[..1]).err(), Some(Error::NoSuchPage(number(0))));
     assert!(store.file().bytes() == file, "nothing of a refused run is written");
+    // A page is a part or more, as it lies (W47): each given as its header and what follows it is the page.
+    let apart: Vec<&[u8]> = run.iter().flat_map(|page| [&page[..16], &page[16..]]).collect();
+    store.write_run(number(2), 3, &apart).expect("they were given out");
+    assert!(store.file().bytes() == file, "pages written as their headers and what follows them are the pages");
     // Each page of the run was read and is believed: written over, by other pages, none is, and each is read again.
     let was = store.pages_read();
     let over: Vec<Vec<u8>> = (2..5).map(|page| leaf(page, Seq::new(2, page as u32))).collect();
-    store.write_run(number(2), &over.iter().map(|page| &page[..]).collect::<Vec<_>>()).expect("they were given out");
+    store.write_run(number(2), 3, &over.iter().map(|page| &page[..]).collect::<Vec<_>>()).expect("they were given out");
     let mut kept = Kept::new(4);
     for page in 2..5 {
         let read = store.page(&mut kept, number(page), None).expect("it was written");
@@ -1070,7 +1081,7 @@ fn a_page_written_over_by_a_run_from_where_it_lies_is_summed_again_however_it_wa
         store.take(3).expect("there is room");
         let pages: Vec<Vec<u8>> = (1..4).map(|page| leaf(page, Seq::new(1, 2))).collect();
         let run: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
-        store.write_run(number(1), &run).expect("they were given out");
+        store.write_run(number(1), 3, &run).expect("they were given out");
         let bytes = &pages[over as usize - 1];
         let read =
             |store: &Store<Sim>| store.page(&mut Kept::new(8), number(over), named(bytes)).map(|page| page.to_vec());
@@ -1078,9 +1089,9 @@ fn a_page_written_over_by_a_run_from_where_it_lies_is_summed_again_however_it_wa
         // The run again, as it was; then the page written wrong under its header.
         if refused {
             store.file_mut().refuse_next(Call::Write);
-            assert!(matches!(store.write_run(number(1), &run), Err(Error::System(_))), "the system refuses it");
+            assert!(matches!(store.write_run(number(1), 3, &run), Err(Error::System(_))), "the system refuses it");
         } else {
-            store.write_run(number(1), &run).expect("they were given out");
+            store.write_run(number(1), 3, &run).expect("they were given out");
         }
         let mut wrong = bytes.clone();
         wrong[PAGE - 1] ^= 1;
@@ -1128,7 +1139,7 @@ fn a_file_lent_writes_parts_by_the_file_s_own_call() {
     store.take(3).expect("there is room");
     let pages: Vec<Vec<u8>> = (1..4).map(|page| leaf(page, Seq::new(1, 2))).collect();
     let run: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
-    store.write_run(number(1), &run).expect("they were given out");
+    store.write_run(number(1), 3, &run).expect("they were given out");
     drop(store);
     assert_eq!((&file.1[..], file.2), (&[3][..], 1), "three parts apart, and the header's one write joined");
 }
@@ -1144,7 +1155,7 @@ fn a_run_written_from_where_it_lies_past_the_end_of_the_file_grows_it() {
     // One page within the file and two past it.
     let pages: Vec<Vec<u8>> = (0..3).map(|nth| leaf(GROWS_BY - 1 + nth, Seq::new(1, 2))).collect();
     let run: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
-    store.write_run(number(GROWS_BY - 1), &run).expect("they were given out");
+    store.write_run(number(GROWS_BY - 1), 3, &run).expect("they were given out");
     assert_eq!((store.file().len(), grows(&store)), (2 * GROWS_BY * PAGE as u64, grown + 1));
     let mut kept = Kept::new(4);
     for nth in 0..3 {
@@ -1152,7 +1163,7 @@ fn a_run_written_from_where_it_lies_past_the_end_of_the_file_grows_it() {
         assert_eq!(*read, *pages[nth as usize]);
     }
     // And within what the file holds now, it is not grown again.
-    store.write_run(number(GROWS_BY), &run[1..]).expect("they were given out");
+    store.write_run(number(GROWS_BY), 2, &run[1..]).expect("they were given out");
     assert_eq!(grows(&store), grown + 1);
 }
 

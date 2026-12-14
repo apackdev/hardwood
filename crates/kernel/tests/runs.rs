@@ -234,6 +234,8 @@ struct Summed {
     sim: Sim,
     size: usize,
     summed: RefCell<HashMap<Vec<u8>, u64>>,
+    /// The eight bytes last summed alone: what is left of a header summed beside its page (W47).
+    stamp: RefCell<Vec<u8>>,
     /// Pages written that carry a sum, and how many of them were summed once since they were last written.
     sealed: Cell<(u64, u64)>,
 }
@@ -252,9 +254,16 @@ impl File for Summed {
     }
 
     fn crc32c(&self, before: u32, input: &[u8]) -> u32 {
-        // A page is summed in three parts, its first four bytes, four zeros for its sum, and the rest in one.
+        // A page is summed in three parts, its first four bytes, four zeros for its sum, and the rest in one. Where
+        // its header lies beside it (W47) the rest is two, what is left of the header and then what follows it: the
+        // two are one summing of the page, and each alone is none.
         if input.len() == self.size - 8 {
             *self.summed.borrow_mut().entry(input.to_vec()).or_default() += 1;
+        } else if input.len() == 8 {
+            *self.stamp.borrow_mut() = input.to_vec();
+        } else if input.len() == self.size - page::Header::BYTES {
+            let rest = [core::mem::take(&mut *self.stamp.borrow_mut()), input.to_vec()].concat();
+            *self.summed.borrow_mut().entry(rest).or_default() += 1;
         }
         self.sim.crc32c(before, input)
     }
@@ -300,7 +309,13 @@ impl File for Summed {
 /// its sum, and each page written is held to having been summed so exactly once since those bytes were last written.
 #[test]
 fn each_page_a_commit_writes_is_summed_once_by_the_file() {
-    let file = Summed { sim: Sim::new(), size: 4096, summed: RefCell::new(HashMap::new()), sealed: Cell::new((0, 0)) };
+    let file = Summed {
+        sim: Sim::new(),
+        size: 4096,
+        summed: RefCell::new(HashMap::new()),
+        stamp: RefCell::new(Vec::new()),
+        sealed: Cell::new((0, 0)),
+    };
     let mut db = Db::create(file, 4096, WHICH).expect("an empty file takes a database");
     let mut draw = Draw(3);
     let mut before = db.store().file().sealed.get();

@@ -616,19 +616,43 @@ impl Buffer {
         (page, checksum)
     }
 
+    /// The header the commit of `stamp` writes its page under, and the page's checksum by `sum`, where it has nothing
+    /// to place (W47): what [`Buffer::with_placed`] of nothing leaves at the head of its copy of the page, made
+    /// beside the page, which is not copied. The page written is the header and then [`Buffer::lies`] after a
+    /// header's length.
+    pub(super) fn headed(&self, stamp: Seq, sum: impl Fn(u32, &[u8]) -> u32) -> ([u8; page::Header::BYTES], u32) {
+        let leaf = self.leaf();
+        leaf.headed_by(stamp, leaf.every_value_here() || self.settles(&leaf), sum)
+    }
+
+    /// The page it is held as, held once more.
+    pub(super) fn lies(&self) -> Rc<[u8]> {
+        Rc::clone(&self.page)
+    }
+
     /// Settle what the page being written says of its values, if a change took a value elsewhere out of it (W29):
     /// the cells up to the first whose value lies elsewhere are read, and counted, once until it changes again. Of any
     /// other, none is.
     fn settle(&self, changing: &mut Changing<'_>) {
+        if self.settles(&changing.leaf()) {
+            changing.every_value_is_here();
+        }
+    }
+
+    /// Whether settling `leaf`, its page, finds every value of it here, where a change took a value elsewhere out of
+    /// it: found once until it changes again, the cells read for it counted. Not so of any other, which says what it
+    /// is.
+    fn settles(&self, leaf: &Leaf<'_>) -> bool {
         if !self.took {
-            return;
+            return false;
         }
         match self.settled.get() {
-            Some(true) => changing.every_value_is_here(),
-            Some(false) => {}
+            Some(here) => here,
             None => {
-                self.reads.many(changing.settle());
-                self.settled.set(Some(changing.leaf().every_value_here()));
+                let (here, read) = leaf.settled();
+                self.reads.many(read);
+                self.settled.set(Some(here));
+                here
             }
         }
     }

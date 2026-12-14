@@ -137,6 +137,16 @@ pub fn seal_by(page: &mut [u8], sum: impl Fn(u32, &[u8]) -> u32) -> Result<u32, 
     Ok(sum)
 }
 
+/// Give `header` the checksum of the page it heads, whose bytes after it are `rest`: what [`seal_by`] gives the page
+/// of the two joined, and leaves at its head. The header is sealed where it lies, beside the page and not in it, so
+/// a page whose header alone changes is written as the two, and no copy of it is made to seal (W47).
+pub fn seal_beside_by(header: &mut [u8; Header::BYTES], rest: &[u8], sum: impl Fn(u32, &[u8]) -> u32) -> u32 {
+    let before = sum(sum(sum(0, &header[..4]), &[0; 4]), &header[8..]);
+    let sum = sum(before, rest);
+    header[4..8].copy_from_slice(&sum.to_le_bytes());
+    sum
+}
+
 /// The header of `page`, if the page is whole: its checksum is its bytes'.
 ///
 /// # Errors

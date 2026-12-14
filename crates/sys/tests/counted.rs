@@ -698,8 +698,11 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         // W43: the value's pages and the leaf's are written from where they lie, and the room they were gathered
         // in is not asked for, 24,000 to 32,000 bytes: 99 to 118 asks for 91,669 to 105,205 bytes, and with checks
         // 678 to 722 for 307,189 to 324,885.
+        // W47: the leaf is written from where it lies where its value has its place already, which it has after the
+        // first put of it: 4,096 bytes fewer. Read, not written before: 99 to 115 asks for 84,845 to 96,397 bytes,
+        // and with checks, which join the page to hold it to what the writer lays, 682 to 721 for 304,605 to 320,317.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (660..=740, 300_000..=332_000) } else { (93..=125, 88_000..=110_000) };
+            if cfg!(debug_assertions) { (660..=740, 300_000..=332_000) } else { (93..=125, 80_000..=102_000) };
         let bytes = or_gathered(bytes, 33_000);
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
@@ -784,7 +787,10 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
     // asks for its page and a vector of what its children came to. Read on the two together, not written before:
     // 1,334 to 1,344, and with checks 27,758 to 27,831, the checks laying each such branch by the writer as well and
     // finding what the commit stops using both ways.
-    let often = if cfg!(debug_assertions) { 27_730..=27_860 } else { 1_325..=1_355 };
+    // W47: an ask fewer for each leaf, written from where it lies and not copied to be given its header: read,
+    // 1,278 to 1,289. With checks the page is joined to be held to what the writer lays, an ask more for each:
+    // 27,813 to 27,887.
+    let often = if cfg!(debug_assertions) { 27_790..=27_920 } else { 1_268..=1_300 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -945,7 +951,7 @@ fn a_run_of_pages_is_written_from_where_they_lie() {
         // copied to be given one. As it is, a build without checks asks 6,104 times for 5,348,065 bytes. Written
         // before the change: an ask and 4,096 bytes fewer for each of the leaves among the 512 pages, which are 500
         // to 510 of them, and up to 32,000 bytes more to say where twice as many parts lie: 5,590 to 5,612 asks for
-        // 3,270,000 to 3,330,000 bytes.
+        // 3,270,000 to 3,330,000 bytes. Read: 5,604 asks for 3,319,745 bytes, the leaves five hundred.
         if !cfg!(debug_assertions) {
             assert!((3_270_000..3_330_000).contains(&asked), "{asked} bytes asked for");
             assert!((5_590..=5_612).contains(&often), "{often} asks");
@@ -1186,13 +1192,17 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // bytes fewer a flush, 159 to 180 asks for 81,771 to 139,899 bytes, and 1,338 to 1,342 for 403,810 to
         // 449,810 where it folds; with checks 2,240 to 2,917 for 856,456 to 963,138, and 6,114 to 6,137 for
         // 1,783,934 to 1,828,278.
-        (false, false, false) => (160..=185, 86_000..=116_000),
-        (false, false, true) => (154..=190, 78_000..=146_000),
+        // W47: a leaf with nothing to place is written from where it lies. Read, not written before: four asks and
+        // 16,384 bytes fewer a flush, its four leaves, and five and 20,480 where it folds: 155 to 176 asks for
+        // 65,475 to 123,923 bytes, and 1,333 to 1,337 for 383,594 to 429,594. With checks the page is joined to be
+        // held to what the writer lays, and a flush asks nine times more often for as many bytes as it did.
+        (false, false, false) => (154..=181, 70_000..=100_000),
+        (false, false, true) => (150..=186, 62_000..=130_000),
         (false, true, false) => (2_195..=2_975, 850_000..=980_000),
         (false, true, true) => (2_195..=2_975, 848_000..=988_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_335..=1_354, 402_000..=444_000),
-        (true, false, true) => (1_335..=1_359, 398_000..=456_000),
+        (true, false, false) => (1_328..=1_349, 382_000..=424_000),
+        (true, false, true) => (1_328..=1_354, 378_000..=436_000),
         (true, true, false) => (6_097..=6_147, 1_778_000..=1_836_000),
         (true, true, true) => (6_097..=6_172, 1_774_000..=1_841_000),
     };

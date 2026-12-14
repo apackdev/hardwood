@@ -24,7 +24,7 @@ use hardwood_format::seq::Seq;
 use hardwood_format::space::{self, Before, Change};
 use hardwood_format::{Malformed, PageNumber};
 
-use super::{Db, Error, FULL, own};
+use super::{Db, Error, FULL, Out, own};
 
 use crate::space::{Changed, Extent, Space};
 use crate::system::File;
@@ -472,7 +472,7 @@ impl<F: File> Db<F> {
         &mut self,
         seq: Seq,
         number: u64,
-        pages: &mut BTreeMap<u64, Vec<u8>>,
+        pages: &mut BTreeMap<u64, Out>,
     ) -> Result<(Spill, Said), Error> {
         let said = self.said.take();
         let written = self.write_space_after(seq, number, said.as_ref(), pages);
@@ -491,7 +491,7 @@ impl<F: File> Db<F> {
         seq: Seq,
         number: u64,
         said: Option<&Said>,
-        pages: &mut BTreeMap<u64, Vec<u8>>,
+        pages: &mut BTreeMap<u64, Out>,
     ) -> Result<(Spill, Said), Error> {
         let size = self.store.page_size();
         // The chain is begun again once its pages after its whole are as many as the whole was when it began.
@@ -591,7 +591,7 @@ impl<F: File> Db<F> {
             let checksum = space::write_by(&mut bytes, seq, chain.last().copied(), &part, |before, input| {
                 file.crc32c(before, input)
             });
-            pages.insert(page, bytes.clone());
+            pages.insert(page, Out::Whole(bytes.clone()));
             let page = PageNumber::new(page).ok_or(FULL)?;
             chain.push(Before { page, checksum, stamp: seq });
             last = bytes;

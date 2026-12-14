@@ -388,6 +388,46 @@ impl<'p> Leaf<'p> {
         self.page[1] & EVERY_VALUE_HERE != 0
     }
 
+    /// Whether none of its values lies elsewhere, and how many cells were read to say: none of a leaf that says so
+    /// itself, and of one that does not, those up to the first whose value lies elsewhere.
+    #[must_use]
+    pub fn settled(&self) -> (bool, usize) {
+        if self.every_value_here() {
+            return (true, 0);
+        }
+        // A cell that is none is not known to have its value here.
+        let read = (0..self.len()).position(|nth| self.cell(nth).map_or(true, |cell| cell.value.rest.is_some()));
+        (read.is_none(), read.map_or(self.len(), |nth| nth + 1))
+    }
+
+    /// The header the commit of `stamp` writes this leaf under, and the page's checksum taken by `sum`: what
+    /// [`Changing::finish_by`] leaves at the head of the page, given beside the page and not written into it (W47).
+    /// The page is then the header and the leaf's bytes after a header's length, as they lie. `every_value_here` is
+    /// what the header is to say of its values: what the leaf says, or what settling it found
+    /// ([`Leaf::settled`]).
+    #[must_use]
+    pub fn headed_by(
+        &self,
+        stamp: Seq,
+        every_value_here: bool,
+        sum: impl Fn(u32, &[u8]) -> u32,
+    ) -> ([u8; page::Header::BYTES], u32) {
+        debug_assert_eq!(
+            every_value_here,
+            (0..self.len()).all(|nth| self.cell(nth).is_ok_and(|cell| cell.value.rest.is_none())),
+            "a leaf is written saying every value is here where none lies elsewhere, and only there"
+        );
+        let mut header = [0; page::Header::BYTES];
+        page::Header { kind: Kind::Leaf, entries: self.len() as u16, stamp }
+            .write(&mut header)
+            .expect("a header holds a header");
+        if every_value_here {
+            header[1] |= EVERY_VALUE_HERE;
+        }
+        let sum = page::seal_beside_by(&mut header, &self.page[page::Header::BYTES..], sum);
+        (header, sum)
+    }
+
     /// Whether it is laid as the writer lays it, so that a change made where it lies ([`Changing`]) leaves the
     /// bytes the writer lays for the cells it then has: every cell one, lying as [`Leaf::whole`] holds them to, and
     /// its prefix the one the writer is given for its keys, the longest its first and its last share up to what a
@@ -779,14 +819,11 @@ impl<'p> Changing<'p> {
     /// finished. Gives how many cells it read: none of a leaf that says it, and of one that does not, those up to the
     /// first whose value lies elsewhere.
     pub fn settle(&mut self) -> usize {
-        if self.leaf().every_value_here() {
-            return 0;
-        }
-        let read = (0..self.cells).position(|nth| self.leaf_cell(nth).value.rest.is_some());
-        if read.is_none() {
+        let (here, read) = self.leaf().settled();
+        if here {
             self.page[1] |= EVERY_VALUE_HERE;
         }
-        read.map_or(self.cells, |nth| nth + 1)
+        read
     }
 
     /// What the cell `nth` has of its key here, or `key` for the one at `at` if it is that one.
