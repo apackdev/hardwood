@@ -325,7 +325,13 @@ impl<F: File> Db<F> {
 
     /// Which entry of a branch a key is under: the last whose separator is not past it, and the first if none.
     pub(super) fn under(entries: &[(Sep, Node)], key: &[u8]) -> usize {
-        entries.iter().skip(1).take_while(|(separator, _)| separator.as_slice() <= key).count()
+        Self::under_by(entries, |separator| separator <= key)
+    }
+
+    /// The same, of whatever `not_past` says is not past a separator: so that the separators it is asked of can be
+    /// counted. The first entry's is the branch's fence, and is not asked of.
+    pub(super) fn under_by(entries: &[(Sep, Node)], mut not_past: impl FnMut(&[u8]) -> bool) -> usize {
+        entries.iter().skip(1).take_while(|(separator, _)| not_past(separator.as_slice())).count()
     }
 
     pub(super) fn get_in(&mut self, node: &Node, level: u8, key: &[u8]) -> Result<Option<Bytes>, Error> {
