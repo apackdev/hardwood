@@ -2139,6 +2139,60 @@ In the order, both went ahead of W13 and W14 for the reply rows: W16 was 14.8% a
 before it is code; W15 was 12% and code alone, so it was built first. W16's two pieces are read since and
 neither is built: its place in the order is the kernel's writer's to write again.
 
+### W35 and W36. A leaf laid in memory is not summed, and a write is weighed only when it could be past its bound
+
+**2026-12-13, by the measurer.** Two small pieces from the profiles of the three rows with nothing synced, in one
+pull request, each with its case written first and seen to fail.
+
+**W35.** `Buffer::lay_keeping` sealed the page it lays with the format's sum by tables, some 2 µs of a 4 KiB page:
+38 of a step's 9,466 samples. A commit writes a copy of the page under its own stamp and sums that by the
+system's, and a change made where the page lies leaves the first sum stale, so nothing read it. The page's header
+is written and no sum is taken. **Written before it:** a unit test that a page laid in memory says no sum, failing
+with one; a step 0.4 parts in 100 shorter and a reply as the app writes one 0.1, which no timing will tell from
+none. **Read:** the test holds. The mutant is the line as it was.
+
+**W36.** To hold a write to its bound it is weighed: a walk of everything it has in memory. It was weighed each
+time an eighth of the bound had been brought in since the time before, by a count of what was brought that was
+the store's and not the write's. So a write far under its bound was walked again and again, and a write that
+began was walked for what the writes before it and their commits had brought. The walk is 2.2 parts in 100 of a
+reply as the app writes one (389 of 17,971 samples) and 1.8 of a reply appended to (338 of 18,619), nearly all of
+it in the flushes that fold; a step never brings an eighth of the bound and has none.
+
+- What a write has is no more than it had when it was last weighed and what has been brought since. While those
+  two do not come to more than the bound it is not past it, and is not walked.
+- A write that begins has nothing. One gone back to a mark has what it had at the mark, and is weighed at its next
+  look. A spill made leaves its trees as pages, and it is weighed again there, a step for each tree.
+- That holds only if every byte a write comes to have in memory is counted where it is brought, and five places
+  were not: a leaf made for a tree that has none, a way down made under a branch everything was cut out of, a leaf
+  held as bytes turned into rows by a change and by a cut (whole keys, where a page has what they share once), and
+  a row of a leaf held as rows whose value is more in memory than it was.
+- A build with checks walks wherever a walk is left out, and stops a write that has more than it was last weighed
+  at and has brought since: as often as every build walked before.
+
+**Written before it** (`890b783`, three cases failing over a tree of 20,000 rows and a bound of 64 pages,
+`crates/kernel/tests/weighed.rs`, by `Db::weighings`): twenty writes of ten pages after one that was weighed are
+not weighed at all; a write of a hundred leaves is first weighed with 56 pages in memory or more, where it was at
+its first put with none; two hundred leaves are weighed 6 times at the most where it was 25; forty leaves never,
+where it was 8. A reply as the app writes one 2.2 parts in 100 shorter and a reply appended to 1.8, give or take
+0.7 each, if no flush brings more than the bound; a step no change.
+
+**Read:** the three cases hold: two hundred leaves are weighed 5 times, first with 62 pages in memory, and the
+write has 70 at the most under a bound of 64. **In time: not yet read.**
+
+**Found on the way: the bound was not held.** Three of the five cases written for the places that were not
+counted fail on master too, which weighed at every eighth of what was counted and so never saw what was not. Two
+hundred trees made in one write, a row each, are 200 pages in memory under a bound of 64, and the write never
+spills. A hundred trees cut empty by a range and put into come to 79 pages, where 75 is the most the bound, its
+eighth and one operation allow. Forty values in pages of their own appended to in a leaf held as rows never spill
+under a bound of 8.
+
+**Mutants, fifteen by hand, all failing a case of `weighed`:** a write beginning with what was brought before it,
+and with the weight of the one before it; what was brought since left out of what it could have; weighed at every
+eighth whatever it could have, and never; a spill made leaving the weight it had before; its weight forgotten
+once it is weighed, and weighed as having nothing; what was brought kept over a weighing; gone back to a mark
+keeping its weight; and each of the five places not brought. The way down lived until its case cut by a range
+from the key of no bytes: a range with no bounds takes the root away and makes no way down.
+
 ### W14. A branch written again gathers its children once
 
 A finding for the kernel's writer. `Builder::write_below` builds `below` with no capacity and extends it a child
