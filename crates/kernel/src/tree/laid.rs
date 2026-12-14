@@ -149,6 +149,12 @@ impl Buffer {
             Leaf::open(&page).is_ok_and(|leaf| leaf.laid()),
             "a leaf held laid is laid as the writer lays it"
         );
+        debug_assert!(
+            Leaf::open(&page).is_ok_and(|leaf| {
+                leaf.every_value_here() || leaf.cells().any(|cell| cell.is_ok_and(|cell| cell.value.rest.is_some()))
+            }),
+            "a leaf held laid that does not say every value of it is here has one elsewhere (W29)"
+        );
         Buffer {
             page,
             held: Rc::default(),

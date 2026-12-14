@@ -382,3 +382,24 @@ fn a_laid_leaf_forged_to_say_falsely_what_lies_elsewhere_is_refused_and_no_panic
     assert!(other.get(At::Newest, b"t", &first).is_err(), "a leaf that does not say it, with none elsewhere, was read");
     let _ = read_every_way(&mut other);
 }
+
+/// The reviewer's input for W29: the leaf that does not say every value of it is here, with none elsewhere, met first
+/// by a write and not a read. The write is refused as it takes the page in, by the store that laid it and by one that
+/// forgot it: no store writes out again a page that says falsely what lies elsewhere, and no build panics.
+// holds: format.a-leaf-says-every-value-here
+#[test]
+fn a_leaf_forged_not_to_say_every_value_is_here_is_refused_to_a_write() {
+    let (number, first) = a_leaf_saying(&made(), true);
+    for forgot in [true, false] {
+        let mut db = made();
+        let page = db.store().file().bytes()[number * PAGE..(number + 1) * PAGE].to_vec();
+        db.store_mut().file_mut().write((number * PAGE) as u64, &saying(&page, 0)).expect("the file takes it");
+        if forgot {
+            db.store().forget();
+        }
+        db.begin().expect("no write is open");
+        let put = db.put(b"t", &first, b"another value");
+        assert!(put.is_err(), "forgot {forgot}: a write took in a leaf that says falsely what lies elsewhere: {put:?}");
+        db.abort().expect("a write is open");
+    }
+}

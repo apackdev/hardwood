@@ -156,6 +156,15 @@ impl<F: File> Db<F> {
                     }
                 })
             });
+        // A leaf none of whose values lies elsewhere says so (W29), and one that does not is no leaf a writer laid: the
+        // look gathered every cell that has anything elsewhere, so this asks nothing more of it. Held here, whoever
+        // laid it, a write never takes such a page into memory to write it out again.
+        if held_laid
+            && lying.iter().all(|(_, value)| value.is_none())
+            && !Leaf::open(&bytes).is_ok_and(|leaf| leaf.every_value_here())
+        {
+            return Err(Error::NotTheTree(Malformed::Reserved));
+        }
         match (kind, level) {
             // Its structure is held: a read walked it, each value's pages held to the file, each key's rest read and
             // held to its hash, and each key after the one before. Nothing of that is asked again.
