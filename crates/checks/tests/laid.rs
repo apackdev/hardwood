@@ -421,7 +421,9 @@ fn a_leaf_forged_not_to_say_every_value_is_here_taken_as_rows_is_laid_again_sayi
             db.store().forget();
         }
         db.begin().expect("no write is open");
+        let as_rows = db.pages_as_rows();
         assert_eq!(db.put(b"t", &first, b"another value"), Ok(true), "forgot {forgot}: the put");
+        assert!(db.pages_as_rows() > as_rows, "forgot {forgot}: the write did not take the leaf in as rows");
         db.commit().expect("it is committed");
         let bytes = db.store().file().bytes();
         let saying_it = nodes(&db).into_iter().filter(|(_, kind)| *kind == Kind::Leaf).find_map(|(number, _)| {
