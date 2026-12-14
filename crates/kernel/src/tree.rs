@@ -3531,6 +3531,51 @@ mod tests {
         }
     }
 
+    /// A branch held as its page is written over that page only under the fence it was read under (W38): the bytes of
+    /// the page's prefix and then of its first separator, every one of both and none more. Of pages with a prefix and
+    /// with none, whose first separator has no byte, a few, or more than a compare of eight at a time takes at once.
+    #[test]
+    fn a_branch_held_as_its_page_is_under_the_fence_its_page_has_and_under_no_other() {
+        let child = Child {
+            page: PageNumber::new(9).expect("a page"),
+            checksum: 0,
+            stamp: Seq::NONE,
+            interval: Seq::NONE,
+            count: 1,
+            hash: [0; 16],
+        };
+        let mut asked = 0;
+        for prefix in [&b""[..], b"p:", b"a prefix of more than eight bytes:"] {
+            for first in [&b""[..], b"k", b"kept/a", b"a first separator of more than sixteen bytes"] {
+                let mut page = vec![0; 4_096];
+                let mut writer = branch::Writer::new(&mut page, Seq::NONE, prefix, 0).expect("it is begun");
+                for here in [first.to_vec(), [first, b"m"].concat(), [first, b"z"].concat()] {
+                    let entry = branch::Entry { key: Part::whole(&here), child, summary: &[] };
+                    writer.push(&entry).expect("a page holds it");
+                }
+                writer.finish();
+                let over = Over::of(page.into(), &child).expect("a page of entries");
+                let fence = [prefix, first].concat();
+                assert!(over.fenced_by(&fence), "{fence:?}");
+                // A byte more, and a byte fewer.
+                assert!(!over.fenced_by(&[&fence[..], &[0]].concat()), "{fence:?} and a byte");
+                if let Some((_, fewer)) = fence.split_last() {
+                    assert!(!over.fenced_by(fewer), "{fence:?} but a byte");
+                }
+                // As long, and another byte at any one place: in the prefix, and in the separator.
+                for at in 0..fence.len() {
+                    let mut other = fence.clone();
+                    other[at] ^= 1;
+                    assert!(!over.fenced_by(&other), "{fence:?} but for byte {at}");
+                    asked += 1;
+                }
+                // As long as the prefix alone, where the separator has bytes: the second entry's is not asked after.
+                assert_eq!(over.fenced_by(prefix), first.is_empty(), "{fence:?}");
+            }
+        }
+        assert!(asked > 150, "{asked}");
+    }
+
     /// A branch page is held as its page only where it has an entry and none of its separators goes on elsewhere
     /// (W39): one of no entry, which no writer lays and a file made elsewhere could hold, has no entry for a key to
     /// be under, and a separator that goes on elsewhere is not whole where it lies.
