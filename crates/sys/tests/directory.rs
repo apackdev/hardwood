@@ -354,6 +354,35 @@ fn a_write_within_the_length_an_open_knows_asks_the_system_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Parts written one after another (W43) are held to the file's length as one write of them joined is: within what
+/// an open knows nothing is asked, and they read back as they would joined; past it the length is asked once, and
+/// parts that would end past the end are refused with none of them written, the first as little as the last.
+#[test]
+fn parts_written_within_the_length_an_open_knows_ask_nothing_and_past_the_end_none_is_written() {
+    use hardwood_kernel::system::{Fault, File as _};
+    let dir = fresh("known-parts");
+    let mut directory = Directory::open(&dir).expect("there");
+    let mut data = directory.data().expect("it opens");
+    data.grow(1 << 16).expect("it grows");
+    let asked = data.asked();
+    let parts: Vec<Vec<u8>> = (0..16_u8).map(|nth| vec![nth + 1; 4096]).collect();
+    let lie: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    assert_eq!(data.write_parts(0, &lie), Ok(()));
+    assert_eq!(data.asked(), asked, "sixteen parts within what it knows");
+    let mut read = vec![0; 1 << 16];
+    data.copy_out(0, &mut read).expect("it reads");
+    assert!(read == parts.concat(), "as they would be joined");
+    // The last two would end a page past the end: nothing is written, of them or of the fourteen before.
+    assert_eq!(data.write(0, &[0; 1 << 16]), Ok(()));
+    let asked = data.asked();
+    assert_eq!(data.write_parts(4096, &lie), Err(Fault::PastTheEnd { at: 4096, len: 1 << 16, file: 1 << 16 }));
+    assert_eq!(data.asked(), asked + 1, "past it asks once");
+    data.copy_out(0, &mut read).expect("it reads");
+    assert!(read.iter().all(|byte| *byte == 0), "and none of them is written");
+    drop((data, directory));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A copy out of a file no map covers, a journal's segment, asks the system nothing where it reads whole (W12): the
 /// read answers whether the file is long enough. Within what the open knew, and past it into what another open grew
 /// the file to, it reads whole and asks nothing; past what another cut it to, it reads short and is answered past
