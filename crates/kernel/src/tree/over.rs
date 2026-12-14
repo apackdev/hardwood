@@ -82,12 +82,12 @@ impl Over {
         }
         // The separators are in order, so what the second and the last begin with alike every one between does.
         let shared = if len < 2 {
-            &[][..]
+            (0, 0)
         } else {
             let (second, last) = (branch.key(1).ok()?.here, branch.key(len - 1).ok()?.here);
-            &second[..second.iter().zip(last).take_while(|(one, other)| one == other).count()]
+            lies(&page, &second[..second.iter().zip(last).take_while(|(one, other)| one == other).count()])?
         };
-        let (prefix, shared) = (lies(&page, branch.prefix())?, lies(&page, shared)?);
+        let prefix = lies(&page, branch.prefix())?;
         let numbers = (1..len).map(|_| Cell::new(0)).collect();
         Some(Over { page, child: *child, read: Vec::new(), prefix, shared, numbers })
     }
