@@ -891,10 +891,15 @@ fn a_scan_of_a_leaf_a_write_has_changed_asks_for_no_row_of_it() {
         .expect("it is committed")
         .1;
     assert_eq!(given, (240, 24_000), "three rows a scan, each a hundred bytes");
-    // As it is, every row of the leaf, some forty, its key and its value, at every scan: 6,256 asks, of 759,840
-    // bytes in a build with checks and 759,200 in one without. Written before the change: nothing but the room a key is put together in, which the
-    // first scan asks for and the rest are lent: one ask or none, of under 4,096 bytes.
-    assert!(asked.0 <= 1 && asked.1 < 4_096, "{asked:?} asked for, by eighty scans of three rows");
+    // As it was, every row of the leaf, some forty, its key and its value, at every scan: 6,256 asks, of 759,840
+    // bytes in a build with checks and 759,200 in one without. Written before the change: nothing but the room a key
+    // is put together in, which the first scan asks for and the rest are lent: one ask or none, of under 4,096 bytes.
+    // Read: 82 asks, of 670 bytes, in either build. The bytes are as written and the asks are not: the room is
+    // asked for and grown once, two asks, and each scan asks once for eight bytes that are none of the walk's.
+    // Every read inside a write copies the tree it reads (`Db::fetch`), and a root that was read from a page has
+    // the list of the pages it was read from, one number. I wrote the figure from the walk and did not read what a
+    // scan asks before it walks.
+    assert_eq!(asked, (82, 670), "asked for, by eighty scans of three rows");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

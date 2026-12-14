@@ -107,6 +107,14 @@ pub(super) struct Laid {
     hash: u128,
 }
 
+/// A value of a leaf held as bytes, as a walk is given it (W45): its bytes where they lie, in its cell or held beside
+/// the leaf; or one held beside it that is not its bytes; or where it lies in pages of its own.
+pub(super) enum Lies<'a> {
+    Here(&'a [u8]),
+    Held(&'a Value),
+    There(Spill),
+}
+
 /// Where a key is in a leaf held as bytes, or would go: its buffer, and where in it as `binary_search` gives it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Place {
@@ -440,6 +448,64 @@ impl Buffer {
         (0..self.len()).map(|nth| (self.key(nth), self.value(nth))).collect()
     }
 
+    /// Its cells whose keys are in `range`. Its keys are in order, so they lie together: each end is searched for,
+    /// and no cell between is looked at.
+    fn within(&self, range: &Range, ordered: &mut u64) -> core::ops::Range<usize> {
+        let start = match &range.0 {
+            Bound::Unbounded => 0,
+            Bound::Included(start) => self.find(start, ordered).unwrap_or_else(|at| at),
+            Bound::Excluded(start) => self.find(start, ordered).map_or_else(|at| at, |at| at + 1),
+        };
+        let end = match &range.1 {
+            Bound::Unbounded => self.len(),
+            Bound::Included(end) => self.find(end, ordered).map_or_else(|at| at, |at| at + 1),
+            Bound::Excluded(end) => self.find(end, ordered).unwrap_or_else(|at| at),
+        };
+        start..end.max(start)
+    }
+
+    /// Its rows whose keys are in `range`, in order or backward, each given to `each` where it lies until `each`
+    /// says to stop (W45): whether it went on to the end. A key is put together in `key`, the leaf's prefix written
+    /// once and each key's part after it over the one before; a value is given as [`Lies`] says, and none is
+    /// copied. It is the rows [`Buffer::rows`] makes, those of the range, and no row is made.
+    fn walk<E>(
+        &self,
+        range: &Range,
+        backward: bool,
+        ordered: &mut u64,
+        key: &mut Bytes,
+        each: &mut dyn FnMut(&[u8], Lies<'_>) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        let within = self.within(range, ordered);
+        let leaf = self.leaf();
+        let prefix = leaf.prefix().len();
+        key.clear();
+        key.extend_from_slice(leaf.prefix());
+        for nth in 0..within.len() {
+            let at = if backward { within.end - 1 - nth } else { within.start + nth };
+            self.reads.one();
+            let cell = leaf.cell(at).expect("its cells are cells");
+            key.truncate(prefix);
+            key.extend_from_slice(cell.key.here);
+            if let Some(spill) = &cell.key.rest {
+                key.extend_from_slice(&self.rests[&spill.hash]);
+            }
+            let value = match cell.value.rest {
+                None => Lies::Here(cell.value.here),
+                // One held beside the leaf, its cell's spill a stand-in, is given as it is held.
+                Some(spill) => match self.held.get(key.as_slice()) {
+                    Some(Value::Here(bytes) | Value::Hashed(bytes, _)) => Lies::Here(bytes),
+                    Some(held) => Lies::Held(held),
+                    None => Lies::There(spill),
+                },
+            };
+            if !each(key, value)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// How the `nth` cell's key compares with `key`.
     fn compare(&self, nth: usize, key: &[u8], ordered: &mut u64) -> Ordering {
         let rests = |spill: &Spill| Ok::<_, Malformed>(&self.rests[&spill.hash][..]);
@@ -633,6 +699,26 @@ impl Laid {
         self.run.iter().flat_map(Buffer::rows).collect()
     }
 
+    /// Its rows whose keys are in `range`, in order or backward, each given to `each` where it lies until `each`
+    /// says to stop (W45): whether it went on to the end. The buffers are in the order of their keys, so each is
+    /// walked in its turn, the last first if backward.
+    pub(super) fn walk<E>(
+        &self,
+        range: &Range,
+        backward: bool,
+        ordered: &mut u64,
+        key: &mut Bytes,
+        each: &mut dyn FnMut(&[u8], Lies<'_>) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        for nth in 0..self.run.len() {
+            let buffer = &self.run[if backward { self.run.len() - 1 - nth } else { nth }];
+            if !buffer.walk(range, backward, ordered, key, each)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The row with `n` rows before it.
     pub(super) fn nth(&self, mut n: usize) -> Option<(Bytes, Value)> {
         for buffer in &self.run {
@@ -763,6 +849,59 @@ mod tests {
         assert_eq!(laid.len(), rows.len(), "{what}");
     }
 
+    /// A walk of a leaf held as bytes gives the rows of a range that its rows have, in order or backward, each value
+    /// as the leaf holds it, and stops where it is told to (W45). The ends of the range are drawn: a key the leaf
+    /// has, one it has not, or none, each end of the range in or out of it, and a start past its end.
+    fn walks(laid: &Laid, rows: &[Row], drawn: &mut Drawn, what: &str) -> usize {
+        let end = |drawn: &mut Drawn| {
+            let key = match drawn.below(3) {
+                0 if !rows.is_empty() => rows[drawn.below(rows.len())].0.clone(),
+                1 => [&b"user:"[..drawn.below(6)], &vec![b'a' + drawn.below(4) as u8; drawn.below(3)]].concat(),
+                _ => vec![b'a' + drawn.below(4) as u8; drawn.below(3)],
+            };
+            match drawn.below(3) {
+                0 => Bound::Unbounded,
+                1 => Bound::Included(key),
+                _ => Bound::Excluded(key),
+            }
+        };
+        let range: Range = (end(drawn), end(drawn));
+        let (backward, at_most) = (drawn.below(2) == 0, 1 + drawn.below(2 * rows.len() + 2));
+        let mut within: Vec<&Row> =
+            rows.iter().filter(|(key, _)| after_start(&range, key) && before_end(&range, key)).collect();
+        if backward {
+            within.reverse();
+        }
+        let mut given = Vec::new();
+        let more = laid
+            .walk::<()>(&range, backward, &mut 0, &mut Vec::new(), &mut |key, value| {
+                let value = match value {
+                    Lies::Here(bytes) => format!("here {bytes:?}"),
+                    Lies::Held(value) => format!("held {value:?}"),
+                    Lies::There(spill) => format!("there {spill:?}"),
+                };
+                given.push((key.to_vec(), value));
+                Ok(given.len() < at_most)
+            })
+            .expect("nothing refuses");
+        let as_held = |value: &Value| match value {
+            Value::Here(bytes) | Value::Hashed(bytes, _) => format!("here {:?}", &bytes[..]),
+            Value::There(spill) => format!("there {spill:?}"),
+            held @ Value::Grown(_) => format!("held {held:?}"),
+        };
+        let rows: Vec<_> = within.iter().take(at_most).map(|(key, value)| (key.clone(), as_held(value))).collect();
+        assert_eq!(given, rows, "{what}: {range:?}, backward {backward}, at most {at_most}");
+        assert_eq!(more, within.len() < at_most, "{what}: {range:?}, whether it went on to the end");
+        // A walk that refuses gives its refusal, and no row after it.
+        let mut asked = 0;
+        let refused = laid.walk(&range, backward, &mut 0, &mut Vec::new(), &mut |_, _| {
+            asked += 1;
+            if asked == at_most { Err(asked) } else { Ok(true) }
+        });
+        assert_eq!(refused, if within.len() < at_most { Ok(true) } else { Err(at_most) }, "{what}: {range:?}");
+        within.len()
+    }
+
     /// Drawn puts, puts over and deletes made of a leaf held as bytes, from nothing and past a page, each held to the
     /// same made of rows: a change in place, a buffer laid again where its prefix changes, one cut in two where it no
     /// longer fits, one emptied and gone; long keys, and values with no place yet; and what no leaf holds, a value a
@@ -770,7 +909,7 @@ mod tests {
     /// keeps what it had.
     #[test]
     fn a_change_is_the_rows_changed_and_each_buffer_the_writer_s_bytes() {
-        let mut seen = [0_usize; 6];
+        let (mut seen, mut walked) = ([0_usize; 6], [0_usize; 4]);
         for seed in 1..=200_u64 {
             let mut drawn = Drawn(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let size = [512, 1024][drawn.below(2)];
@@ -827,6 +966,8 @@ mod tests {
                 seen[4] +=
                     usize::from(mark.run.iter().zip(&laid.run).any(|(one, other)| !Rc::ptr_eq(&one.page, &other.page)));
                 holds(&laid, &rows, size, &what);
+                let within = walks(&laid, &rows, &mut drawn, &what);
+                walked[usize::from(within > 0) + usize::from(within > 1) + usize::from(within == rows.len())] += 1;
                 // What its rows hash to moves with each change, whatever the row replaced was: in its cell, lying
                 // elsewhere, or held beside the leaf with a stand-in in its cell (W27).
                 let summed = rows.iter().fold(0u128, |hash, (key, value)| hash.wrapping_add(value.lift(key)));
@@ -835,6 +976,8 @@ mod tests {
         }
         // Changes in place, buffers cut in two and gone, runs past a page, marks kept, changes left to rows.
         assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
+        // Walks of no row, of one, of some and of every row.
+        assert!(walked.iter().all(|count| *count > 500), "{walked:?}");
     }
 
     /// A buffer held by nothing else is changed where it lies: a put over, a put and a delete copy none of its page.
