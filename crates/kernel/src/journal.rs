@@ -46,7 +46,7 @@ use core::fmt;
 use hardwood_format::Malformed;
 use hardwood_format::file::Database;
 use hardwood_format::hash::Hash128;
-use hardwood_format::journal::{Kind, Op, Record, Refused, Segment, Writer, chain};
+use hardwood_format::journal::{Kind, Op, Record, Refused, Segment, Writer, chain, seal_by};
 use hardwood_format::seq::Seq;
 
 use crate::system::{Fault, File, System};
@@ -606,7 +606,8 @@ impl<F: File> Journal<F> {
         Ok(end <= asked)
     }
 
-    /// Put a record together in the buffer, following the record before the tail, and say how long it is.
+    /// Put a record together in the buffer, following the record before the tail, and say how long it is. It is closed
+    /// and not sealed: [`Journal::write`] seals it, by the sum of the file it goes into.
     fn build(&mut self, kind: Kind, epoch: u32, durable: Seq, ops: &[Op<'_>]) -> Result<u64, Error> {
         let follows = self.chain.unwrap_or_default();
         let mut writer = Writer::new(&mut self.buffer, kind, epoch, durable, follows).map_err(|_| Error::TooLarge)?;
@@ -616,15 +617,18 @@ impl<F: File> Journal<F> {
                 Refused::NoOps => Error::NotASeal,
             })?;
         }
-        Ok(writer.finish() as u64)
+        Ok(writer.close() as u64)
     }
 
     /// Write the record in the buffer at the tail: where the tail is after it, and its chain hash.
     fn write(&mut self, len: u64) -> Result<(Place, Hash128), Error> {
         let Place { segment, at } = self.tail;
-        let record = &self.buffer[..usize::try_from(len).expect("a record is at most a MiB")];
-        let chain = chain(record);
         let file = self.segments.get_mut(&segment).and_then(Option::as_mut).ok_or(Error::Missing(segment))?;
+        let record = &mut self.buffer[..usize::try_from(len).expect("a record is at most a MiB")];
+        // Sealed by the file's sum, which is the processor's instruction where it has one, and not the format's.
+        seal_by(record, |before, input| file.crc32c(before, input));
+        let record = &*record;
+        let chain = chain(record);
         self.unsynced.insert(segment);
         // Counted before it is written: a write the system refuses may have written some of it.
         self.furthest = self.furthest.max(Place { segment, at: at + len });

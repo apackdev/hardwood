@@ -359,7 +359,7 @@ impl<'a> Following<'a> {
 fn following(said: &Said, space: &Space, back: &Back) -> Result<Followed, Error> {
     let mut following = Following::from(said, space);
     for (_, bytes) in back.read.iter().rev() {
-        following.apply(&space::read(bytes)?)?;
+        following.apply(&space::read_held(bytes)?)?;
     }
     Ok(following.done()?)
 }
@@ -438,6 +438,7 @@ impl Building {
 /// A commit's chain as it was read back: its pages after the follower's own commit, newest first, and whether it
 /// stopped at that commit's newest page, or else read to the chain's first.
 struct Back {
+    /// Each page as [`Db::chain_page`] gave it, held to its checksum there: read again by [`space::read_held`].
     read: Vec<(Before, Vec<u8>)>,
     stopped: bool,
 }
@@ -618,7 +619,8 @@ impl<F: File> Db<F> {
         Ok((spill, said))
     }
 
-    /// Read a page of a chain, as the page after it names it or, for its newest, as its commit's words do.
+    /// Read a page of a chain, as the page after it names it or, for its newest, as its commit's words do, and held
+    /// to its checksum by the file's sum: what it gives is read after by [`space::read_held`], which takes none.
     fn chain_page(&mut self, page: PageNumber, held: Result<Before, [u8; 16]>) -> Result<Vec<u8>, Error> {
         let mut bytes = vec![0; self.store.page_size()];
         self.store.read_spilled(page, 0, &mut bytes)?;
@@ -633,7 +635,9 @@ impl<F: File> Db<F> {
         if !whole {
             return Err(Error::NotTheTree(Malformed::Reserved));
         }
-        space::read(&bytes)?;
+        // Held to its checksum here, once, by the file's sum: what reads it after this has it held.
+        let file = self.store.file();
+        space::read_by(&bytes, |before, input| file.crc32c(before, input))?;
         Ok(bytes)
     }
 
@@ -700,7 +704,7 @@ impl<F: File> Db<F> {
             }
         };
         for (this, bytes) in back.read.iter().rev() {
-            building.apply(&space::read(bytes)?)?;
+            building.apply(&space::read_held(bytes)?)?;
             chain.push(*this);
         }
         Ok(building.done(newest.stamp, chain, whole)?)
@@ -773,7 +777,7 @@ impl<F: File> Db<F> {
                 own(&mut self.store)?.given_out(page.get() + 1)?;
             }
             let bytes = self.chain_page(page, held)?;
-            let page_read = space::read(&bytes)?;
+            let page_read = space::read_held(&bytes)?;
             let checksum = u32::from_le_bytes(bytes[4..8].try_into().expect("four bytes"));
             let this = Before { page, checksum, stamp: page_read.stamp };
             if has.is_some_and(|(seq, last)| seq == page_read.stamp && last == this) {
@@ -803,7 +807,7 @@ impl<F: File> Db<F> {
         let (mut page, mut held) = (spill.page, Err(spill.hash));
         loop {
             let bytes = self.chain_page(page, held)?;
-            let read = space::read(&bytes)?;
+            let read = space::read_held(&bytes)?;
             // A chain's stamps only grow from its first page to its newest.
             if read.stamp <= since {
                 return Ok(());

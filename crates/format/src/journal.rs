@@ -852,20 +852,40 @@ impl<'w> Writer<'w> {
     /// Close the record: say its length and seal it. How many bytes it is.
     #[must_use]
     pub fn finish(self) -> usize {
+        let record = self.closed();
+        seal_by(record, crc32c);
+        record.len()
+    }
+
+    /// Close the record and say how many bytes it is, its length said and the four bytes of its checksum zero: it is
+    /// no record a reader takes until [`seal_by`] seals it, which whoever writes it does with the sum it has.
+    #[must_use]
+    pub fn close(self) -> usize {
+        self.closed().len()
+    }
+
+    /// [`Writer::close`], giving the record's bytes.
+    fn closed(self) -> &'w mut [u8] {
         let record = &mut self.into[..self.at];
         record[..4].copy_from_slice(&(self.at as u32).to_le_bytes());
         record[4..8].fill(0);
-        let checksum = crc32c(0, record);
-        record[4..8].copy_from_slice(&checksum.to_le_bytes());
-        self.at
+        record
     }
+}
+
+/// Seal a record [`Writer::close`] closed, with CRC32C taken by `sum`: a function that gives what [`crc32c`] gives,
+/// on every input. Its checksum.
+pub fn seal_by(record: &mut [u8], sum: impl Fn(u32, &[u8]) -> u32) -> u32 {
+    let checksum = sum(sum(sum(0, &record[..4]), &[0; 4]), &record[8..]);
+    record[4..8].copy_from_slice(&checksum.to_le_bytes());
+    checksum
 }
 
 #[cfg(test)]
 mod tests {
     use core::ops::Bound;
 
-    use super::{Extents, Kind, MAGIC, Op, Record, Refused, Segment, Writer, chain};
+    use super::{Extents, Kind, MAGIC, Op, Record, Refused, Segment, Writer, chain, seal_by};
     use crate::branch::Child;
     use crate::catalog::{Entry, Field, Layout};
     use crate::file::Database;
@@ -904,6 +924,27 @@ mod tests {
         into[..4].copy_from_slice(&u32::try_from(len).expect("a test's record is small").to_le_bytes());
         reseal(&mut into[..len]);
         len
+    }
+
+    /// A record closed and sealed by a sum the writer gives is the record [`Writer::finish`] makes, byte for byte;
+    /// closed and not sealed, a reader refuses it.
+    #[test]
+    fn a_record_closed_and_sealed_by_a_sum_is_the_record_finished() {
+        let ops = [Op::Put { tree: b"t", key: b"k", value: b"a value" }, Op::Delete { tree: b"t", key: b"gone" }];
+        let made = |finish: bool| {
+            let mut into = [0; 256];
+            let mut writer = Writer::new(&mut into, Kind::Part, 1, Seq::NONE, FOLLOWS).expect("there is room");
+            ops.iter().for_each(|op| writer.push(op).expect("it fits"));
+            let len = if finish { writer.finish() } else { writer.close() };
+            (into, len)
+        };
+        let ((finished, len), (mut closed, closed_len)) = (made(true), made(false));
+        assert_eq!(len, closed_len);
+        assert!(Record::read(&closed[..len]).is_err(), "closed and not sealed, it is no record");
+        let checksum = seal_by(&mut closed[..len], crc32c);
+        assert_eq!(closed, finished);
+        assert_eq!(checksum.to_le_bytes(), finished[4..8]);
+        assert!(Record::read(&closed[..len]).is_ok());
     }
 
     #[test]

@@ -219,7 +219,8 @@ pub fn write_by(
         at += DROPPED;
     }
     let checksum = page::seal_by(page, sum).expect("a page holds a header");
-    assert!(read(page).is_ok(), "a page of the chain is written only as it is read");
+    // Its checksum was taken as it was sealed, by `sum`, and is not taken again here, nor by the format's tables.
+    assert!(read_held(page).is_ok(), "a page of the chain is written only as it is read");
     checksum
 }
 
@@ -245,7 +246,27 @@ pub struct Space<'s> {
 /// zero, an extent of no pages, of page 0, or that reaches past the end, a free or a waiting list out of order or
 /// with an entry twice, a dropped subtree whose root is page 0 or that is at level 0.
 pub fn read(page: &[u8]) -> Result<Space<'_>, Malformed> {
-    let header = page::check(page)?;
+    read_by(page, crate::hash::crc32c)
+}
+
+/// [`read()`], with CRC32C taken by `sum`: a function that gives what [`crate::hash::crc32c`] gives, on every input.
+///
+/// # Errors
+///
+/// As [`read()`].
+pub fn read_by(page: &[u8], sum: impl Fn(u32, &[u8]) -> u32) -> Result<Space<'_>, Malformed> {
+    page::check_by(page, sum)?;
+    read_held(page)
+}
+
+/// [`read()`] of a page already held to its checksum, by [`read_by`] or as it was sealed: all that [`read()`] holds
+/// it to but the checksum, which is taken again nowhere. Of bytes held to nothing it says nothing a reader can trust.
+///
+/// # Errors
+///
+/// As [`read()`], but for a checksum that is not the page's.
+pub fn read_held(page: &[u8]) -> Result<Space<'_>, Malformed> {
+    let header = page::Header::read(page)?;
     if header.kind != Kind::Space {
         return Err(Malformed::NotA(Kind::Space));
     }
@@ -350,7 +371,7 @@ impl<'s> Space<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Before, Change, Extent, LISTS, read, write};
+    use super::{Before, Change, Extent, LISTS, read, read_by, read_held, write};
     use crate::branch::Child;
     use crate::page::{self, Kind};
     use crate::seq::Seq;
@@ -487,6 +508,26 @@ mod tests {
         write(&mut page, Seq::new(1, 1), None, &Change { end: 9, ..Change::default() });
         page[40] ^= 1;
         assert!(matches!(read(&page), Err(Malformed::Checksum { .. })));
+        assert!(matches!(read_by(&page, crate::hash::crc32c), Err(Malformed::Checksum { .. })));
+        // Held already, it is read for all but its checksum: so what is read held says nothing of a page's sum.
+        assert!(read_held(&page).is_ok());
+    }
+
+    /// A page read by a sum the caller gives, and one read held, are what [`read`] reads: the same page for each, and
+    /// the same refusal for every byte a writer would not write.
+    #[test]
+    fn a_page_of_the_chain_read_by_a_sum_or_held_is_read_as_it_is_by_the_format() {
+        let mut page = [0; 512];
+        let change = Change { end: 20, free_in: &[(3, 2), (9, 1)], waiting_in: &[(4, (12, 2))], ..Change::default() };
+        write(&mut page, Seq::new(1, 7), None, &change);
+        assert_eq!(read_by(&page, crate::hash::crc32c), read(&page));
+        assert_eq!(read_held(&page), read(&page));
+        for at in [0, 1, 16, 22, 34, 42, LISTS, LISTS + 8, LISTS + 40, 511] {
+            let mut changed = page;
+            changed[at] ^= 0x40;
+            page::seal(&mut changed).expect("a page holds a header");
+            assert_eq!(read_held(&changed), read(&changed), "byte {at}");
+        }
     }
 
     #[test]
