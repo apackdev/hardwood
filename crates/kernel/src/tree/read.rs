@@ -221,7 +221,7 @@ impl<F: File> Db<F> {
                 }
                 self.brought += bytes.len() + rests.values().map(Vec::len).sum::<usize>();
                 self.taken_out(child.page);
-                let laid = Buffer::of(bytes, rests);
+                let laid = Buffer::of(bytes, rests, self.kept.rooms());
                 if let Some(write) = self.write.as_mut().filter(|write| write.seq == child.stamp) {
                     write.loaded.insert(child.page.get(), laid.spills().collect());
                 }
@@ -265,7 +265,7 @@ impl<F: File> Db<F> {
                 }
                 self.brought += bytes.len() + rests.values().map(Vec::len).sum::<usize>();
                 self.taken_out(child.page);
-                let laid = Buffer::of(bytes, rests);
+                let laid = Buffer::of(bytes, rests, self.kept.rooms());
                 if let Some(write) = self.write.as_mut().filter(|write| write.seq == child.stamp) {
                     write.loaded.insert(child.page.get(), laid.spills().collect());
                 }

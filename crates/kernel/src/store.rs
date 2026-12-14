@@ -277,9 +277,95 @@ pub struct Kept {
     /// How many pages that are not branches are kept, and how many branches.
     keeps: usize,
     above_keeps: usize,
-    /// The room of a page that was let go of while nothing else held it, for the next page read ([`Kept::room`]):
-    /// one, since a page is read for each pushed out.
-    spare: Option<Rc<[u8]>>,
+    /// The rooms of pages let go of while nothing else held them, for the pages read next ([`Kept::room`]).
+    rooms: Rc<Rooms>,
+}
+
+/// How many rooms of each kind are kept to be used again: 4 MiB of each, of pages of 4 KiB.
+pub const ROOMS: usize = 1024;
+
+/// Rooms of a page's size that nothing holds, kept to be a page's again (W48).
+///
+/// A page read is copied into a room, and a write holds the room of each leaf it read to change until it ends. A
+/// commit lays each page it writes out in a room, and holds it until the page is written. Given back to the
+/// allocator, each is asked for again by the next write, and a write of five hundred leaves asks for a thousand.
+/// Up to [`ROOMS`] of each kind are kept here when they are let go of, and are the next write's: the first write
+/// asks for what it uses, and the writes after it for none while they use no more.
+///
+/// What a room holds is no page: it is written over whole before anything reads it, and a build that checks
+/// itself fills each as it is given back, so that what was there is no longer the page it was.
+#[derive(Debug, Default)]
+pub struct Rooms {
+    /// Rooms a page is read into.
+    read: RefCell<Vec<Rc<[u8]>>>,
+    /// Rooms a page is laid out in, each emptied and with its room still.
+    laid: RefCell<Vec<Vec<u8>>>,
+    /// What stands where a room was taken from to be given back: nothing, in no room of its own.
+    none: Rc<[u8]>,
+}
+
+impl Rooms {
+    /// Room for a page of `size` bytes that is about to be copied into it whole (W37): one given back, which is
+    /// asked of nothing and filled with nothing, or room asked for, where none was given back or it was of another
+    /// size. What it holds is not a page's until one is copied over all of it.
+    #[must_use]
+    pub fn take(&self, size: usize) -> Rc<[u8]> {
+        match self.read.borrow_mut().pop() {
+            Some(room) if room.len() == size => room,
+            // One allocation, and the page copied into it once (R7): the counted slice is made first and filled
+            // where it lies.
+            _ => core::iter::repeat_n(0, size).collect(),
+        }
+    }
+
+    /// Give back the room of a page read: kept if nothing else holds it and fewer than [`ROOMS`] are, and the
+    /// allocator's again if not.
+    pub fn give(
+        &self,
+        #[cfg_attr(not(debug_assertions), expect(unused_mut, reason = "a build with checks fills it"))] mut room: Rc<
+            [u8],
+        >,
+    ) {
+        let mut read = self.read.borrow_mut();
+        if Rc::strong_count(&room) != 1 || room.is_empty() || read.len() >= ROOMS {
+            return;
+        }
+        // Nothing is to be read of what was not copied: where a build checks itself, what was there is no longer
+        // the page it was.
+        #[cfg(debug_assertions)]
+        Rc::get_mut(&mut room).expect("nothing else holds it").fill(0xd5);
+        read.push(room);
+    }
+
+    /// Room to lay a page out in, holding nothing: one given back, with the room it had, or none, which asks for
+    /// its room as it is filled.
+    #[must_use]
+    pub fn take_laid(&self) -> Vec<u8> {
+        self.laid.borrow_mut().pop().unwrap_or_default()
+    }
+
+    /// Give back the room a page of `size` bytes was laid out in: kept, emptied, if it is a page's room and fewer
+    /// than [`ROOMS`] are, and the allocator's again if not. A run of a value's pages laid out as one is no page's
+    /// room, and is not kept to be one.
+    pub fn give_laid(&self, mut room: Vec<u8>, size: usize) {
+        let mut laid = self.laid.borrow_mut();
+        if room.capacity() == size && laid.len() < ROOMS {
+            room.clear();
+            laid.push(room);
+        }
+    }
+
+    /// What stands where a room was taken from to be given back.
+    #[must_use]
+    pub fn none(&self) -> Rc<[u8]> {
+        Rc::clone(&self.none)
+    }
+
+    /// How many rooms are kept: those a page is read into, and those a page is laid out in.
+    #[must_use]
+    pub fn kept(&self) -> (usize, usize) {
+        (self.read.borrow().len(), self.laid.borrow().len())
+    }
 }
 
 /// How many pages that are not branches a database keeps in memory.
@@ -307,8 +393,14 @@ impl Kept {
             above: VecDeque::new(),
             keeps,
             above_keeps: keeps,
-            spare: None,
+            rooms: Rc::default(),
         }
+    }
+
+    /// The rooms it keeps to be used again (W48): a write gives back what it held of them when it ends.
+    #[must_use]
+    pub fn rooms(&self) -> &Rc<Rooms> {
+        &self.rooms
     }
 
     /// Whether a page is kept at `number`: the page that was read there, which may have been used again since.
@@ -336,35 +428,14 @@ impl Kept {
         }
     }
 
-    /// A page is kept no longer: if nothing else holds it, its room is the next page's.
+    /// A page is kept no longer: if nothing else holds it, its room is a page's again.
     fn let_go(&mut self, bytes: Rc<[u8]>) {
-        Kept::spared(&mut self.spare, bytes);
+        self.rooms.give(bytes);
     }
 
-    /// [`Kept::let_go`], of the spare alone.
-    fn spared(spare: &mut Option<Rc<[u8]>>, bytes: Rc<[u8]>) {
-        if Rc::strong_count(&bytes) == 1 {
-            *spare = Some(bytes);
-        }
-    }
-
-    /// Room for a page of `size` bytes that is about to be copied into it whole (W37): that of the last page let go
-    /// of, which is asked of nothing and filled with nothing, or room asked for, where none was let go of or it was
-    /// of another size. What it holds is not a page's until one is copied over all of it.
+    /// Room for a page of `size` bytes that is about to be copied into it whole ([`Rooms::take`]).
     fn room(&mut self, size: usize) -> Rc<[u8]> {
-        match self.spare.take().filter(|spare| spare.len() == size) {
-            #[cfg_attr(not(debug_assertions), expect(unused_mut, reason = "a build with checks fills it"))]
-            Some(mut spare) => {
-                // Nothing is to be read of what was not copied: where a build checks itself, what was there is no
-                // longer the page it was.
-                #[cfg(debug_assertions)]
-                Rc::get_mut(&mut spare).expect("nothing else held it when it was let go").fill(0xd5);
-                spare
-            }
-            // One allocation, and the page copied into it once (R7): the counted slice is made first and filled
-            // where it lies.
-            None => core::iter::repeat_n(0, size).collect(),
-        }
+        self.rooms.take(size)
     }
 
     /// Keep no page any longer, and as many from now on as before.
@@ -396,7 +467,7 @@ impl Kept {
         while order.len() > keeps {
             let Some(oldest) = order.pop_front() else { break };
             if let Some(pushed_out) = self.pages.remove(oldest) {
-                Kept::spared(&mut self.spare, pushed_out);
+                self.rooms.give(pushed_out);
             }
         }
     }
