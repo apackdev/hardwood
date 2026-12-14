@@ -343,6 +343,11 @@ fn lift_hashed(key: &[u8], value: &Hash128) -> u128 {
 #[derive(Clone, Debug)]
 enum Value {
     Here(Shared),
+    /// Bytes in memory that are longer than [`LIFTED`], and what they hash to: hashed once, where they were brought
+    /// into the write ([`Value::brought`]). Their row is lifted by it, and the commit that writes them in pages of
+    /// their own says it of them; neither hashes them again (W34). Bytes are never changed where they are held, and
+    /// what is made of them and more bytes is hashed anew.
+    Hashed(Shared, Hash128),
     There(Spill),
     Grown(Rc<Grown>),
 }
@@ -404,10 +409,29 @@ impl Grown {
 type Row = (Bytes, Value);
 
 impl Value {
+    /// Bytes brought into a write, to be a row's value: with what they hash to, taken here and once, if they are
+    /// longer than [`LIFTED`].
+    fn brought(bytes: Shared) -> Value {
+        if bytes.len() > LIFTED {
+            let hash = Blake3::of(&bytes);
+            Value::Hashed(bytes, hash)
+        } else {
+            Value::Here(bytes)
+        }
+    }
+
+    /// Its bytes, if they are in memory whole.
+    fn here(&self) -> Option<&Shared> {
+        match self {
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Some(bytes),
+            Value::There(_) | Value::Grown(_) => None,
+        }
+    }
+
     /// How many bytes of a cell it takes.
     fn in_cell(&self, limits: Limits) -> usize {
-        match self {
-            Value::Here(bytes) if bytes.len() <= limits.value => bytes.len(),
+        match self.here() {
+            Some(bytes) if bytes.len() <= limits.value => bytes.len(),
             _ => Spill::BYTES,
         }
     }
@@ -415,7 +439,7 @@ impl Value {
     /// How many bytes it is.
     fn len(&self) -> u64 {
         match self {
-            Value::Here(bytes) => bytes.len() as u64,
+            Value::Here(bytes) | Value::Hashed(bytes, _) => bytes.len() as u64,
             Value::There(spill) => spill.len,
             Value::Grown(grown) => grown.len,
         }
@@ -424,7 +448,7 @@ impl Value {
     /// How many bytes of it are in memory.
     fn in_memory(&self) -> usize {
         match self {
-            Value::Here(bytes) => bytes.len(),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => bytes.len(),
             Value::There(_) => Spill::BYTES,
             Value::Grown(grown) => Spill::BYTES + grown.tail.len() + grown.kept.len() * 12,
         }
@@ -434,6 +458,7 @@ impl Value {
     fn lift(&self, key: &[u8]) -> u128 {
         match self {
             Value::Here(bytes) => lift(key, bytes),
+            Value::Hashed(_, hash) => lift_hashed(key, hash),
             Value::There(spill) => lift_hashed(key, &spill.hash),
             Value::Grown(grown) => lift_hashed(key, &grown.hash),
         }
@@ -1214,7 +1239,7 @@ fn in_memory(node: &Node, page: usize) -> usize {
 /// page of each that lies in them, or its head, and every page of the runs one appended to keeps.
 fn value_held(value: &Value, held: &mut BTreeSet<u64>) {
     match value {
-        Value::Here(_) => {}
+        Value::Here(_) | Value::Hashed(..) => {}
         Value::There(rest) => drop(held.insert(rest.page.get())),
         Value::Grown(grown) => {
             held.extend(grown.kept.iter().flat_map(|run| run.page.get()..run.page.get() + run.pages))
@@ -3134,7 +3159,7 @@ mod tests {
                     });
                     // `PREFIX` and what is not room: what is written.
                     let took = SIZE - writer.room();
-                    let rows = rows.into_iter().map(|(key, value)| (key, Value::Here(value.into()))).collect();
+                    let rows = rows.into_iter().map(|(key, value)| (key, Value::brought(value.into()))).collect();
                     let node = Node::Leaf(Rc::new(rows), Read::default());
                     match whole {
                         true => assert_eq!(weight(&node, SIZE, 0), took, "{shared} shared, {long}, {count} rows"),

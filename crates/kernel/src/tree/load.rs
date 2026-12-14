@@ -108,7 +108,7 @@ impl Load {
         let row = |(key, value): &Row| {
             key.capacity()
                 + match value {
-                    Value::Here(bytes) => bytes.asked(),
+                    Value::Here(bytes) | Value::Hashed(bytes, _) => bytes.asked(),
                     Value::There(_) | Value::Grown(_) => 0,
                 }
         };
@@ -179,7 +179,7 @@ impl<F: File> Db<F> {
             return Err(Error::ValueLacksField);
         }
         let (size, limits) = (self.store.page_size(), Limits::of(self.store.page_size()));
-        let row: Row = (key.to_vec(), Value::Here(value.into()));
+        let row: Row = (key.to_vec(), Value::brought(value.into()));
         let cell = |row: &Row, prefix: usize| 7 + sizes(&row.0, Some(&row.1), prefix, limits);
         if let Some(first) = load.rows.first() {
             // Rows in order share no more with the first than the row before did.
@@ -624,7 +624,7 @@ mod tests {
         db.hold_out(&[(first, 10)]).expect("it is held out");
         let mut load = Load::new(Layout::default(), Seq::new(0, 1)).expect("the layout is sound");
         load.give((first, 1));
-        let rows: Vec<Row> = alloc::vec![(b"k".to_vec(), Value::Here(alloc::vec![7; 9000].into()))];
+        let rows: Vec<Row> = alloc::vec![(b"k".to_vec(), Value::brought(alloc::vec![7; 9000].into()))];
         let (stamp, layout) = (load.stamp, load.layout);
         let written = db.filled(&mut load, |db| {
             db.write_leaves(&rows, &[], stamp, layout, true, &alloc::collections::BTreeMap::new())
@@ -657,7 +657,7 @@ mod tests {
             (0..count).map(|n| (alloc::vec![b'a' + n], alloc::vec![n; len(n)])).collect()
         };
         let weighs = |rows: &[(Vec<u8>, Vec<u8>)]| {
-            let rows = rows.iter().map(|(key, value)| (key.clone(), Value::Here(value.clone().into()))).collect();
+            let rows = rows.iter().map(|(key, value)| (key.clone(), Value::brought(value.clone().into()))).collect();
             weight(&Node::Leaf(Rc::new(rows), Read::default()), SIZE, 0)
         };
         // A leaf weighs more with each byte of its last value, so the last length that fills it is searched by halves.

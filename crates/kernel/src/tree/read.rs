@@ -76,7 +76,7 @@ impl<F: File> Db<F> {
     /// A row's value, read where it lies if that is not in memory.
     fn value(&mut self, value: &Value) -> Result<Bytes, Error> {
         match value {
-            Value::Here(bytes) => Ok(bytes.to_vec()),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(bytes.to_vec()),
             Value::There(spill) => self.spilled(spill),
             Value::Grown(grown) => self.grown_bytes(grown),
         }
@@ -86,7 +86,7 @@ impl<F: File> Db<F> {
     /// from where it lies.
     fn value_with<T>(&mut self, value: &Value, with: impl FnOnce(&[u8]) -> T) -> Result<T, Error> {
         match value {
-            Value::Here(bytes) => Ok(with(bytes)),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(with(bytes)),
             Value::There(spill) => Ok(with(&self.spilled(spill)?)),
             Value::Grown(grown) => Ok(with(&self.grown_bytes(grown)?)),
         }
@@ -95,7 +95,7 @@ impl<F: File> Db<F> {
     /// The summary of a row's value, which is read for it only if the tree keeps one.
     pub(super) fn summary_of(&mut self, layout: Layout, value: &Value) -> Result<Summary, Error> {
         match value {
-            Value::Here(bytes) => Ok(Summary::of(layout, bytes)),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(Summary::of(layout, bytes)),
             _ if layout.summary() == 0 => Ok(Summary::NONE),
             value => Ok(Summary::of(layout, &self.value(value)?)),
         }
@@ -921,7 +921,7 @@ impl<F: File> Db<F> {
                         continue;
                     }
                     let more = match value {
-                        Value::Here(bytes) => each(key, bytes),
+                        Value::Here(bytes) | Value::Hashed(bytes, _) => each(key, bytes),
                         value => each(key, &self.value(value)?),
                     };
                     if !more {
