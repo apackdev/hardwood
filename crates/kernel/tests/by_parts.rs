@@ -299,3 +299,43 @@ fn a_walk_reads_a_leaf_held_and_not_kept_into_the_reader_s_bytes_and_keeps_none(
     assert_eq!(costs[1].0, 1, "the second get reads the leaf whole and keeps it: {costs:?}");
     assert_eq!(costs[2], (0, 0), "and it is kept after a walk of every leaf: {costs:?}");
 }
+
+/// A leaf whose prefix is longer than what is copied first of a leaf is got by parts as its rows say (W40): the key is
+/// set against the prefix once, and only after the rest of the leaf's head, the end of the prefix with the slots, is
+/// copied. Its keys share three hundred bytes and more, where two hundred and fifty-six are copied first.
+#[test]
+fn a_leaf_whose_prefix_is_longer_than_what_is_copied_first_is_got_by_parts() {
+    const LONG: u32 = 60_000;
+    let long = |n: u32| [vec![b'p'; 300], format!("{n:05}").into_bytes()].concat();
+    let machine = Machine::new();
+    let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    let rows: Rows = (0..LONG).step_by(2).map(|n| (long(n), vec![n as u8; 96])).collect();
+    hold.transact(|db| {
+        db.create_tree(b"p", Layout::default())?;
+        rows.iter().try_for_each(|(key, value)| db.put(b"p", key, value).map(|_| ()))
+    })
+    .expect("it is committed");
+    let mut reader = hold.read().expect("it begins");
+    let mut pass = |scattered: bool| {
+        reader
+            .read(|tree| {
+                let (pages, bytes) = (tree.store().pages_read(), tree.store().bytes_copied());
+                for n in 0..LONG {
+                    let n = if scattered { (n * 7_919 + 13) % LONG } else { n };
+                    let got = tree.get(At::Newest, b"p", &long(n))?;
+                    assert_eq!(got.as_ref(), rows.get(&long(n)), "row {n}, scattered: {scattered}");
+                }
+                Ok((tree.store().pages_read() - pages, tree.store().bytes_copied() - bytes))
+            })
+            .expect("it reads")
+    };
+    // In order, each leaf is read whole and held to its structure: more leaves than twice what a reader keeps.
+    let (pages, _) = pass(false);
+    assert!(pages > 600, "the tree is of {pages} pages");
+    // From leaf to leaf, most are not among those kept and are read by parts: the head of each is past what is
+    // copied first, so a get copies the rest of it, and under a third of a page in all.
+    let (pages, bytes) = pass(true);
+    let gets = u64::from(LONG);
+    assert!(pages < 40, "{pages} pages copied whole by {gets} gets of leaves believed");
+    assert!(bytes > gets * 400 && bytes < gets * 1_300, "{bytes} bytes copied by {gets} gets");
+}
