@@ -252,8 +252,10 @@ pub fn taken(floor: &[Reading], against: &Reading) -> Result<Option<f64>, Vec<St
         let apart = against.median - itself.median;
         (apart.abs() > limit).then(|| apart - limit.copysign(apart))
     });
-    // Past every floor's, by the nearest: floors that pass their gate lie nearer each other than a limit is wide, so
-    // what is past them all is on one side of them all.
+    // Past every floor's, by the nearest. What is past them all is on one side of them all: to be over one and
+    // under another it would lie more than both limits from the two, and floors that pass their gate are no further
+    // apart than three of each one's own error, which is less than the two limits together, each being of that
+    // floor's error and this reading's.
     let past: Option<Vec<f64>> = past.collect();
     Ok(past.and_then(|past| past.into_iter().reduce(|least, by| if by.abs() < least.abs() { by } else { least })))
 }
