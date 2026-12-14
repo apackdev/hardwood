@@ -86,6 +86,29 @@ fn a_scan_orders_its_ends_against_the_prefix_of_each_page_once() {
     assert!(prefixes <= scans * 16, "{prefixes} prefixes ordered by {scans} scans of ten rows");
 }
 
+/// Inside a write, a scan of a leaf the write has changed orders each of its ends against the leaf's prefix once, as
+/// it does of a page (W45), and against the prefix of each of the two branches it goes down through: six a scan of a
+/// row the write put.
+#[test]
+fn a_scan_inside_a_write_orders_its_ends_against_the_prefix_of_the_leaf_it_changed_once() {
+    let mut db = twenty_thousand();
+    db.begin().expect("no write is open");
+    for n in (0..19_000).step_by(970) {
+        assert_eq!(db.put(b"t", &row(n), &[1; 100]), Ok(true));
+    }
+    let before = db.prefixes_ordered();
+    let mut scans = 0;
+    for n in (0..19_000).step_by(970) {
+        let range = (Bound::Included(row(n)), Bound::Included(row(n)));
+        let rows = db.scan(At::Writing, b"t", &range, false, usize::MAX).expect("it is scanned");
+        assert_eq!(rows, [(row(n), vec![1; 100])], "row {n}");
+        scans += 1;
+    }
+    let prefixes = db.prefixes_ordered() - before;
+    assert_eq!(prefixes, scans * 6, "{prefixes} prefixes ordered by {scans} scans of a row inside a write");
+    db.commit().expect("it is committed");
+}
+
 /// Inside a write, a key is found under a branch held as its page by the first eight bytes of each separator past
 /// what the separators share, as a number kept beside the page once a search has looked at the separator: a
 /// separator is read where it lies in the page by the first search that comes to it, and after that only by a
