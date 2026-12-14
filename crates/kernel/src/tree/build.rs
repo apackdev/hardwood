@@ -846,11 +846,14 @@ impl<F: File> Db<F> {
         seq: Seq,
         layout: Layout,
         last: bool,
-    ) -> Result<Vec<(Fence<'n>, Under)>, Error> {
+    ) -> Result<(Vec<(Fence<'n>, Under)>, bool), Error> {
         // Room for every child at once (W14): a child that is a page comes to one entry, and all but a few are.
         let mut below: Vec<(Fence<'n>, Under)> = Vec::with_capacity(entries.len());
         // Whether a child that held nothing came first: the keys it covered fall to the next written.
         let mut emptied_first = false;
+        // Whether every entry came to one page: then each is under the separator its entry has, the first under the
+        // fence, and the branch has the entries it had (W38).
+        let mut one_each = true;
         for (at, (separator, child)) in entries.iter().enumerate() {
             // The first thing written is under the fence, whatever separator its entry had: what was first may
             // hold nothing now.
@@ -863,6 +866,7 @@ impl<F: File> Db<F> {
                 below.push((Fence::Borrowed(fence), *child));
             } else {
                 self.write_out(child, fence, seq, layout, last, &mut below)?;
+                one_each &= below.len() == from + 1;
                 if below.len() == from {
                     // It holds nothing and goes: the keys it covered are the entry's before it now, or the next's
                     // if it was first, and that entry's interval moves, though its page may not be written.
@@ -878,7 +882,99 @@ impl<F: File> Db<F> {
                 emptied_first = false;
             }
         }
-        Ok(below)
+        Ok((below, one_each))
+    }
+
+    /// A branch written again over the separators it was read with, each of its entries leading to one page still:
+    /// the page it was read from, with what each entry says of its child written over where it lies, and the
+    /// commit's stamp and the page's sum (W38). No separator is read, weighed for a cut or laid: of a branch of a
+    /// hundred children one of which changed, laying it again entry by entry was a ninth of a large write's time.
+    /// Nothing, where it is not such a branch, and [`Db::write_branches`] writes it.
+    ///
+    /// It is such a branch where its page was kept as it was read ([`Read::was`]: no separator of it goes on
+    /// elsewhere), every entry is under a separator read from that page, they are all of the page's and in its
+    /// order, the first is the fence the branch is written under, each came to one page, and the summary is as wide
+    /// as the page has it. The page a writer lays for those separators is then the page read, but for the children:
+    /// a build with checks lays it as well, and holds the two equal.
+    fn written_over(
+        &mut self,
+        entries: &[(Sep, Node)],
+        read: &Read,
+        below: &[(Fence<'_>, Under)],
+        fence: &[u8],
+        seq: Seq,
+        layout: Layout,
+    ) -> Result<Option<Under>, Error> {
+        let Some(Was { page: was, keys }) = &read.was else { return Ok(None) };
+        let wide = layout.summary();
+        let stands = below.len() == entries.len()
+            && was.len() == self.store.page_size()
+            && Branch::open(was).is_ok_and(|branch| branch.len() == entries.len() && branch.summary() == wide)
+            && entries.first().is_some_and(|(first, _)| first.as_slice() == fence)
+            && entries
+                .iter()
+                .try_fold(0, |from, (separator, _)| match separator {
+                    Sep::Read(buffer, begins, ends) if Rc::ptr_eq(buffer, keys) && *begins == from => Some(*ends),
+                    _ => None,
+                })
+                .is_some_and(|ends| ends as usize == keys.len())
+            // What each child was written under is the separator its entry has, and the first the fence: the very
+            // bytes, where a page not changed or a leaf held as its page was written under what it was given.
+            && entries.iter().zip(below).enumerate().all(|(at, ((separator, _), (under, _)))| {
+                let (separator, under): (&[u8], &[u8]) = (if at == 0 { fence } else { separator }, under);
+                core::ptr::eq(separator, under) || separator == under
+            });
+        if !stands {
+            return Ok(None);
+        }
+        if self.plan.counting && !self.plan.whole {
+            #[cfg(debug_assertions)]
+            {
+                self.plan.nodes += 1;
+            }
+            return Ok(Some(Self::counted(self.place(1)?, seq)));
+        }
+        let (mut count, mut hash, mut summary) = (0u64, 0u128, Summary::NONE);
+        for (_, child) in below {
+            count += child.count;
+            hash = hash.wrapping_add(u128::from_le_bytes(child.hash));
+            summary = summary.with(Summary::read(layout, &child.summary));
+        }
+        let mut page = was.to_vec();
+        let under = below.iter().map(|(_, under)| (under.child, &under.summary[..wide]));
+        // Summed as a branch laid is: by the system's sum, and by the format's where a count builds the page whole.
+        let checksum = if self.plan.counting {
+            branch::write_over(&mut page, seq, under, hardwood_format::hash::crc32c)
+        } else {
+            let file = self.store.file();
+            branch::write_over(&mut page, seq, under, |before, input| file.crc32c(before, input))
+        }
+        .map_err(Error::NotTheTree)?;
+        #[cfg(debug_assertions)]
+        {
+            let size = self.store.page_size();
+            let cuts = branch_cuts(below.len(), |at| below[at].0.as_ref(), wide, size, false);
+            assert_eq!(cuts.len(), 1, "a branch written over its separators is one page as a writer cuts it");
+            let (from, to, prefix) = cuts[0];
+            assert_eq!((from, to), (0, below.len()), "and all of its entries are in it");
+            let mut laid = vec![0; size];
+            let mut writer = branch::Writer::new(&mut laid, seq, &below[0].0.as_ref()[..prefix], wide as u8)
+                .expect("a prefix a page had is one a page may have");
+            for (key, under) in below {
+                let key = Part::whole(&key.as_ref()[prefix..]);
+                writer
+                    .push(&branch::Entry { key, child: under.child, summary: &under.summary[..wide] })
+                    .expect("what a page held, a page holds");
+            }
+            writer.finish();
+            assert!(laid == page, "a branch written over its separators is the branch a writer lays");
+            self.plan.nodes += 1;
+            self.plan.laid_out += 1;
+        }
+        let number = self.place(1)?;
+        self.out_node(number, page);
+        let child = Child { page: number, checksum, stamp: seq, interval: seq, count, hash: hash.to_le_bytes() };
+        Ok(Some(Under { child, summary: summary.bytes(layout) }))
     }
 
     /// Write what of a node is in memory, the lowest first, and say what it is to its parent: nothing, if it
@@ -914,9 +1010,15 @@ impl<F: File> Db<F> {
                 read
             }
             Node::Branch(entries, read) => {
-                let below = self.write_below(entries, fence, seq, layout, last)?;
-                if !below.is_empty() {
-                    into.extend(self.write_branches(&below, seq, layout, last)?);
+                let (below, one_each) = self.write_below(entries, fence, seq, layout, last)?;
+                let over = match one_each {
+                    true => self.written_over(entries, read, &below, fence, seq, layout)?,
+                    false => None,
+                };
+                match over {
+                    Some(over) => into.push((Fence::Borrowed(fence), over)),
+                    None if below.is_empty() => {}
+                    None => into.extend(self.write_branches(&below, seq, layout, last)?),
                 }
                 read
             }
@@ -1290,8 +1392,24 @@ impl<F: File> Db<F> {
     ) -> Result<(Option<Under>, u8, bool), Error> {
         // A root that is a branch is written as what is under it, so that one left with a single child gives way
         // to the child, and that one to its own, down to a root with more than one or to a leaf.
+        // A root whose separators stand, each of its entries leading to one page still, is written over them as any
+        // branch is (W38): it is the top, and gives way to nothing, having more than one child.
+        let mut stood = false;
         let (mut top, mut level) = match root {
-            Node::Branch(entries, _) => (self.write_below(entries, &[], seq, layout, true)?, height - 1),
+            Node::Branch(entries, read) => {
+                let (below, one_each) = self.write_below(entries, &[], seq, layout, true)?;
+                let over = match one_each && entries.len() > 1 {
+                    true => self.written_over(entries, read, &below, &[], seq, layout)?,
+                    false => None,
+                };
+                match over {
+                    Some(over) => {
+                        stood = true;
+                        (vec![(Fence::Borrowed(&[][..]), over)], height)
+                    }
+                    None => (below, height - 1),
+                }
+            }
             root => {
                 let mut top = Vec::new();
                 self.write_out(root, &[], seq, layout, true, &mut top)?;
@@ -1299,9 +1417,10 @@ impl<F: File> Db<F> {
             }
         };
         // One child of a branch is all that is left of it: the root gave way to it.
-        let mut gave_way = matches!(root, Node::Branch(..)) && top.len() == 1;
+        let gives_way = matches!(root, Node::Branch(..)) && !stood;
+        let mut gave_way = gives_way && top.len() == 1;
         // Counting, nothing was written to be read, and what gives way was counted: no page is written here.
-        while top.len() == 1 && level > 1 && matches!(root, Node::Branch(..)) && !self.plan.counting {
+        while top.len() == 1 && level > 1 && gives_way && !self.plan.counting {
             let over = top[0].1;
             // A page this build laid out is kept until the build ends: what it kept is written now, so that the one
             // to be read is read from the file as any page is. Every page kept is placed and whole. A root gives way
