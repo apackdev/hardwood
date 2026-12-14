@@ -279,7 +279,56 @@ pub struct Kept {
     above_keeps: usize,
     /// The room of a page that was let go of while nothing else held it, for the next page read ([`Kept::room`]):
     /// one, since a page is read for each pushed out.
-    spare: Option<Rc<[u8]>>,
+    spare: Rc<Rooms>,
+}
+
+/// TRIAL: rooms of a page's size, kept to be used again and not given back to the allocator.
+#[derive(Debug, Default)]
+pub struct Rooms {
+    spare: RefCell<Vec<Rc<[u8]>>>,
+    out: RefCell<Vec<Vec<u8>>>,
+    none: Rc<[u8]>,
+}
+
+/// TRIAL: how many rooms of each kind are kept.
+pub const ROOMS: usize = 1024;
+
+impl Rooms {
+    /// A room of `size` bytes, about to be written over whole.
+    pub fn take(&self, size: usize) -> Rc<[u8]> {
+        match self.spare.borrow_mut().pop().filter(|spare| spare.len() == size) {
+            Some(spare) => spare,
+            None => core::iter::repeat_n(0, size).collect(),
+        }
+    }
+
+    /// Give a room back, if nothing else holds it.
+    pub fn give(&self, room: Rc<[u8]>) {
+        let mut spare = self.spare.borrow_mut();
+        if Rc::strong_count(&room) == 1 && !room.is_empty() && spare.len() < ROOMS {
+            spare.push(room);
+        }
+    }
+
+    /// A room to lay a page out in, empty, with a page's room at the least where one was given back.
+    pub fn take_out(&self) -> Vec<u8> {
+        let mut out = self.out.borrow_mut().pop().unwrap_or_default();
+        out.clear();
+        out
+    }
+
+    /// Give back a room a page was laid out in.
+    pub fn give_out(&self, room: Vec<u8>) {
+        let mut out = self.out.borrow_mut();
+        if out.len() < ROOMS && room.capacity() > 0 {
+            out.push(room);
+        }
+    }
+
+    /// No room: what stands where one was taken.
+    pub fn none(&self) -> Rc<[u8]> {
+        Rc::clone(&self.none)
+    }
 }
 
 /// How many pages that are not branches a database keeps in memory.
@@ -307,8 +356,14 @@ impl Kept {
             above: VecDeque::new(),
             keeps,
             above_keeps: keeps,
-            spare: None,
+            spare: Rc::default(),
         }
+    }
+
+    /// TRIAL: the rooms it keeps.
+    #[must_use]
+    pub fn rooms(&self) -> Rc<Rooms> {
+        Rc::clone(&self.spare)
     }
 
     /// Whether a page is kept at `number`: the page that was read there, which may have been used again since.
@@ -338,33 +393,14 @@ impl Kept {
 
     /// A page is kept no longer: if nothing else holds it, its room is the next page's.
     fn let_go(&mut self, bytes: Rc<[u8]>) {
-        Kept::spared(&mut self.spare, bytes);
-    }
-
-    /// [`Kept::let_go`], of the spare alone.
-    fn spared(spare: &mut Option<Rc<[u8]>>, bytes: Rc<[u8]>) {
-        if Rc::strong_count(&bytes) == 1 {
-            *spare = Some(bytes);
-        }
+        self.spare.give(bytes);
     }
 
     /// Room for a page of `size` bytes that is about to be copied into it whole (W37): that of the last page let go
     /// of, which is asked of nothing and filled with nothing, or room asked for, where none was let go of or it was
     /// of another size. What it holds is not a page's until one is copied over all of it.
     fn room(&mut self, size: usize) -> Rc<[u8]> {
-        match self.spare.take().filter(|spare| spare.len() == size) {
-            #[cfg_attr(not(debug_assertions), expect(unused_mut, reason = "a build with checks fills it"))]
-            Some(mut spare) => {
-                // Nothing is to be read of what was not copied: where a build checks itself, what was there is no
-                // longer the page it was.
-                #[cfg(debug_assertions)]
-                Rc::get_mut(&mut spare).expect("nothing else held it when it was let go").fill(0xd5);
-                spare
-            }
-            // One allocation, and the page copied into it once (R7): the counted slice is made first and filled
-            // where it lies.
-            None => core::iter::repeat_n(0, size).collect(),
-        }
+        self.spare.take(size)
     }
 
     /// Keep no page any longer, and as many from now on as before.
@@ -396,7 +432,7 @@ impl Kept {
         while order.len() > keeps {
             let Some(oldest) = order.pop_front() else { break };
             if let Some(pushed_out) = self.pages.remove(oldest) {
-                Kept::spared(&mut self.spare, pushed_out);
+                self.spare.give(pushed_out);
             }
         }
     }

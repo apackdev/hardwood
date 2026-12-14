@@ -48,6 +48,17 @@ pub(super) struct Buffer {
     /// What settling its page found since its last change, where it was settled: whether every value of it is here.
     /// A commit builds what it writes more than once, counting and then writing, and settles a page once.
     settled: core::cell::Cell<Option<bool>>,
+    /// TRIAL: where its page's room goes back to when it is dropped.
+    rooms: Option<Rc<crate::store::Rooms>>,
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        if let Some(rooms) = self.rooms.take() {
+            let page = core::mem::replace(&mut self.page, rooms.none());
+            rooms.give(page);
+        }
+    }
 }
 
 /// A count a build with checks keeps and no other does.
@@ -155,7 +166,7 @@ fn changed(rows: &mut Vec<Row>, key: &[u8], at: Result<usize, usize>, value: Opt
 impl Buffer {
     /// A leaf's page as it was read, laid as the writer lays it, with the rests of its long keys as they were read,
     /// each held to the hash its spill says.
-    pub(super) fn of(page: Rc<[u8]>, rests: BTreeMap<[u8; 16], Bytes>) -> Buffer {
+    pub(super) fn of(page: Rc<[u8]>, rests: BTreeMap<[u8; 16], Bytes>, rooms: Rc<crate::store::Rooms>) -> Buffer {
         debug_assert!(
             Leaf::open(&page).is_ok_and(|leaf| leaf.laid()),
             "a leaf held laid is laid as the writer lays it"
@@ -174,6 +185,7 @@ impl Buffer {
             reads: Reads::default(),
             took: false,
             settled: core::cell::Cell::default(),
+            rooms: Some(rooms),
         }
     }
 
@@ -228,6 +240,7 @@ impl Buffer {
             reads: Reads::default(),
             took: false,
             settled: core::cell::Cell::default(),
+            rooms: None,
         })
     }
 
@@ -329,8 +342,10 @@ impl Buffer {
         values: &[(usize, Spill)],
         stamp: Seq,
         sum: impl Fn(u32, &[u8]) -> u32,
+        mut page: Vec<u8>,
     ) -> (Vec<u8>, u32) {
-        let mut page = self.page.to_vec();
+        page.clear();
+        page.extend_from_slice(&self.page);
         let mut changing = Changing::held(&mut page).expect("it is laid");
         self.settle(&mut changing);
         for &(nth, spill) in keys {

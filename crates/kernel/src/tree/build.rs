@@ -194,6 +194,12 @@ impl<F: File> Db<F> {
                 self.store.laid(page, &header);
             }
         }
+        let rooms = self.kept.rooms();
+        for (_, out) in pages {
+            if let Out::Whole(bytes) = out {
+                rooms.give_out(bytes);
+            }
+        }
         Ok(())
     }
 
@@ -866,15 +872,16 @@ impl<F: File> Db<F> {
         // header is made beside it, and the page is written from where it lies (W47). A count writes nothing.
         let mut headed = None;
         let (page, checksum) = if self.plan.counting {
-            buffer.with_placed(&keys, &placed, seq, hardwood_format::hash::crc32c)
-        } else if keys.is_empty() && placed.is_empty() {
+            buffer.with_placed(&keys, &placed, seq, hardwood_format::hash::crc32c, Vec::new())
+        } else if false {
             let file = self.store.file();
             let (header, checksum) = buffer.headed(seq, |before, input| file.crc32c(before, input));
             headed = Some(header);
             (Vec::new(), checksum)
         } else {
+            let room = self.kept.rooms().take_out();
             let file = self.store.file();
-            buffer.with_placed(&keys, &placed, seq, |before, input| file.crc32c(before, input))
+            buffer.with_placed(&keys, &placed, seq, |before, input| file.crc32c(before, input), room)
         };
         self.count_cells(buffer.reads() - was_written);
         // A build with checks holds the page so written to the one the writer lays, as it holds any.
@@ -1282,7 +1289,8 @@ impl<F: File> Db<F> {
                 summary = summary.with(Summary::read(layout, &under.summary));
             }
         }
-        let mut page = over.page().to_vec();
+        let mut page = self.kept.rooms().take_out();
+        page.extend_from_slice(over.page());
         let read = over.read().iter().zip(came);
         let under = read.map(|((at, _), (_, under))| (usize::from(*at), under.child, &under.summary[..wide]));
         // Summed as a branch laid is: by the system's sum, and by the format's where a count builds the page whole.
