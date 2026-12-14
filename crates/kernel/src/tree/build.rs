@@ -460,42 +460,42 @@ impl<F: File> Db<F> {
             left.dropped.push((*child, level));
             return Ok(());
         }
-        // A guard, which no case reaches: within a write a page number of the commit before names one version, the
-        // write's own pages are not noted, and what was noted building is cleared where a write begins. Matched on the
-        // whole child all the same, so that a note can never stand for another version of its page.
-        let found = noted.get(&page).or_else(|| self.noted_building.get(&page)).filter(|(named, _)| named == child);
-        let found = found.map(|(_, parts)| parts.clone());
         // Of a branch that stands in memory over this page, only the children the write read are asked after: the
         // rest the write has as this page names them (W38b), and none of its separators goes on elsewhere. Of any
         // other page read, every child is, and what it spilled.
-        let (spills, children) = match (had.stands.get(&page), found) {
-            (Some(read), _) => {
-                #[cfg(debug_assertions)]
-                {
-                    self.left_read.0 += 1;
-                    let (spills, children) = self.parts(child, level)?;
-                    assert!(spills.is_empty(), "a page a branch stands over has no separator that goes on elsewhere");
-                    let mut named = children.iter();
-                    let all = read.iter().all(|asked| named.any(|child| child == asked));
-                    assert!(all, "what is asked after of page {page} is what it names, in order");
-                }
-                (Vec::new(), read.clone())
+        let (spills, children) = if let Some(read) = had.stands.get(&page) {
+            #[cfg(debug_assertions)]
+            {
+                self.left_read.0 += 1;
+                let (spills, children) = self.parts(child, level)?;
+                assert!(spills.is_empty(), "a page a branch stands over has no separator that goes on elsewhere");
+                let mut named = children.iter();
+                let all = read.iter().all(|asked| named.any(|child| child == asked));
+                assert!(all, "what is asked after of page {page} is what it names, in order");
             }
-            (None, Some(parts)) => {
-                #[cfg(debug_assertions)]
-                {
-                    self.left_read.0 += 1;
-                    let named = self.parts(child, level)?;
-                    assert_eq!(named, parts, "what was noted of page {page} is what it names");
+            (Vec::new(), read.clone())
+        } else {
+            // A guard, which no case reaches: within a write a page number of the commit before names one version, the
+            // write's own pages are not noted, and what was noted building is cleared where a write begins. Matched on the
+            // whole child all the same, so that a note can never stand for another version of its page.
+            let found = noted.get(&page).or_else(|| self.noted_building.get(&page));
+            match found.filter(|(named, _)| named == child).map(|(_, parts)| parts.clone()) {
+                Some(parts) => {
+                    #[cfg(debug_assertions)]
+                    {
+                        self.left_read.0 += 1;
+                        let named = self.parts(child, level)?;
+                        assert_eq!(named, parts, "what was noted of page {page} is what it names");
+                    }
+                    parts
                 }
-                parts
-            }
-            (None, None) => {
-                #[cfg(debug_assertions)]
-                {
-                    self.left_read.1 += 1;
+                None => {
+                    #[cfg(debug_assertions)]
+                    {
+                        self.left_read.1 += 1;
+                    }
+                    self.parts(child, level)?
                 }
-                self.parts(child, level)?
             }
         };
         // Born after every checkpoint held, it is in no checkpoint's tree: young. A planted page is stamped before the
@@ -1078,60 +1078,81 @@ impl<F: File> Db<F> {
         Ok(Some(Under { child, summary: summary.bytes(layout) }))
     }
 
-    /// What each child read under a branch held as its page comes to, written, in order (W39). The first thing written
-    /// under the branch is under `fence`, whatever separator its entry had, and every other under its entry's.
-    fn write_read(
+    /// What each child read under a branch held as its page comes to, written, in order (W39): each page under the
+    /// key it begins at, and where what each child came to ends among them, if any came to no page or to more than
+    /// one. Where none did, the pages are the children's, one each. The first thing written under the branch is
+    /// under `fence`, whatever separator its entry had, and every other under its entry's, which is `keys`' or the
+    /// page's own bytes ([`Over::separator_read`]): nothing is asked of the allocator for a child but what writing it
+    /// asks.
+    fn write_read<'a>(
         &mut self,
-        over: &Over,
-        fence: &[u8],
+        over: &'a Over,
+        keys: &'a [u8],
+        fence: &'a [u8],
         seq: Seq,
         layout: Layout,
         last: bool,
-    ) -> Result<Vec<Came>, Error> {
+    ) -> Result<Came<'a>, Error> {
         self.entries_gone_over += over.read().len() as u64;
         let len = over.len();
-        let mut came = Vec::with_capacity(over.read().len());
+        let mut came: Vec<(Fence<'a>, Under)> = Vec::with_capacity(over.read().len());
+        let mut ends: Option<Vec<usize>> = None;
         // How many entries from the first on were read and came to nothing: an entry not read is a page, and comes
         // to itself.
         let mut nothing_yet = 0;
-        for (at, child) in over.read() {
+        let mut key_from = 0;
+        for (nth, (at, child)) in over.read().iter().enumerate() {
             let at = usize::from(*at);
-            let separator = if at == nothing_yet { Vec::new() } else { over.separator(at) };
-            let under = if at == nothing_yet { fence } else { separator.as_slice() };
-            let mut pieces = Vec::new();
-            self.write_out(child, under, seq, layout, last && at + 1 == len, &mut pieces)?;
-            came.push(match pieces.as_slice() {
-                [(begins, one)] => {
-                    debug_assert_eq!(begins.as_ref(), under, "a node written as one page is under the fence given");
-                    Came::One(*one)
-                }
-                _ => {
-                    if pieces.is_empty() && at == nothing_yet {
+            let separator = over.separator_read(at, keys, &mut key_from);
+            let under = if at == nothing_yet { fence } else { separator };
+            let from = came.len();
+            self.write_out(child, under, seq, layout, last && at + 1 == len, &mut came)?;
+            match came.len() - from {
+                1 => debug_assert_eq!(came[from].0.as_ref(), under, "a node written as one page is under its fence"),
+                pieces => {
+                    if pieces == 0 && at == nothing_yet {
                         nothing_yet += 1;
                     }
-                    Came::Other(pieces.into_iter().map(|(begins, under)| (begins.into_owned(), under)).collect())
+                    // Each child before it came to one page.
+                    ends.get_or_insert_with(|| (1..=nth).collect());
                 }
-            });
+            }
+            if let Some(ends) = &mut ends {
+                ends.push(came.len());
+            }
         }
-        Ok(came)
+        Ok((came, ends))
     }
 
     /// What a branch held as its page comes to a level down, given what each child read came to: what
     /// [`Db::write_below`] says of the same branch held entry by entry. An entry not read is the page it names, under
-    /// its separator; the first thing written is under `fence`; and where a child came to nothing, the keys it
-    /// covered are the entry's before it, or the next's if it was first, and that entry's interval moves.
-    fn below_over(over: &Over, came: &[Came], fence: &[u8], seq: Seq) -> Vec<(Bytes, Under)> {
-        let mut below: Vec<(Bytes, Under)> = Vec::with_capacity(over.len() + 1);
+    /// its separator, which is one of `separators`, every separator of the page ([`Over::separators`]), and no copy
+    /// of it; the first thing written is under `fence`; and where a child came to nothing, the keys it covered are
+    /// the entry's before it, or the next's if it was first, and that entry's interval moves.
+    fn below_over<'a>(
+        over: &Over,
+        separators: &'a [(Sep, Under)],
+        came: &[(Fence<'a>, Under)],
+        ends: Option<&[usize]>,
+        fence: &'a [u8],
+        seq: Seq,
+    ) -> Vec<(Fence<'a>, Under)> {
+        let mut below: Vec<(Fence<'a>, Under)> = Vec::with_capacity(separators.len() + 1);
         let mut emptied_first = false;
-        let mut read = over.read().iter().map(|(at, _)| usize::from(*at)).zip(came).peekable();
-        for nth in 0..over.len() {
+        let mut read = over.read().iter().map(|(at, _)| usize::from(*at)).enumerate().peekable();
+        for (nth, (separator, under)) in separators.iter().enumerate() {
             let from = below.len();
-            let begins = if below.is_empty() { fence.to_vec() } else { over.separator(nth) };
-            match read.next_if(|(at, _)| *at == nth) {
-                None => below.push((begins, over.says(nth))),
-                Some((_, Came::One(under))) => below.push((begins, *under)),
-                Some((_, Came::Other(pieces))) => {
-                    below.extend(pieces.iter().cloned());
+            match read.next_if(|(_, at)| *at == nth) {
+                None => {
+                    let begins = if below.is_empty() { fence } else { separator.as_slice() };
+                    below.push((Fence::Borrowed(begins), *under));
+                }
+                Some((place, _)) => {
+                    let (begins, ends) = match ends {
+                        Some(ends) => (if place == 0 { 0 } else { ends[place - 1] }, ends[place]),
+                        None => (place, place + 1),
+                    };
+                    below.extend(came[begins..ends].iter().cloned());
                     if below.len() == from {
                         match below.last_mut() {
                             Some((_, under)) => under.child.interval = seq,
@@ -1152,20 +1173,22 @@ impl<F: File> Db<F> {
     /// A branch held as its page, written again with each child read come to one page: a copy of the page with what
     /// those entries say of their children written over where they lie, and the commit's stamp and the page's sum
     /// (W39). No other entry is looked at: how many keys are under it and what they hash to are what its parent said,
-    /// less what the page says of each child read, and what each came to. Nothing, where a child read came to no page
-    /// or to more than one, or the branch is not written under the fence it had: then it is written entry by entry
-    /// ([`Db::below_over`], [`Db::write_branches`]).
+    /// less what the page says of each child read, and what each came to. `came` is what each child read came to,
+    /// one page each. Nothing, where the branch is not written under the fence it had: then it is written entry by
+    /// entry, as it is where a child came to no page or to more than one ([`Db::below_over`],
+    /// [`Db::write_branches`]).
     ///
     /// A build with checks lays the branch by the writer as well, from every entry, and holds the two equal.
     fn over_written(
         &mut self,
         over: &Over,
-        came: &[Came],
+        came: &[(Fence<'_>, Under)],
         fence: &[u8],
         seq: Seq,
         layout: Layout,
     ) -> Result<Option<Under>, Error> {
-        if came.iter().any(|came| !matches!(came, Came::One(_))) || !over.fenced_by(fence) {
+        debug_assert_eq!(came.len(), over.read().len(), "each child read came to one page");
+        if !over.fenced_by(fence) {
             return Ok(None);
         }
         let wide = layout.summary();
@@ -1176,13 +1199,9 @@ impl<F: File> Db<F> {
             }
             return Ok(Some(Self::counted(self.place(1)?, seq)));
         }
-        let now = |came: &Came| match came {
-            Came::One(under) => *under,
-            Came::Other(_) => unreachable!("each came to one page"),
-        };
         let (mut count, mut hash) = over.said();
-        for ((at, _), came) in over.read().iter().zip(came) {
-            let (was, now) = (over.says(usize::from(*at)).child, now(came).child);
+        for ((at, _), (_, now)) in over.read().iter().zip(came) {
+            let (was, now) = (over.says(usize::from(*at)).child, now.child);
             count = count.wrapping_sub(was.count).wrapping_add(now.count);
             hash = hash.wrapping_sub(u128::from_le_bytes(was.hash)).wrapping_add(u128::from_le_bytes(now.hash));
         }
@@ -1192,16 +1211,15 @@ impl<F: File> Db<F> {
             let mut read = over.read().iter().map(|(at, _)| usize::from(*at)).zip(came).peekable();
             for nth in 0..over.len() {
                 let under = match read.next_if(|(at, _)| *at == nth) {
-                    Some((_, came)) => now(came),
+                    Some((_, (_, now))) => *now,
                     None => over.says(nth),
                 };
                 summary = summary.with(Summary::read(layout, &under.summary));
             }
         }
         let mut page = over.page().to_vec();
-        let read: Vec<(usize, Under)> =
-            over.read().iter().zip(came).map(|((at, _), came)| (usize::from(*at), now(came))).collect();
-        let under = read.iter().map(|(at, under)| (*at, under.child, &under.summary[..wide]));
+        let read = over.read().iter().zip(came);
+        let under = read.map(|((at, _), (_, under))| (usize::from(*at), under.child, &under.summary[..wide]));
         // Summed as a branch laid is: by the system's sum, and by the format's where a count builds the page whole.
         let checksum = if self.plan.counting {
             branch::write_over_at(&mut page, seq, under, hardwood_format::hash::crc32c)
@@ -1213,7 +1231,8 @@ impl<F: File> Db<F> {
         #[cfg(debug_assertions)]
         {
             let size = self.store.page_size();
-            let below = Self::below_over(over, came, fence, seq);
+            let separators = over.separators();
+            let below = Self::below_over(over, &separators, came, None, fence, seq);
             assert_eq!(below.len(), over.len(), "each entry of a branch written over came to one page");
             let cuts = branch_cuts(below.len(), |at| below[at].0.as_ref(), wide, size, false);
             assert_eq!(cuts.len(), 1, "a branch written over its separators is one page as a writer cuts it");
@@ -1291,14 +1310,23 @@ impl<F: File> Db<F> {
                 read
             }
             Node::Over(over, read) => {
-                let came = self.write_read(over, fence, seq, layout, last)?;
-                match self.over_written(over, &came, fence, seq, layout)? {
+                let keys = over.separators_read();
+                let (came, ends) = self.write_read(over, &keys, fence, seq, layout, last)?;
+                let written = match ends {
+                    None => self.over_written(over, &came, fence, seq, layout)?,
+                    Some(_) => None,
+                };
+                match written {
                     Some(written) => into.push((Fence::Borrowed(fence), written)),
                     None => {
-                        let below = Self::below_over(over, &came, fence, seq);
+                        let separators = over.separators();
+                        let below = Self::below_over(over, &separators, &came, ends.as_deref(), fence, seq);
                         if !below.is_empty() {
+                            // What it is written as begins at keys of this branch's, which it has only here.
                             let written = self.write_branches(&below, seq, layout, last)?;
-                            into.extend(written.into_iter().map(|(begins, under)| (Fence::Owned(begins), under)));
+                            let owned =
+                                |(begins, under): (Fence<'_>, Under)| (Fence::Owned(begins.into_owned()), under);
+                            into.extend(written.into_iter().map(owned));
                         }
                     }
                 }
@@ -1735,6 +1763,9 @@ impl<F: File> Db<F> {
         // A root whose separators stand, each of its entries leading to one page still, is written over them as any
         // branch is (W38): it is the top, and gives way to nothing, having more than one child.
         let mut stood = false;
+        // Of a root held as its page: the separators its children are written under, and every separator of it
+        // where it is written entry by entry, which what is written borrows.
+        let (root_keys, root_separators);
         let (mut top, mut level) = match root {
             Node::Branch(entries, read) => {
                 let (below, one_each) = self.write_below(entries, &[], seq, layout, true)?;
@@ -1753,8 +1784,9 @@ impl<F: File> Db<F> {
             // A root held as its page is the same: written over at the children read where it has more than one
             // entry, and otherwise written as what is under it.
             Node::Over(over, _) => {
-                let came = self.write_read(over, &[], seq, layout, true)?;
-                let written = match over.len() > 1 {
+                root_keys = over.separators_read();
+                let (came, ends) = self.write_read(over, &root_keys, &[], seq, layout, true)?;
+                let written = match ends.is_none() && over.len() > 1 {
                     true => self.over_written(over, &came, &[], seq, layout)?,
                     false => None,
                 };
@@ -1764,8 +1796,8 @@ impl<F: File> Db<F> {
                         (vec![(Fence::Borrowed(&[][..]), written)], height)
                     }
                     None => {
-                        let below = Self::below_over(over, &came, &[], seq);
-                        (below.into_iter().map(|(begins, under)| (Fence::Owned(begins), under)).collect(), height - 1)
+                        root_separators = over.separators();
+                        (Self::below_over(over, &root_separators, &came, ends.as_deref(), &[], seq), height - 1)
                     }
                 }
             }
@@ -1957,12 +1989,10 @@ impl<F: File> Db<F> {
         };
         let number = key(write.seq);
         plan.runs.into_iter().chain(plan.kept).chain(plan.unused).for_each(|run| self.space.give(run));
-        freed
-            .into_iter()
-            .chain(plan.passed)
-            .chain(write.passed.iter().copied())
-            .for_each(|run| self.space.queue(number, run));
-        young.into_iter().for_each(|run| self.space.queue_young(number, run));
+        // What it stops using waits in the runs it lies in, each said and given back once.
+        let freed = freed.into_iter().chain(plan.passed).chain(write.passed.iter().copied());
+        crate::space::joined(freed.collect()).into_iter().for_each(|run| self.space.queue(number, run));
+        crate::space::joined(young).into_iter().for_each(|run| self.space.queue_young(number, run));
         // What the write spilled and no longer reaches was never known to anyone else: it is free now. So is what it
         // took of its own and names in no plant or link; what a plant names is had as a tree of the commit before is,
         // and what a link names and no longer reaches was given back above.

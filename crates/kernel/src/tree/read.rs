@@ -932,7 +932,35 @@ impl<F: File> Db<F> {
                 let mut key = Vec::with_capacity(limits.prefix + limits.key);
                 self.walk_on_page(child, level, range, backward, each, &mut key)
             }
-            Node::Laid(..) | Node::Over(..) => self.walk(&node.clone().by_rows(), level, range, backward, each),
+            Node::Laid(..) => self.walk(&node.clone().by_rows(), level, range, backward, each),
+            // The entries a key of the range may be under are those from the one its start is under to the one
+            // its end is under, each found where the page has it: no other entry is looked at (W39).
+            Node::Over(over, _) => {
+                let first = match &range.0 {
+                    Bound::Included(start) | Bound::Excluded(start) => over.under(start),
+                    Bound::Unbounded => 0,
+                };
+                let past = match &range.1 {
+                    Bound::Included(end) => over.under(end) + 1,
+                    // An entry that begins at the end has no key before it.
+                    Bound::Excluded(end) => match over.under(end) {
+                        last if last > 0 && over.begins_at(last, end) => last,
+                        last => last + 1,
+                    },
+                    Bound::Unbounded => over.len(),
+                };
+                for nth in 0..past.saturating_sub(first) {
+                    let at = if backward { past - 1 - nth } else { first + nth };
+                    let more = match over.at(at) {
+                        Some(child) => self.walk(child, level - 1, range, backward, each)?,
+                        None => self.walk(&Node::Page(over.says(at)), level - 1, range, backward, each)?,
+                    };
+                    if !more {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             Node::Leaf(rows, _) => {
                 for nth in 0..rows.len() {
                     let (key, value) = &rows[if backward { rows.len() - 1 - nth } else { nth }];

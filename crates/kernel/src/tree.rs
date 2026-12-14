@@ -154,6 +154,10 @@ impl FromIterator<u8> for Shared {
 /// that has it, so that a child not changed asks the allocator for nothing (W20).
 type Fence<'n> = alloc::borrow::Cow<'n, [u8]>;
 
+/// What the children read under a branch held as its page came to, written (W39): each page under the key it begins
+/// at, and where each child's pages end among them, if any child came to no page or to more than one.
+type Came<'n> = (Vec<(Fence<'n>, Under)>, Option<Vec<usize>>);
+
 /// The separator of an entry of a branch held in memory: the key its child begins at, whole. One read from a page
 /// lies in a buffer it shares with every other separator of that page, so that a branch read asks the allocator
 /// for one buffer and not for a key a child (W24); one a write makes is its own bytes.
@@ -532,14 +536,6 @@ impl Summary {
             greatest: ordered.map_or(0, |(_, greatest)| greatest),
         }
     }
-}
-
-/// What a child read under a branch held as its page came to, written (W39).
-enum Came {
-    /// One page, under the fence it was written under.
-    One(Under),
-    /// No page, or more than one: each under the key it begins at.
-    Other(Vec<(Bytes, Under)>),
 }
 
 /// A node of a tree: a page in the file, or what a write has made of one.

@@ -640,11 +640,14 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
     }
     // The work of a put, held as it is today: what the pieces that follow bring down.
     for (round, (as_rows, copied, held, allocations, allocated)) in work.iter().copied().enumerate() {
-        // No page is held to its structure: what the put reads, the store laid (W26). One was.
-        assert_eq!((as_rows, copied, held), (1, 3, 0), "put {round}: {work:?}");
+        // No page is held to its structure: what the put reads, the store laid (W26). One was. And none is made
+        // rows: the branch the put goes through is held as its page (W39). One was.
+        assert_eq!((as_rows, copied, held), (0, 3, 0), "put {round}: {work:?}");
         // A build with checks asks about twice as often, for its checks.
+        // W39: the branch the put goes through is not made entries: 136,157 to 141,533 bytes where 182,540 to
+        // 187,452 were, in 99 to 120 asks; with checks 351,677 to 357,141 in 677 to 724. Read, not written before.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (580..=680, 320_000..=345_000) } else { (100..=130, 175_000..=195_000) };
+            if cfg!(debug_assertions) { (660..=740, 345_000..=362_000) } else { (95..=130, 131_000..=147_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -699,6 +702,14 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// 1,420 to 1,439, and 5,013 to 5,057 with checks; 1 a reply flush, 248 to 251; none the large put, 119 to 137;
 /// and forty more puts of one key 40 fewer, 113 to 118.
 /// Read: each as written, in both builds.
+///
+/// With what a commit stops using waiting in the runs it lies in: the 27 leaves and the root a commit here writes
+/// again were written together by the commit before, so the 28 entries that waited, were said and were given back
+/// one by one are a run or a few. Missed when it was written, and read by CI with checks first: 23,513 to 23,533.
+/// Written before it is counted: none more in either build; in release 0 to 25 fewer, 1,400 to 1,435; with checks
+/// 15 to 60 fewer, 23,490 to 23,540.
+/// Read, each against master's round by round, sources touched and in a target of its own: in release 1,402 to 1,412,
+/// 15 to 24 fewer; with checks 23,513 to 23,533, 23 to 39 fewer. Each as written.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
@@ -715,7 +726,11 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    let often = if cfg!(debug_assertions) { 23_525..=23_585 } else { 1_405..=1_430 };
+    // W38 and W39, over #449: the root, written over the page it was read from at the 27 entries read and held as
+    // that page, asks for its page and a vector of what its children came to. Read, not written before: 1,391 to
+    // 1,401, where master is 1,392 to 1,422; with checks 27,811 to 27,831, where 23,500 to 23,545 were, the checks
+    // laying each such branch by the writer as well and finding what the commit stops using both ways.
+    let often = if cfg!(debug_assertions) { 27_790..=27_850 } else { 1_385..=1_410 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -897,26 +912,34 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     // W38: a branch written over the separators it was read with asks for its page and for nothing else, where
     // laying it asked for its parts, its cuts and its page: 185 to 200 asks a flush where 240 to 266 were, and
     // 1,350 to 1,370 where it folds.
+    // W39: a branch a flush goes through is held as the page it was read from, and no entry is made of it: about
+    // half the bytes are asked for, 151,467 to 193,539 a flush where 280,000 to 345,000 were, in 162 to 186 asks;
+    // where it folds 521,090 to 549,786 where 660,000 to 720,000 were, in 1,347 to 1,356 asks. With checks more is
+    // asked than was, each such branch being laid by the writer as well and made entries to be weighed: 2,244 to
+    // 2,927 asks for 925,000 to 1,043,834 bytes, and 6,122 to 6,152 for 1,888,846 to 1,922,406 where it folds.
+    // Read, not written before.
     let (often, bytes) = match (folds, checked, checkpointed) {
-        (false, false, false) => (180..=206, 280_000..=325_000),
-        (false, false, true) => (175..=240, 275_000..=345_000),
-        (false, true, false) => (1_850..=2_650, 760_000..=890_000),
-        (false, true, true) => (1_850..=2_650, 760_000..=915_000),
+        (false, false, false) => (160..=192, 147_000..=187_000),
+        (false, false, true) => (155..=195, 146_000..=199_000),
+        (false, true, false) => (2_200..=2_980, 915_000..=1_050_000),
+        (false, true, true) => (2_200..=2_980, 915_000..=1_055_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_345..=1_385, 660_000..=700_000),
-        (true, false, true) => (1_345..=1_385, 670_000..=720_000),
-        (true, true, false) => (4_940..=5_030, 1_500_000..=1_610_000),
-        (true, true, true) => (4_940..=5_030, 1_500_000..=1_665_000),
+        (true, false, false) => (1_340..=1_365, 515_000..=549_000),
+        (true, false, true) => (1_340..=1_365, 516_000..=556_000),
+        (true, true, false) => (6_100..=6_150, 1_875_000..=1_925_000),
+        (true, true, true) => (6_100..=6_175, 1_880_000..=1_935_000),
     };
     if folds {
         assert!((15..=16).contains(&pages), "flush {flush}: {pages} pages");
         assert_eq!(journal, text + 5_003, "flush {flush}");
-        assert_eq!((as_rows, copied, held), (7, 12, 0), "flush {flush}");
+        // And none made rows, where seven were: the branches it goes through are each held as its page (W39).
+        assert_eq!((as_rows, copied, held), (0, 12, 0), "flush {flush}");
     } else {
         assert_eq!(pages, 10, "flush {flush}");
         assert_eq!(journal, 300, "flush {flush}");
-        // None held to its structure, the store having laid what the flush reads (W26): two were.
-        assert_eq!((as_rows, copied, held), (5, 9, 0), "flush {flush}");
+        // None held to its structure, the store having laid what the flush reads (W26): two were. And none made
+        // rows, the branches the flush goes through each held as its page (W39): five were.
+        assert_eq!((as_rows, copied, held), (0, 9, 0), "flush {flush}");
     }
     assert!(often.contains(&asks), "flush {flush}: {asks} asks");
     assert!(bytes.contains(&asked), "flush {flush}: {asked} bytes asked");
