@@ -574,6 +574,12 @@ impl<'p> Leaf<'p> {
     /// # Errors
     ///
     /// What [`Leaf::cell`] refuses for the cell's place, for the five bytes it begins with and for its key.
+    #[allow(
+        clippy::inline_always,
+        reason = "a search reads one a look: called, a key goes through memory, and a search of a leaf took more \
+                  cycles for fewer instructions (W40)"
+    )]
+    #[inline(always)]
     pub fn key(&self, nth: usize) -> Result<Part<'p>, Malformed> {
         let (_, _, key, _) = self.through_key(nth)?;
         if Limits::of(self.page.len()).takes_key(&key) { Ok(key) } else { Err(Malformed::Reserved) }
