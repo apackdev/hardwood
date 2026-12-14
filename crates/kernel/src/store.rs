@@ -277,6 +277,9 @@ pub struct Kept {
     /// How many pages that are not branches are kept, and how many branches.
     keeps: usize,
     above_keeps: usize,
+    /// The room of a page that was let go of while nothing else held it, for the next page read ([`Kept::room`]):
+    /// one, since a page is read for each pushed out.
+    spare: Option<Rc<[u8]>>,
 }
 
 /// How many pages that are not branches a database keeps in memory.
@@ -298,7 +301,14 @@ impl Kept {
     /// Room for `keeps` branches, and for `keeps` pages that are not.
     #[must_use]
     pub fn new(keeps: usize) -> Kept {
-        Kept { pages: Table::default(), order: VecDeque::new(), above: VecDeque::new(), keeps, above_keeps: keeps }
+        Kept {
+            pages: Table::default(),
+            order: VecDeque::new(),
+            above: VecDeque::new(),
+            keeps,
+            above_keeps: keeps,
+            spare: None,
+        }
     }
 
     /// Whether a page is kept at `number`: the page that was read there, which may have been used again since.
@@ -313,12 +323,47 @@ impl Kept {
     /// Its number goes out of the order too. What is kept is lent from one snapshot to the next, and each begin
     /// forgets the root and keeps it again: a number left in the order would be one more at every begin, and
     /// would later be taken for the oldest and push out the page then kept at it.
+    ///
+    /// It is also for a leaf a write has read to change (W37): the write holds the page from then on, the commit
+    /// stops using it, and what was kept of it would be read by nothing and make the write's first change a copy.
     pub fn forget(&mut self, number: PageNumber) {
         if let Some(bytes) = self.pages.remove(number.get()) {
             let order = if is_a_branch(&bytes) { &mut self.above } else { &mut self.order };
             if let Some(at) = order.iter().rposition(|kept| *kept == number.get()) {
                 order.remove(at);
             }
+            self.let_go(bytes);
+        }
+    }
+
+    /// A page is kept no longer: if nothing else holds it, its room is the next page's.
+    fn let_go(&mut self, bytes: Rc<[u8]>) {
+        Kept::spared(&mut self.spare, bytes);
+    }
+
+    /// [`Kept::let_go`], of the spare alone.
+    fn spared(spare: &mut Option<Rc<[u8]>>, bytes: Rc<[u8]>) {
+        if Rc::strong_count(&bytes) == 1 {
+            *spare = Some(bytes);
+        }
+    }
+
+    /// Room for a page of `size` bytes that is about to be copied into it whole (W37): that of the last page let go
+    /// of, which is asked of nothing and filled with nothing, or room asked for, where none was let go of or it was
+    /// of another size. What it holds is not a page's until one is copied over all of it.
+    fn room(&mut self, size: usize) -> Rc<[u8]> {
+        match self.spare.take().filter(|spare| spare.len() == size) {
+            #[cfg_attr(not(debug_assertions), expect(unused_mut, reason = "a build with checks fills it"))]
+            Some(mut spare) => {
+                // Nothing is to be read of what was not copied: where a build checks itself, what was there is no
+                // longer the page it was.
+                #[cfg(debug_assertions)]
+                Rc::get_mut(&mut spare).expect("nothing else held it when it was let go").fill(0xd5);
+                spare
+            }
+            // One allocation, and the page copied into it once (R7): the counted slice is made first and filled
+            // where it lies.
+            None => core::iter::repeat_n(0, size).collect(),
         }
     }
 
@@ -344,14 +389,15 @@ impl Kept {
             if let Some(at) = order.iter().rposition(|kept| *kept == number) {
                 order.remove(at);
             }
+            self.let_go(earlier);
         }
         let (order, keeps) = if branch { (&mut self.above, self.above_keeps) } else { (&mut self.order, self.keeps) };
         order.push_back(number);
         while order.len() > keeps {
-            match order.pop_front() {
-                Some(oldest) => self.pages.remove(oldest),
-                None => break,
-            };
+            let Some(oldest) = order.pop_front() else { break };
+            if let Some(pushed_out) = self.pages.remove(oldest) {
+                Kept::spared(&mut self.spare, pushed_out);
+            }
         }
     }
 }
@@ -797,9 +843,7 @@ impl<F: File> Store<F> {
             return Ok(Rc::clone(bytes));
         }
         self.asks()?;
-        // One allocation, and the page copied into it once (R7): the counted slice is made first and filled where
-        // it lies.
-        let mut bytes: Rc<[u8]> = core::iter::repeat_n(0, self.page_size()).collect();
+        let mut bytes = kept.room(self.page_size());
         let into = Rc::get_mut(&mut bytes).expect("nothing else has it yet");
         match self.file.copy_out(at, into) {
             // Cut short since the reading store's end was raised: a live reader never reaches a page cut off.
@@ -1121,6 +1165,48 @@ impl<F: File> Store<F> {
         self.acts();
         self.live()?;
         Ok(self.file.sync()?)
+    }
+}
+
+#[cfg(test)]
+mod room {
+    use alloc::rc::Rc;
+
+    use super::{Kept, PageNumber};
+
+    fn page(byte: u8, size: usize) -> Rc<[u8]> {
+        core::iter::repeat_n(byte, size).collect()
+    }
+
+    /// The room of a page let go of is the next page's only where nothing else holds the page and it is of the
+    /// size asked for (W37): a page a write or a reader still has keeps its bytes, and so does one of another
+    /// size.
+    #[test]
+    fn a_page_let_go_of_gives_its_room_only_if_nothing_else_holds_it_and_it_is_of_the_size() {
+        let mut kept = Kept::new(1);
+        // Pushed out with nothing else holding it: its room is given on, and no other is asked for.
+        let first = page(1, 64);
+        let room = Rc::as_ptr(&first);
+        kept.keep(1, first);
+        kept.keep(2, page(2, 64));
+        let given = kept.room(64);
+        assert!(core::ptr::addr_eq(Rc::as_ptr(&given), room), "the room of the page pushed out");
+        // Given once: the next is asked for, while the first is still held.
+        assert!(!core::ptr::addr_eq(Rc::as_ptr(&kept.room(64)), room), "it was given on already");
+        // Pushed out while another holds it: it is the other's still, whole, and room is asked for.
+        let held = Rc::clone(kept.pages.get(2).expect("it is kept"));
+        kept.keep(3, page(3, 64));
+        let asked = kept.room(64);
+        assert!(!core::ptr::addr_eq(Rc::as_ptr(&asked), Rc::as_ptr(&held)), "what another holds is not given on");
+        assert_eq!(&held[..], &[2; 64][..], "and is what it was");
+        // Forgotten with nothing else holding it: given on as one pushed out is.
+        let third = Rc::as_ptr(kept.pages.get(3).expect("it is kept"));
+        kept.forget(PageNumber::new(3).expect("three is a page number"));
+        assert!(core::ptr::addr_eq(Rc::as_ptr(&kept.room(64)), third), "the room of the page forgotten");
+        // Of another size than is asked for: not given.
+        kept.keep(4, page(4, 64));
+        kept.keep(5, page(5, 64));
+        assert_eq!(kept.room(32).len(), 32, "room of the size asked for, and not a page's of another");
     }
 }
 
