@@ -12,6 +12,17 @@
 //! tables does: the sum is carried inverted, the bytes of a word go in lowest first, which is the order they lie
 //! in, and so the words are read little-endian whatever the machine is.
 //!
+//! **Three words at a step.** The instruction's answer is ready three cycles after it is asked, and a processor
+//! begins one every cycle: a sum whose every step waits for the step before takes three cycles a word, and two in
+//! three of what the processor could do is left undone. So a long input is taken as three runs one after another,
+//! each summed on its own from nothing while the other two are, and the three sums are joined: a CRC is linear
+//! over XOR, so the sum of a run and what follows it is the run's sum carried over as many zeros as what follows
+//! is long, XORed with what follows summed from nothing. Carrying a sum over a fixed count of zeros is four
+//! lookups in a table made for that count ([`Carry`]). It is how Intel's ISA-L and Adler's `crc32c.c` take the
+//! sum, and what Gopal and others set out in *Fast CRC Computation for iSCSI Polynomial Using CRC32 Instruction*
+//! (Intel, 2011); they join with a carry-less multiply, which is a second instruction to ask for, and the tables
+//! ask for none.
+//!
 //! Whether the processor has it is asked of the processor as the program runs, since a program built for a kind
 //! of processor runs on every one of the kind. The standard library asks once and remembers.
 
@@ -73,45 +84,137 @@ impl Instruction {
     }
 }
 
-/// Eight bytes at a step, and what is left after the last eight a byte at a step.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "crc")]
-fn by_instruction(before: u32, input: &[u8]) -> u32 {
-    use core::arch::aarch64::{__crc32cb, __crc32cd};
+/// The Castagnoli polynomial, reflected: the format's, which is not this crate's to read.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+const CASTAGNOLI: u32 = 0x82F6_3B78;
 
-    let mut crc = !before;
-    let (eights, rest) = input.as_chunks::<8>();
-    for eight in eights {
-        #[cfg(test)]
-        tests::STEPS.with(|steps| steps.set(steps.get() + 1));
-        crc = __crc32cd(crc, u64::from_le_bytes(*eight));
+/// A sum carried over a fixed count of bytes of zeros: for each byte of the sum, where it lies in the sum, what
+/// that byte alone comes to once the zeros have gone in. A CRC is linear over XOR, so the four are XORed.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+struct Carry([[u32; 256]; 4]);
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+impl Carry {
+    /// The tables for `zeros` bytes of zeros.
+    const fn over(zeros: usize) -> Carry {
+        // What each bit of a sum comes to: a byte of zeros is eight steps of the division, with nothing going in.
+        let mut bits = [0_u32; 32];
+        let mut bit = 0;
+        while bit < 32 {
+            let mut crc = 1_u32 << bit;
+            let mut gone = 0;
+            while gone < zeros * 8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ CASTAGNOLI } else { crc >> 1 };
+                gone += 1;
+            }
+            bits[bit] = crc;
+            bit += 1;
+        }
+        let mut tables = [[0_u32; 256]; 4];
+        let mut place = 0;
+        while place < 4 {
+            let mut byte = 0;
+            while byte < 256 {
+                let mut bit = 0;
+                while bit < 8 {
+                    if byte >> bit & 1 == 1 {
+                        tables[place][byte] ^= bits[place * 8 + bit];
+                    }
+                    bit += 1;
+                }
+                byte += 1;
+            }
+            place += 1;
+        }
+        Carry(tables)
     }
-    for byte in rest {
-        #[cfg(test)]
-        tests::STEPS.with(|steps| steps.set(steps.get() + 1));
-        crc = __crc32cb(crc, *byte);
+
+    /// `crc` once the zeros have gone in.
+    fn carried(&self, crc: u32) -> u32 {
+        let [a, b, c, d] = crc.to_le_bytes();
+        self.0[0][a as usize] ^ self.0[1][b as usize] ^ self.0[2][c as usize] ^ self.0[3][d as usize]
     }
-    !crc
 }
 
-/// Eight bytes at a step, and what is left after the last eight a byte at a step.
+/// How long each of three runs taken together is, longest first, and a sum carried over one of each length.
+///
+/// The first is a page's: a page of 4 KiB is summed around the four bytes that carry its sum, which leaves 4,088
+/// after them, and three runs of 1,360 are all of that but its last word. The second is for what is shorter than
+/// three of the first, a record of the journal or what is left of a page of another size: under three of it, a
+/// sum is a word at a step, since joining three costs what some ten words do.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+static RUNS: [(usize, Carry); 2] = [(1360, Carry::over(1360)), (128, Carry::over(128))];
+
+/// The sum with eight more bytes gone in.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "crc")]
+#[inline]
+fn word(crc: u32, eight: [u8; 8]) -> u32 {
+    core::arch::aarch64::__crc32cd(crc, u64::from_le_bytes(eight))
+}
+
+/// The sum with one more byte gone in.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "crc")]
+#[inline]
+fn byte(crc: u32, byte: u8) -> u32 {
+    core::arch::aarch64::__crc32cb(crc, byte)
+}
+
+/// The sum with eight more bytes gone in.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
-fn by_instruction(before: u32, input: &[u8]) -> u32 {
-    use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+#[inline]
+fn word(crc: u32, eight: [u8; 8]) -> u32 {
+    // The instruction's sum is 32 bits in a 64-bit register, the upper half zero going in and coming out.
+    core::arch::x86_64::_mm_crc32_u64(u64::from(crc), u64::from_le_bytes(eight)) as u32
+}
 
+/// The sum with one more byte gone in.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+#[inline]
+fn byte(crc: u32, byte: u8) -> u32 {
+    core::arch::x86_64::_mm_crc32_u8(crc, byte)
+}
+
+/// Three words at a step while three runs of a length in [`RUNS`] are left, then eight bytes at a step, and what
+/// is left after the last eight a byte at a step.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "crc"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse4.2"))]
+fn by_instruction(before: u32, mut input: &[u8]) -> u32 {
     let mut crc = !before;
+    for (run, carry) in &RUNS {
+        while input.len() >= 3 * run {
+            let (first, rest) = input.split_at(*run);
+            let (second, rest) = rest.split_at(*run);
+            let (third, rest) = rest.split_at(*run);
+            // The first goes on from the sum so far. The other two are summed from nothing: what came before them
+            // is carried over them below.
+            let (mut after_second, mut after_third) = (0, 0);
+            let words = first.as_chunks::<8>().0.iter().zip(second.as_chunks::<8>().0).zip(third.as_chunks::<8>().0);
+            for ((first, second), third) in words {
+                #[cfg(test)]
+                tests::STEPS.with(|steps| steps.set(steps.get() + 1));
+                crc = word(crc, *first);
+                after_second = word(after_second, *second);
+                after_third = word(after_third, *third);
+            }
+            crc = carry.carried(carry.carried(crc) ^ after_second) ^ after_third;
+            input = rest;
+        }
+    }
     let (eights, rest) = input.as_chunks::<8>();
     for eight in eights {
         #[cfg(test)]
         tests::STEPS.with(|steps| steps.set(steps.get() + 1));
-        // The instruction's sum is 32 bits in a 64-bit register, the upper half zero going in and coming out.
-        crc = _mm_crc32_u64(u64::from(crc), u64::from_le_bytes(*eight)) as u32;
+        crc = word(crc, *eight);
     }
-    for byte in rest {
+    for one in rest {
         #[cfg(test)]
         tests::STEPS.with(|steps| steps.set(steps.get() + 1));
-        crc = _mm_crc32_u8(crc, *byte);
+        crc = byte(crc, *one);
     }
     !crc
 }
