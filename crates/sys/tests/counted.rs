@@ -804,6 +804,43 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A branch a write copies, to change under it after a savepoint, asks for no numbers of its own (W41): the numbers
+/// of a branch held as its page are of the page, which no copy changes, and every copy of the branch has the ones
+/// any search under any of them made.
+///
+/// Forty rows put, one in a leaf, a savepoint, and the same forty put again: each leaf and each branch over them
+/// is copied by the first change after the savepoint. Counted are the asks of the second forty puts, beside the
+/// same with no savepoint.
+#[test]
+fn a_branch_copied_after_a_savepoint_asks_for_no_numbers_of_its_own() {
+    let (dir, mut hold) = twenty_thousand("counted-numbers-shared");
+    let mut each = Vec::new();
+    for marked in [false, true, false, true] {
+        let asked = hold
+            .transact(|db| {
+                (0..20_000).step_by(500).try_for_each(|n| db.put(b"t", &key(n), &[1; 100]).map(|_| ()))?;
+                let mark = if marked { Some(db.savepoint()?) } else { None };
+                let was = asks();
+                (0..20_000).step_by(500).try_for_each(|n| db.put(b"t", &key(n), &[2; 100]).map(|_| ()))?;
+                let asked = asks().0 - was.0;
+                if let Some(mark) = mark {
+                    db.release(mark)?;
+                }
+                Ok(asked)
+            })
+            .expect("it is committed")
+            .1;
+        each.push(asked);
+    }
+    // Three asks a put with no savepoint, 120, in either build. With one, 325 while each copy of a branch asked for
+    // numbers of its own: 205 more, for the forty leaves copied and the branches over them. Written before the
+    // change: one fewer for each branch copied, which of some 700 leaves under a root are between two and fifteen,
+    // 190 to 203 more. Read: 196 more, nine branches copied, in either build.
+    assert_eq!((each[0], each[2]), (120, 120), "{each:?}");
+    assert_eq!((each[1], each[3]), (316, 316), "{each:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A page read into memory takes the room of the page it pushes out of what is kept (W37): no room is asked for,
 /// and none is filled before the page is copied into it. What is kept is 256 leaves, so of 600 leaves read whole,
 /// each by two gets one after the other, the first 256 ask for room and no other does but the first pushed out,
@@ -1019,15 +1056,19 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // of. Read on W37 and W39 together, not written before: 154 to 179 asks a flush for 115,115 to 185,267
         // bytes, and 1,335 to 1,343 for 463,522 to 502,642 where it folds; with checks 2,239 to 2,918 for 889,318 to
         // 1,006,826, and 6,112 to 6,140 for 1,839,502 to 1,885,398.
-        (false, false, false) => (155..=180, 111_000..=150_000),
-        (false, false, true) => (149..=185, 112_000..=192_000),
-        (false, true, false) => (2_190..=2_970, 875_000..=1_015_000),
-        (false, true, true) => (2_190..=2_970, 878_000..=1_020_000),
+        // W41: a branch held as its page asks once more, for a number for each of its separators but the first's,
+        // made when a search first comes to the separator, which was written before it: five asks a flush and 1,496
+        // bytes, 159 to 184 asks for 116,611 to 186,763 bytes; where it folds seven and 2,112, 1,342 to 1,350 for
+        // 465,634 to 504,754.
+        (false, false, false) => (160..=185, 112_500..=151_500),
+        (false, false, true) => (154..=190, 113_500..=193_500),
+        (false, true, false) => (2_195..=2_975, 876_500..=1_016_500),
+        (false, true, true) => (2_195..=2_975, 879_500..=1_021_500),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_328..=1_347, 458_000..=495_000),
-        (true, false, true) => (1_328..=1_352, 459_000..=509_000),
-        (true, true, false) => (6_090..=6_140, 1_825_000..=1_885_000),
-        (true, true, true) => (6_090..=6_165, 1_828_000..=1_900_000),
+        (true, false, false) => (1_335..=1_354, 460_000..=497_000),
+        (true, false, true) => (1_335..=1_359, 461_000..=511_000),
+        (true, true, false) => (6_097..=6_147, 1_827_000..=1_887_000),
+        (true, true, true) => (6_097..=6_172, 1_830_000..=1_902_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).

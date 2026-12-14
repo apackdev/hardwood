@@ -98,6 +98,24 @@ pub(super) fn run_before<K, E>(keys: &[K], mut before: impl FnMut(&K) -> Result<
     Ok(low)
 }
 
+/// The first eight bytes of `bytes` as a number, with zeros where it ends before eight: the numbers of two runs of
+/// bytes are ordered as the runs are wherever the numbers differ, and where they are one number only all the bytes
+/// tell the two apart (W41). Nothing is called to make it: a run shorter than eight is read as its first four
+/// bytes and its last four, which lie over one another, or as its first byte, its middle one and its last.
+pub(super) fn head(bytes: &[u8]) -> u64 {
+    let len = bytes.len();
+    if let Some(eight) = bytes.first_chunk::<8>() {
+        u64::from_be_bytes(*eight)
+    } else if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        u64::from(u32::from_be_bytes(*first)) << 32 | u64::from(u32::from_be_bytes(*last)) << (8 * (8 - len))
+    } else if let (Some(first), Some(last)) = (bytes.first(), bytes.last()) {
+        let at = |nth: usize| 56 - 8 * nth;
+        u64::from(*first) << 56 | u64::from(bytes[len / 2]) << at(len / 2) | u64::from(*last) << at(len - 1)
+    } else {
+        0
+    }
+}
+
 /// A key searched for, set against the prefix every key of a page begins with: once for the page, whatever number
 /// of its keys the search then looks at (W40).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +178,7 @@ pub(super) fn find<E: From<Malformed>, R: AsRef<[u8]>>(
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
     use alloc::vec::Vec;
 
     use core::cmp::Ordering;
@@ -167,7 +186,44 @@ mod tests {
     use hardwood_format::PageNumber;
     use hardwood_format::leaf::{Part, Spill};
 
-    use super::{Past, order_past, past, run_before, search_from};
+    use super::{Past, head, order_past, past, run_before, search_from};
+
+    /// Two runs of bytes whose numbers differ are ordered as the numbers are, and two with one number begin alike
+    /// for eight bytes or end before eight with nothing but zeros between them: every run of up to ten bytes of a
+    /// zero and a one, and some with the greatest byte, each against each.
+    #[test]
+    fn the_number_of_a_run_of_bytes_orders_it_wherever_two_numbers_differ() {
+        let mut runs: Vec<Vec<u8>> = Vec::from([Vec::new()]);
+        for len in 1..=10_u32 {
+            for bits in 0..(1_u32 << len) {
+                runs.push((0..len).map(|at| (bits >> at & 1) as u8).collect());
+            }
+        }
+        for len in 0..=9 {
+            runs.push(vec![0xff; len]);
+            runs.push([vec![0; len], vec![0xff]].concat());
+        }
+        let (mut told, mut alike) = (0_u64, 0_u64);
+        for one in &runs {
+            for other in &runs {
+                match head(one).cmp(&head(other)) {
+                    Ordering::Equal => {
+                        let zeros = |run: &[u8]| run.iter().rev().skip_while(|byte| **byte == 0).count().min(8);
+                        let begins = |run: &Vec<u8>| run[..zeros(&run[..run.len().min(8)])].to_vec();
+                        assert_eq!(begins(one), begins(other), "{one:?} and {other:?}");
+                        alike += 1;
+                    }
+                    order => {
+                        assert_eq!(one.cmp(other), order, "{one:?} against {other:?}");
+                        told += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(head(b"\x01\x02\x03\x04\x05\x06\x07\x08\x09"), 0x0102_0304_0506_0708);
+        assert_eq!(head(b"\x01\x02"), 0x0102_0000_0000_0000);
+        assert!(told > 3_000_000 && alike > 10_000, "{told} told apart and {alike} not");
+    }
 
     /// A key of a page, its prefix, what its cell holds and its rest elsewhere, is ordered against a key searched for
     /// as the bytes of the three one after another are, whether the prefix was set against the key once for many

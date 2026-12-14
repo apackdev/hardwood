@@ -1815,6 +1815,125 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
 
+**What a commit reads back and writes, counted at the full shape (2026-12-14, by the measurer; two throwaway
+builds over W41's second form, one process each, 480 flushes of each reply and 6,400 steps after the load).**
+The question W40's profile left: of the pages read out of the file inside a write, how many the commit before
+wrote. A page is counted where `Store::page` copies it, by how many commits lie between the newest and the one
+whose stamp the page carries.
+
+| A commit, the mean | A step | A reply flush as the app writes one | A reply flush appended to |
+| --- | --- | --- | --- |
+| Acts | 132 | 384 | 7,119 |
+| Leaves and branches copied out of the file | 24.9 and 22.5 | 65.6 and 46.9 | 1,269.8 and 1,065.3 |
+| of which written by the commit before | 11.0 and 13.0 | 9.3 and 9.1 | 1,239.8 and 1,054.1 |
+| written by the sixty-four before that | 9.7 and 9.5 | 49.8 and 35.2 | 19.6 and 7.4 |
+| written longer ago | 4.3 and 0.0 | 6.6 and 2.6 | 10.5 and 3.8 |
+| Leaves and branches found kept | 46.4 and 31.5 | 99.7 and 70.0 | 1,286.9 and 1,080.8 |
+| Leaves, branches and other pages written | 26.4, 22.6 and 2.1 | 71.4, 49.5 and 4.2 | 1,273.7, 1,065.7 and 16.1 |
+| Calls that write them | 17.7 | 16.7 | 358.1 |
+| Extents and pages given back | 34.9 and 50.0 | 52.8 and 142.3 | 397.6 and 2,348.9 |
+| Free extents and free pages as it gives back | 43,967 and 58,528 | 40,514 and 68,364 | 41,216 and 64,596 |
+
+- **A reply appended to reads back what it has just written.** Each flush changes the same 1,270 leaves, under
+  1,065 branches, and 98 in 100 of the pages it copies out of the file and sums are the ones the flush before it
+  laid, summed and wrote. A flush as the app writes one reads back 16 in 100 from the commit before and 92 from
+  that and the sixty-four before it; a step 50 and 91, and of its branches 58 and all.
+- **By samples reading a page out of the file is 13.0, 10.8 and 10.8 parts in 100 of the three rows**, the copy
+  a third of it, the sum a fifth, and half of all a get's time in the reply appended to. Not reading back what
+  the store wrote is W26's second part, the owner's to decide (plan.md): this is what it is of.
+- **What is free is crumbs.** 44 thousand extents of 1.3 pages each, of which a step is given 35 back and takes
+  its 51 pages in runs of three: 17.7 calls to write them, where the commit's pages in one run would be one or
+  two. Giving the 35 back is 8.0 parts in 100 of a step, each joined to its neighbours in two ordered maps of
+  44 thousand and told in a third.
+
+**W41. A key is looked for under a branch held as its page among numbers, each made by the first search that comes to
+its separator and shared by every copy of the branch (2026-12-14, by the measurer).** From the table above: the
+search of a branch a write holds as its page, 12.0 parts in 100 of a reply appended to and 7.4 of one as the app
+writes it, more than half of it inside the library's compare, which a look called for a separator of a few bytes
+lying wherever in the page its entry does.
+
+**The piece.** A branch held as its page keeps a number for each separator but its fence, in their order: the first
+eight bytes the separator has past what those separators share past the page's prefix, with the lowest bit set, and
+nothing until a search has looked at the separator. A key is set against the page's prefix once (W40), against what
+the separators share once, and its next eight bytes as a number are looked for among the numbers by a halving that
+takes no branch on which half is next. A separator is read where it lies for its number by the first search that
+comes to it and by none after, and to be ordered against a key whose number is its own. The fence is left out of
+what is shared because under a fence of no bytes, which the first branch of every level has, the page's prefix is
+of no bytes whatever the rest share. The numbers are of the page: every copy of the branch shares them.
+
+**Built three times, each timed against W40's head, and the first two missed on a step** (`45a6ee6e`, `eb4654b7`
+and `16da266e`: what was written before each, with the reading of the one before). Cycles fewer in 100, the four
+ways of two processes a build; a minus is more:
+
+| | Written, first | Read, first | Written, second | Read, second | Written, third | Read, third |
+| --- | --- | --- | --- | --- | --- | --- |
+| A reply appended to | 5.5 to 8.5 | 5.0 to 5.7 | 6.5 to 9 | 4.9 and 6.6 | 5 to 7.5 | 5.5 |
+| A reply as the app writes one | 2.7 to 5 | 3.3 to 4.1 | 4 to 6.5 | 3.1 and 3.4 | 3 to 4.5 | 3.8 |
+| A step | -0.5 to 1 | -2.1 to 0.0 | -0.5 to 1.5 | -2.1 and -1.5 | -0.7 to 1 | 0.1 |
+| Instructions, a reply appended to | -2 to 3 | 1.4 to 1.5 | 3 to 7 | 0.9 and 0.7 | | 0.9 |
+| Instructions, a reply as the app writes one | -2 to 3 | 1.3 | 2 to 5 | 0.5 and 0.7 | | 0.6 |
+| Instructions, a step | | -2.4 to -1.8 | -0.5 to 1 | -2.0 and -1.2 | | -0.7 |
+
+- **The first form** made every number as the branch was read, kept them in one run of bytes and went over all of
+  them a search, with no branch taken on any.
+- **The second** makes a number where a search looks, and halves. I wrote it from a guess at why a step was
+  slower under the first, a pass over a hundred and fifty separators as each branch is read, and it read no
+  better: within 1 of the first on the replies, and 0.8 to 1.3 slower on a step.
+- **What both missed, counted at the full shape before the third was written** (a throwaway build that counts
+  each branch held as its page, at its commit, by how often a key was looked for under it):
+
+  | | A step | A reply flush as the app writes one | A reply flush appended to |
+  | --- | --- | --- | --- |
+  | Branches held as their pages | 34 | 86 | 2,018 |
+  | Searches under each, the mean | 2.3 | 13.6 | 16.8 |
+  | Branches searched once, in 100 | 66 | 17 | 2 |
+  | Searches under the branches searched more than sixteen times, in 100 | 1 | 75 | 78 |
+  | Separators a branch | 46 | 42 | 42 |
+  | Numbers made a branch | 7.7 | 11.5 | 11.7 |
+
+  A branch has some 45 separators, not a hundred and fifty: the numbers are 350 bytes, a halving looks at six,
+  and there was no pass over a hundred and fifty to spare. And a step is three units inside one another and ten
+  handlers, each of which sets a savepoint: the first change under a branch after a savepoint copies the branch
+  (`Rc::make_mut`), and each copy asked for numbers of its own and copied them. A reply sets no savepoint. I had
+  not read what copies a branch before writing either prediction.
+- **The third** shares the numbers between the copies by a count of references, and takes no branch on which
+  half a search goes to.
+  It read as written on all three, one process a build this time, four builds by turns on one tree (the base,
+  this, W42 over it and a trial over that; `ab-sides4.py`, 240 steps a round and 64 rounds, 50 and 20 replies
+  of 240 flushes). By the clock, pair by pair: a reply appended to 5.4 parts in 100 faster, give or take 0.3;
+  one as the app writes it 0.4, and 4.1 by whole replies; a step 0.6 slower, give or take 0.3, and 0.2 faster
+  by whole rounds. The load: 0.6 fewer instructions and 1.4 fewer cycles.
+- **A step is not faster for it, and what would make it so is named.** A step still runs 0.7 in 100 more
+  instructions than W40's head and the same cycles: each of its 34 branches asks once for its numbers and reads
+  two separators to find what all share, and two in three are then searched once. Setting nothing up until a
+  branch is searched a second time would spare those, a first search going by the page as W40's does: at most
+  the 0.7, by the count above. Not built: it is two ways to search one page, and the step's time is elsewhere.
+
+**Counted** (`sought.rs`, `Db::separators_ordered`, each separator read where it lies in such a page; and
+`counted.rs`):
+
+| What | Before | Written | Read |
+| --- | --- | --- | --- |
+| Fifty puts over rows and a hundred gets inside a write, of keys told from every separator within eight bytes: separators read from their pages | 1,386 | 1 to 700 | 216 |
+| The same fifty and hundred again in that write | 1,386 | 0 | 0 |
+| 414 gets among separators of which some begin alike for more than eight bytes past what all share | 3,902, nine a get | four a get or fewer | 1,282, three a get |
+| Asks of the allocator, a reply flush | 154 to 179 | one more a branch held | 159 to 184 |
+| Asks of forty rows put again after a savepoint, more than with none | 205 | 190 to 203 | 196, nine branches copied |
+
+**Held.** `tree.rs` holds the search to the order of the bytes over pages with a prefix and with none, under a
+fence of no bytes and of some, whose separators share nothing or share bytes, are told apart within eight bytes or
+only after, end where another goes on and end with a byte that is zero, each key a separator, one with a byte more
+or fewer, or one that begins otherwise: 12,198 searches, each made twice, the second reading no more than a
+halving among the separators with its number, and all the searches of a page reading fewer separators for their
+numbers than the page has. `cells.rs` holds the number of a run of bytes to the order of the bytes wherever two
+numbers differ, over every run of up to ten bytes of two values and runs of the greatest byte. A page whose
+separators are out of order, which a store that laid it believes with no pass over it (W26), is answered an entry
+it has. **Mutants by hand, with checks:** 27 of the first form, of which two lived and were answered (what a write
+brings counted the numbers, held by nothing: the line is gone and the design says the bound counts none; an empty
+page refused twice: once now); 45 of the second, all failing a case on the first run; five more of the halving
+that takes no branch, all failing. The numbers shared and not copied is held by the count of asks: the case read
+205 and failed before the change.
+
 **W40. A key is set against a page's prefix once, and a look reads the separator alone (2026-12-14, by the
 measurer).** From the table above: the search of a branch held as its page, and of a leaf. Each look ordered the
 page's prefix against the key again, then what the cell holds, and to get at a branch's separator read the whole
@@ -1908,7 +2027,7 @@ of a reply appended to; parts in 100 of each, a function with all under it):
   it a third to a half the copy, 15 to 21 in 100 the sum, 13 to 20 the zeroing #452 takes out. A page the commit
   before wrote has a new number, so it is not among the pages kept until it is read once. Not reading back what
   the store wrote is W26's second part, the owner's to decide (plan.md). How many of these reads are of pages
-  the commit before wrote, and how many of pages pushed out of what is kept, is not counted yet.
+  the commit before wrote is counted above, at the full shape.
 - **`release_young` is 8.0 parts of a step after the runs piece**, `Space::give` 7.6 under it.
 - **The trace's own work is in the step**: 2.6 parts are `elmdb_v2::packed`, the harness compressing a value
   inside what is timed, on both stores' sides alike.

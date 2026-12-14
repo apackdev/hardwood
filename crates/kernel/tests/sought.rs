@@ -85,3 +85,67 @@ fn a_scan_orders_its_ends_against_the_prefix_of_each_page_once() {
     let prefixes = db.prefixes_ordered() - before;
     assert!(prefixes <= scans * 16, "{prefixes} prefixes ordered by {scans} scans of ten rows");
 }
+
+/// Inside a write, a key is found under a branch held as its page by the first eight bytes of each separator past
+/// what the separators share, as a number kept beside the page once a search has looked at the separator: a
+/// separator is read where it lies in the page by the first search that comes to it, and after that only by a
+/// search whose key has those eight bytes too. Here none has: a row's key is told from every separator by the six
+/// digits it ends with. So fifty puts and a hundred gets read fewer separators than they look at, and the same
+/// fifty and hundred again read none.
+#[test]
+fn a_separator_of_a_branch_held_as_its_page_is_read_from_the_page_by_the_first_search_that_comes_to_it() {
+    let mut db = twenty_thousand();
+    db.begin().expect("no write is open");
+    let mut read = [0; 2];
+    for read in &mut read {
+        let before = db.separators_ordered();
+        for n in (0..20_000).step_by(400) {
+            assert_eq!(db.put(b"t", &row(n), &[1; 100]), Ok(true));
+            assert_eq!(db.get(At::Writing, b"t", &row(n)), Ok(Some(vec![1; 100])));
+            let between = [row(n), b"+".to_vec()].concat();
+            assert_eq!(db.get(At::Writing, b"t", &between), Ok(None), "after row {n}");
+        }
+        *read = db.separators_ordered() - before;
+    }
+    let [first, again] = read;
+    assert!((1..=700).contains(&first), "{first} separators read from their pages by fifty puts and a hundred gets");
+    assert_eq!(again, 0, "{again} separators read from their pages by the same fifty and hundred again");
+    db.commit().expect("it is committed");
+}
+
+/// A row whose key is told from the others of its group only past the first eight bytes the groups do not share:
+/// its group, of which there are five, twelve bytes every key has, and then its number.
+fn grouped(n: u64) -> Vec<u8> {
+    format!("g/{}/{:012}/{n:06}", n / 4_000, 0).into_bytes()
+}
+
+/// Where separators begin alike for more than eight bytes past what they all share, as under a branch whose keys are
+/// of more than one group, the first eight bytes tell a key's group and no more, and the key is ordered against the
+/// separators of that group where they lie, by halving among them. Under a branch whose keys are of one group the
+/// separators share the group too, and none is read. Written before it: no more than four a get, where nine; and
+/// every answer is as the rows say.
+#[test]
+fn a_key_among_separators_that_begin_alike_is_ordered_against_those_alone() {
+    let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+    db.begin().expect("no write is open");
+    for n in 0..20_000 {
+        db.put(b"t", &grouped(n), &[n as u8; 100]).expect("a write is open");
+    }
+    db.commit().expect("it is committed");
+    db.begin().expect("no write is open");
+    // A put over each row got, so that the write holds the branches over it as their pages.
+    for n in (0..20_000).step_by(97) {
+        assert_eq!(db.put(b"t", &grouped(n), &[n as u8; 100]), Ok(true));
+    }
+    let before = db.separators_ordered();
+    let mut gets = 0;
+    for n in (0..20_000).step_by(97) {
+        assert_eq!(db.get(At::Writing, b"t", &grouped(n)), Ok(Some(vec![n as u8; 100])), "row {n}");
+        let between = [grouped(n), b"+".to_vec()].concat();
+        assert_eq!(db.get(At::Writing, b"t", &between), Ok(None), "after row {n}");
+        gets += 2;
+    }
+    let read = db.separators_ordered() - before;
+    assert!(read > 0 && read <= gets * 4, "{read} separators read from their pages by {gets} gets");
+    db.commit().expect("it is committed");
+}
