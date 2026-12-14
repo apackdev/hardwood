@@ -720,6 +720,18 @@ mod tests {
         buffer.written(Seq::new(1, 1), hardwood_format::hash::crc32c).0
     }
 
+    /// A leaf laid in memory is not summed (W35). A commit seals its page under the commit's stamp, which is other
+    /// bytes than it was laid with, and a change made where it lies leaves a sum stale: nothing reads one taken where
+    /// it is laid. So its page says no sum, which is not its sum, until it is written.
+    #[test]
+    fn a_leaf_laid_in_memory_is_not_summed_until_it_is_written() {
+        let rows: Vec<Row> = (0..10_u8).map(|n| (vec![b'k', n], Value::Here(vec![n; 8].into()))).collect();
+        let buffer = Buffer::lay(&rows, 4096).expect("ten rows fit a page");
+        assert_eq!(&buffer.page[4..8], &[0; 4], "no sum is taken of a page laid in memory");
+        assert!(hardwood_format::page::check(&buffer.page).is_err(), "and none is not its sum");
+        assert!(hardwood_format::page::check(&written(&buffer)).is_ok(), "written, it is sealed");
+    }
+
     /// A small generator, so that a seed draws the same run everywhere.
     struct Drawn(u64);
 
