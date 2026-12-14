@@ -403,3 +403,43 @@ fn a_leaf_forged_not_to_say_every_value_is_here_is_refused_to_a_write() {
         db.abort().expect("a write is open");
     }
 }
+
+/// The same forgery, taken in by a write that holds a leaf as rows: what the page's header said is not kept, and the
+/// leaf is laid again by the writer, which says every value of it is here as its rows are. The commit writes a page
+/// every store believes, by the store that laid the forgery and by one that forgot it, and the row is read back.
+// holds: format.a-leaf-says-every-value-here
+#[cfg(debug_assertions)]
+#[test]
+fn a_leaf_forged_not_to_say_every_value_is_here_taken_as_rows_is_laid_again_saying_it() {
+    let (number, first) = a_leaf_saying(&made(), true);
+    for forgot in [true, false] {
+        let mut db = made();
+        db.write_by_rows(true);
+        let page = db.store().file().bytes()[number * PAGE..(number + 1) * PAGE].to_vec();
+        db.store_mut().file_mut().write((number * PAGE) as u64, &saying(&page, 0)).expect("the file takes it");
+        if forgot {
+            db.store().forget();
+        }
+        db.begin().expect("no write is open");
+        assert_eq!(db.put(b"t", &first, b"another value"), Ok(true), "forgot {forgot}: the put");
+        db.commit().expect("it is committed");
+        let bytes = db.store().file().bytes();
+        let saying_it = nodes(&db).into_iter().filter(|(_, kind)| *kind == Kind::Leaf).find_map(|(number, _)| {
+            let leaf = Leaf::open(&bytes[number * PAGE..(number + 1) * PAGE]).ok()?;
+            // The leaf the commit wrote, and not the forgery, which is still in the file where it was.
+            let holds = leaf.cells().any(|cell| {
+                cell.is_ok_and(|cell| {
+                    [leaf.prefix(), cell.key.here].concat() == first && cell.value.here == b"another value"
+                })
+            });
+            holds.then(|| leaf.every_value_here())
+        });
+        assert_eq!(saying_it, Some(true), "forgot {forgot}: the leaf written again does not say every value is here");
+        db.store().forget();
+        assert_eq!(
+            db.get(At::Newest, b"t", &first),
+            Ok(Some(b"another value".to_vec())),
+            "forgot {forgot}: the row written is not read back"
+        );
+    }
+}
