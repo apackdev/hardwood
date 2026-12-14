@@ -3000,6 +3000,43 @@ mod tests {
         assert_eq!(db.count(At::Newest, b"t", &all), Ok(held.count() as u64));
     }
 
+    /// A root of one entry gives way to what is under it, though it has the page it was read from and its entry came
+    /// to one page: it is not that page written over (W38). No commit writes a root of one entry, so one is made
+    /// here by hand, over a tree's own root, with the page a writer lays for it: what a file made elsewhere could
+    /// hold.
+    #[test]
+    #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
+    fn a_root_of_one_entry_that_has_its_page_gives_way_and_is_not_written_over() {
+        let (mut db, _) = three_levels();
+        let newest = db.commits[db.commits.len() - 1];
+        let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        let Some(Node::Page(under)) = &tree.root else { panic!("a tree committed is a page") };
+        let wide = tree.layout.summary();
+        let mut page = vec![0; 4096];
+        let mut writer = branch::Writer::new(&mut page, under.child.stamp, &[], wide as u8).expect("it is begun");
+        let entry = branch::Entry { key: Part::whole(&[]), child: under.child, summary: &under.summary[..wide] };
+        writer.push(&entry).expect("a page holds one entry");
+        writer.finish();
+        db.begin().expect("it begins");
+        assert_eq!(db.put(b"t", &7_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+        let write = db.write.as_mut().expect("a write is open");
+        let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
+        let root = held.root.take().expect("it has a root");
+        assert!(matches!(&root, Node::Branch(_, read) if read.was.is_some()), "the root read has its page");
+        let over = Read { was: Some(page.into()), ..Read::default() };
+        held.root = Some(Node::Branch(Rc::new(vec![(Sep::from(&[][..]), root)]), over));
+        held.height += 1;
+        let laid = db.entries_laid();
+        db.commit().expect("it is committed");
+        assert_eq!(db.entries_laid(), laid, "and what it gave way to was written over its separators");
+        let newest = db.commits[db.commits.len() - 1];
+        let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        assert_eq!(after.height, tree.height, "the root of one gave way to the root under it");
+        assert_eq!(db.get(At::Newest, b"t", &7_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
+        let all = (Bound::Unbounded, Bound::Unbounded);
+        assert_eq!(db.count(At::Newest, b"t", &all), Ok(2000));
+    }
+
     /// A root that gives way to its first child, which the write changed below, writes again what it changed and no
     /// more: that child was first, and its first separator, the root's fence, is as it was.
     #[test]

@@ -175,3 +175,53 @@ fn a_branch_a_range_is_cut_from_or_cut_up_to_is_laid() {
     }
     assert!(laid > 0, "no cut left a branch to be laid");
 }
+
+/// A branch written over its separators says of each child what the child sums to now, and its parent the same of
+/// it: over the whole tree and over ranges that take whole branches and whole leaves, the sum and the least and
+/// greatest of a tree whose rows were put over where they lay are those of a tree made with the same rows at once.
+#[test]
+fn a_branch_written_over_says_what_its_children_sum_to() {
+    use hardwood_kernel::tree::{Field, Layout};
+    let layout = Layout { sum: Some(Field { at: 0, width: 8 }), least_and_greatest: Some(Field { at: 8, width: 8 }) };
+    let value = |n: u64, fill: u64| {
+        let (summed, ordered) = (n * 3 + fill, n ^ (fill << 20));
+        [&summed.to_be_bytes()[..], &ordered.to_be_bytes()[..], &[n as u8; 84][..]].concat()
+    };
+    let made = |fill: &dyn Fn(u64) -> u64| {
+        let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+        db.begin().expect("no write is open");
+        db.create_tree(b"t", layout).expect("it is not there");
+        for n in 0..20_000 {
+            db.put(b"t", &row(n), &value(n, fill(n))).expect("a write is open");
+        }
+        db.commit().expect("it is committed");
+        db
+    };
+    let mut over = made(&|_| 0);
+    let before = over.entries_laid();
+    over.begin().expect("no write is open");
+    for n in (0..20_000).step_by(400) {
+        over.put(b"t", &row(n), &value(n, 9)).expect("a write is open");
+    }
+    over.commit().expect("it is committed");
+    assert_eq!(over.entries_laid(), before, "the branches over the rows put were written over");
+    let mut at_once = made(&|n| if n % 400 == 0 { 9 } else { 0 });
+    let from_to = |from: u64, to: u64| (Bound::Included(row(from)), Bound::Excluded(row(to)));
+    let ranges = [
+        (Bound::Unbounded, Bound::Unbounded),
+        from_to(1_000, 19_000),
+        from_to(0, 10_000),
+        from_to(9_000, 20_000),
+        from_to(400, 401),
+        from_to(401, 800),
+    ];
+    for range in &ranges {
+        let (summed, ordered) =
+            (at_once.sum(At::Newest, b"t", range), at_once.least_and_greatest(At::Newest, b"t", range));
+        assert!(summed.is_ok() && matches!(ordered, Ok(Some(_))), "{range:?}: {summed:?}, {ordered:?}");
+        assert_eq!(over.sum(At::Newest, b"t", range), summed, "the sum over {range:?}");
+        assert_eq!(over.least_and_greatest(At::Newest, b"t", range), ordered, "the least and greatest over {range:?}");
+    }
+    over.forget();
+    over.verify(Seq::NONE).expect("the tree is whole");
+}
