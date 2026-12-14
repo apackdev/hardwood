@@ -4,6 +4,10 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// How many pages of a run a commit has room to say the places of before it asks for more: the real system
+/// writes sixty-four in a call.
+const RUN: usize = 64;
+
 impl<F: File> Db<F> {
     /// Bytes too long for a cell, in pages of their own: kept with the commit's pages, and written with them where
     /// they were placed, in the call of the run they lie in (W3c).
@@ -155,25 +159,24 @@ impl<F: File> Db<F> {
             .collect();
         #[cfg(debug_assertions)]
         let checked: Vec<Vec<u8>> = laid.iter().filter_map(|number| pages.get(number).cloned()).collect();
-        let mut pages = pages;
-        while let Some((first, bytes)) = pages.pop_first() {
+        // Each run is written from where its pages lie (W43): which pages those are is all that is gathered, in
+        // room asked for once a commit, where every page of a run was copied into room as long as the run.
+        let mut run: Vec<&[u8]> = Vec::with_capacity(pages.len().min(RUN));
+        let mut left = pages.iter().peekable();
+        while let Some((&first, bytes)) = left.next() {
+            run.clear();
+            run.push(bytes);
             // The pages that follow it in the file with none between.
-            let more = pages.keys().zip(first + 1..).take_while(|(page, next)| *page == next).count();
+            let mut next = first + 1;
+            while let Some((_, more)) = left.next_if(|(page, _)| **page == next) {
+                run.push(more);
+                next += 1;
+            }
             let at = PageNumber::new(first).ok_or(FULL)?;
-            if more == 0 {
-                // A page alone is written from where it is.
-                own(&mut self.store)?.write_pages(at, &bytes)?;
-                continue;
+            match run.as_slice() {
+                [alone] => own(&mut self.store)?.write_pages(at, alone)?,
+                pages => own(&mut self.store)?.write_run(at, pages)?,
             }
-            // A run is gathered into a buffer asked for once at the run's length (W21): one that grew as it was
-            // filled was asked for again and moved at every doubling.
-            let mut buffer = Vec::with_capacity((more + 1) * bytes.len());
-            buffer.extend_from_slice(&bytes);
-            for _ in 0..more {
-                let Some((_, bytes)) = pages.pop_first() else { break };
-                buffer.extend_from_slice(&bytes);
-            }
-            own(&mut self.store)?.write_pages(at, &buffer)?;
         }
         // A build with checks holds each to its structure here, as a read would and refusing as it would: the store
         // is spared that pass when it reads the page back, so the layout is held to the reading at the write.

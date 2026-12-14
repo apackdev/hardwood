@@ -1076,6 +1076,33 @@ impl<F: File> Store<F> {
         Ok(())
     }
 
+    /// Write pages one after another from `first` on, each from where it lies, in one call (W43): what
+    /// [`Store::write_pages`] does of them joined, with no room asked for to join them in. Each is held to its
+    /// checksum again when it is read back.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAPage`] if there are none or one of them is not a page long; [`Error::NoSuchPage`] if they were
+    /// not all given out; and [`Error::System`], which may leave some of them written.
+    pub fn write_run(&mut self, first: PageNumber, pages: &[&[u8]]) -> Result<(), Error> {
+        self.acts();
+        self.live()?;
+        let size = self.page_size();
+        if let Some(odd) = pages.iter().find(|page| page.len() != size) {
+            return Err(Error::NotAPage(odd.len()));
+        }
+        if pages.is_empty() {
+            return Err(Error::NotAPage(0));
+        }
+        let count = pages.len() as u64;
+        let at = self.within(first, count)?;
+        self.room_for(first.get() + count)?;
+        // Forgotten before the write, as a page written alone is, so that one refused part-way leaves nothing believed.
+        (first.get()..first.get() + count).for_each(|page| self.believe(page, NOTHING));
+        self.file.write_parts(at, pages)?;
+        Ok(())
+    }
+
     /// Note of a leaf or a branch this store's own build laid, and has just written, that its bytes are well formed
     /// (W26): `header` is the header of the page as it was written. The page is read from the file and summed when it is read back,
     /// as any page written is: where it then carries the checksum and the stamp noted, the pass that holds a page to

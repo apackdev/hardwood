@@ -40,6 +40,7 @@ struct Asked;
 thread_local! {
     static ASKS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static ROOMS: Cell<u64> = const { Cell::new(0) };
+    static MOST: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Whether an ask is for a page's room: a page's bytes, and no more beside them than a count of who holds them.
@@ -52,6 +53,7 @@ fn is_a_page_s(size: usize) -> bool {
 unsafe impl GlobalAlloc for Asked {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let _ = ASKS.try_with(|asks| asks.set((asks.get().0 + 1, asks.get().1 + layout.size() as u64)));
+        let _ = MOST.try_with(|most| most.set(most.get().max(layout.size() as u64)));
         if is_a_page_s(layout.size()) {
             let _ = ROOMS.try_with(|rooms| rooms.set(rooms.get() + 1));
         }
@@ -66,6 +68,7 @@ unsafe impl GlobalAlloc for Asked {
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let _ = ASKS.try_with(|asks| asks.set((asks.get().0 + 1, asks.get().1 + size as u64)));
+        let _ = MOST.try_with(|most| most.set(most.get().max(size as u64)));
         if is_a_page_s(size) {
             let _ = ROOMS.try_with(|rooms| rooms.set(rooms.get() + 1));
         }
@@ -80,6 +83,20 @@ static ALLOCATOR: Asked = Asked;
 /// How many times this thread has asked the allocator, and for how many bytes.
 fn asks() -> (u64, u64) {
     ASKS.with(Cell::get)
+}
+
+/// The most bytes this thread has asked the allocator for at once since it last asked this, which forgets it.
+fn most_asked_at_once() -> u64 {
+    MOST.with(|most| most.replace(0))
+}
+
+/// Whether the real system's file writes parts from where they lie, by a call of its own (W43). Where it does not,
+/// a run of pages is joined in room asked for, and a count of bytes asked for is that much more.
+const WRITES_PARTS: bool = cfg!(unix);
+
+/// `bytes` where the file writes parts by a call of its own, and up to `more` over it where a run is joined.
+fn or_gathered(bytes: std::ops::RangeInclusive<u64>, more: u64) -> std::ops::RangeInclusive<u64> {
+    if WRITES_PARTS { bytes } else { *bytes.start()..=*bytes.end() + more }
 }
 
 /// How many times this thread has asked the allocator for a page's room.
@@ -235,6 +252,16 @@ impl File for Tallied {
             self.counts.to_data.fetch_add(bytes.len() as u64, Relaxed);
         }
         self.asking_mut(|handle| handle.write(at, bytes))
+    }
+
+    fn write_parts(&mut self, at: u64, parts: &[&[u8]]) -> Result<(), Fault> {
+        let bytes = parts.iter().map(|part| part.len() as u64).sum::<u64>();
+        self.counts.writes.fetch_add(1, Relaxed);
+        self.counts.bytes.fetch_add(bytes, Relaxed);
+        if self.data {
+            self.counts.to_data.fetch_add(bytes, Relaxed);
+        }
+        self.asking_mut(|handle| handle.write_parts(at, parts))
     }
 
     fn grow(&mut self, len: u64) -> Result<(), Fault> {
@@ -667,8 +694,12 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         // the branch the put goes through is not made entries. Read on the two together, not written before: 98 to
         // 118 asks for 123,821 to 137,357 bytes, and with checks 677 to 722 for 339,341 to 357,037, the first put
         // asking least often.
+        // W43: the value's pages and the leaf's are written from where they lie, and the room they were gathered
+        // in is not asked for, 24,000 to 32,000 bytes: 99 to 118 asks for 91,669 to 105,205 bytes, and with checks
+        // 678 to 722 for 307,189 to 324,885.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (660..=740, 332_000..=364_000) } else { (93..=125, 119_000..=143_000) };
+            if cfg!(debug_assertions) { (660..=740, 300_000..=332_000) } else { (93..=125, 88_000..=110_000) };
+        let bytes = or_gathered(bytes, 33_000);
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -838,6 +869,42 @@ fn a_branch_copied_after_a_savepoint_asks_for_no_numbers_of_its_own() {
     // 190 to 203 more. Read: 196 more, nine branches copied, in either build.
     assert_eq!((each[0], each[2]), (120, 120), "{each:?}");
     assert_eq!((each[1], each[3]), (316, 316), "{each:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run of pages is written from where its pages lie (W43). A commit asked for room as long as each run of pages
+/// it wrote, copied every page of the run there and wrote that: a third copy of each page in memory, and an ask
+/// as long as the run.
+///
+/// Five hundred leaves of a tree, a row of each put over, in one write: the commit writes them and the branches
+/// over them, some two megabytes, to the end of a file with nothing free in it.
+#[test]
+fn a_run_of_pages_is_written_from_where_they_lie() {
+    let dir = fresh("counted-run-where-it-lies");
+    let counts = Arc::new(Counts::default());
+    let directory = Directory::open(&dir).expect("it is there").without_sync();
+    let system = Counted { directory, counts: Arc::clone(&counts) };
+    let mut hold = Hold::make(system, PAGE, WHICH, LEAST, 1).expect("it is made");
+    hold.transact(|db| (0..20_000).try_for_each(|n| db.put(b"t", &key(n), &[7; 100]).map(|_| ()))).expect("it loads");
+    let (was, wrote, _) = (asks(), counts.read(), most_asked_at_once());
+    hold.transact(|db| (0..20_000).step_by(40).try_for_each(|n| db.put(b"t", &key(n), &[1; 100]).map(|_| ())))
+        .expect("it is committed");
+    let (asked, most, written) = (asks().1 - was.1, most_asked_at_once(), counts.read());
+    let (to_data, calls) = (written.to_data - wrote.to_data, written.writes - wrote.writes);
+    // 512 pages in one run, one call for them and one for the journal's record, before and after.
+    assert_eq!((to_data, calls), (512 * u64::from(PAGE), 2), "what the commit wrote, and in how many calls");
+    // As it is, one ask is of the run's two megabytes, and a build without checks asks for 7,438,817 bytes in all.
+    // Written before the change: no ask of a quarter of the run, and 2,097,152 bytes fewer, 5,341,665 and what
+    // saying where 512 pages lie takes, under 5,360,000.
+    if WRITES_PARTS {
+        assert!(most < to_data / 4, "{most} bytes asked for at once, for a run of {to_data}");
+        if !cfg!(debug_assertions) {
+            assert!((5_300_000..5_360_000).contains(&asked), "{asked} bytes asked for");
+        }
+    } else {
+        // Windows has no such call yet: the run is joined in room asked for once, as it was everywhere.
+        assert_eq!(most, to_data, "bytes asked for at once, for a run of {to_data}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1060,15 +1127,20 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // made when a search first comes to the separator, which was written before it: five asks a flush and 1,496
         // bytes, 159 to 184 asks for 116,611 to 186,763 bytes; where it folds seven and 2,112, 1,342 to 1,350 for
         // 465,634 to 504,754.
-        (false, false, false) => (160..=185, 112_500..=151_500),
-        (false, false, true) => (154..=190, 113_500..=193_500),
-        (false, true, false) => (2_195..=2_975, 876_500..=1_016_500),
-        (false, true, true) => (2_195..=2_975, 879_500..=1_021_500),
+        // W43: a run of pages is written from where its pages lie, and the room a run was gathered in is not asked
+        // for: a flush's ten pages lie in three to six runs, and those of more than a page were five to ten of them,
+        // 20,000 to 40,000 bytes. Read: 159 to 183 asks for 87,915 to 146,043 bytes, and 1,341 to 1,347 for 409,954
+        // to 455,954 where it folds; with checks 2,244 to 2,923 for 860,768 to 973,088, and 6,119 to 6,144 for
+        // 1,792,214 to 1,834,614.
+        (false, false, false) => (160..=185, 92_000..=122_000),
+        (false, false, true) => (154..=190, 84_000..=152_000),
+        (false, true, false) => (2_195..=2_975, 850_000..=980_000),
+        (false, true, true) => (2_195..=2_975, 848_000..=988_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_335..=1_354, 460_000..=497_000),
-        (true, false, true) => (1_335..=1_359, 461_000..=511_000),
-        (true, true, false) => (6_097..=6_147, 1_827_000..=1_887_000),
-        (true, true, true) => (6_097..=6_172, 1_830_000..=1_902_000),
+        (true, false, false) => (1_335..=1_354, 415_000..=457_000),
+        (true, false, true) => (1_335..=1_359, 404_000..=462_000),
+        (true, true, false) => (6_097..=6_147, 1_785_000..=1_843_000),
+        (true, true, true) => (6_097..=6_172, 1_780_000..=1_847_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).
@@ -1085,6 +1157,9 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // rows, the branches the flush goes through each held as its page (W39): five were.
         assert_eq!((as_rows, copied, held), (0, 9 + checks_read(3), 0), "flush {flush}");
     }
+    // Where a run is joined to be written, a flush asks for its runs of more than a page as well: at most 42,000
+    // bytes, and 59,000 where it folds, which is what W43 took from the most each of these asked.
+    let bytes = or_gathered(bytes, if folds { 59_000 } else { 42_000 });
     assert!(often.contains(&asks), "flush {flush}: {asks} asks");
     assert!(bytes.contains(&asked), "flush {flush}: {asked} bytes asked");
 }

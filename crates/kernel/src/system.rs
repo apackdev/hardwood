@@ -123,6 +123,17 @@ pub trait File {
     /// the system could not write them.
     fn write(&mut self, at: u64, bytes: &[u8]) -> Result<(), Fault>;
 
+    /// Write `parts` at `at`, one after another, over what is there: what [`File::write`] does of the parts joined,
+    /// and each from where it lies where the system has a call that takes them so (W43). A file whose system has
+    /// none joins them and writes that, as this does.
+    ///
+    /// # Errors
+    ///
+    /// As [`File::write`] of the parts joined.
+    fn write_parts(&mut self, at: u64, parts: &[&[u8]]) -> Result<(), Fault> {
+        self.write(at, &parts.concat())
+    }
+
     /// Make the file `len` bytes long, every new byte zero.
     ///
     /// # Errors
@@ -224,6 +235,10 @@ impl<F: File + ?Sized> File for &mut F {
 
     fn write(&mut self, at: u64, bytes: &[u8]) -> Result<(), Fault> {
         (**self).write(at, bytes)
+    }
+
+    fn write_parts(&mut self, at: u64, parts: &[&[u8]]) -> Result<(), Fault> {
+        (**self).write_parts(at, parts)
     }
 
     fn grow(&mut self, len: u64) -> Result<(), Fault> {

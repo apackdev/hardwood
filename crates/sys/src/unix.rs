@@ -29,6 +29,52 @@ pub(crate) fn write_at(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
     file.write_all_at(bytes, at)
 }
 
+/// How many parts one call is given: LMDB's sixty-four, far under what any system here takes (`IOV_MAX`, 1,024),
+/// and few enough to say where each lies in room on the stack.
+const PARTS_A_CALL: usize = 64;
+
+/// Write `parts` one after another at `at`, each from where it lies: `pwritev`, a call for every
+/// [`PARTS_A_CALL`] of them (W43). It says how many of its calls did not write all they were given and were made
+/// good part by part, which is none where nothing went wrong.
+pub(crate) fn write_parts_at(file: &File, parts: &[&[u8]], at: u64) -> io::Result<usize> {
+    write_parts_by(file, parts, at, |given, at| {
+        // SAFETY: the descriptor is open for as long as `file` is borrowed; `given` says where each of the parts
+        // lies and how long it is, each a slice borrowed until this returns, and the call writes to none of them.
+        unsafe { libc::pwritev(file.as_raw_fd(), given.as_ptr(), given.len() as libc::c_int, at) }
+    })
+}
+
+/// [`write_parts_at`], the system's call being `gathered`: given where each part lies and where in the file they
+/// go, it says how many bytes it wrote, or less than nothing. Where it wrote all it was given they are written.
+/// Where it did not, having written some, been interrupted or been refused, each part it was given is written
+/// again whole at its own place, which leaves the same bytes there and says what the system refused.
+fn write_parts_by(
+    file: &File,
+    parts: &[&[u8]],
+    mut at: u64,
+    gathered: impl Fn(&[libc::iovec], libc::off_t) -> isize,
+) -> io::Result<usize> {
+    let mut made_good = 0;
+    let mut given = [libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 }; PARTS_A_CALL];
+    for some in parts.chunks(PARTS_A_CALL) {
+        for (given, part) in given.iter_mut().zip(some) {
+            *given = libc::iovec { iov_base: part.as_ptr().cast_mut().cast(), iov_len: part.len() };
+        }
+        let whole: usize = some.iter().map(|part| part.len()).sum();
+        let place = libc::off_t::try_from(at).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        if usize::try_from(gathered(&given[..some.len()], place)).ok() != Some(whole) {
+            made_good += 1;
+            let mut at = at;
+            for part in some {
+                file.write_all_at(part, at)?;
+                at += part.len() as u64;
+            }
+        }
+        at += whole as u64;
+    }
+    Ok(made_good)
+}
+
 /// Give back the room of `len` bytes at `at`, the file as long as it was: `fallocate` punching a hole.
 #[cfg(target_os = "linux")]
 pub(crate) fn punch(file: &File, at: u64, len: u64) -> io::Result<()> {
@@ -402,4 +448,113 @@ fn wake(word: &AtomicU64) {
         unsafe { wake(word.as_ptr().cast(), 8, libc::OS_SYNC_WAKE_BY_ADDRESS_SHARED) };
     }
     let _ = word;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+
+    use super::{PARTS_A_CALL, write_parts_at, write_parts_by};
+
+    /// A file of `len` bytes, each `0xee`, and the directory it is alone in.
+    fn filled(name: &str, len: usize) -> (std::path::PathBuf, File) {
+        let dir = std::env::temp_dir().join(format!("hardwood-parts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("made");
+        let file = File::options().read(true).write(true).create_new(true).open(dir.join("file")).expect("made");
+        file.write_all_at(&vec![0xee; len], 0).expect("written");
+        (dir, file)
+    }
+
+    /// A hundred and fifty parts, of every length from none to some thousands, no two alike.
+    fn parts() -> Vec<Vec<u8>> {
+        (0..150_usize).map(|nth| (0..nth * 37 % 5_000).map(|at| (nth * 31 + at * 7) as u8).collect()).collect()
+    }
+
+    fn whole(file: &File) -> Vec<u8> {
+        let mut bytes = vec![0; file.metadata().expect("it is there").len() as usize];
+        file.read_exact_at(&mut bytes, 0).expect("read");
+        bytes
+    }
+
+    /// Parts written from where they lie are in the file one after another from the place given, as they would
+    /// be joined, more of them than one call takes; and nothing before them or after them is written over.
+    #[test]
+    fn parts_are_written_one_after_another_as_they_would_be_joined() {
+        let parts = parts();
+        let joined = parts.concat();
+        let (dir, file) = filled("joined", joined.len() + 40);
+        let lie: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        assert!(lie.len() > 2 * PARTS_A_CALL && !lie.len().is_multiple_of(PARTS_A_CALL));
+        assert_eq!(write_parts_at(&file, &lie, 7).ok(), Some(0), "each call wrote all it was given");
+        let expected = [&[0xee; 7][..], &joined, &[0xee; 33][..]].concat();
+        assert!(whole(&file) == expected, "the parts, joined, at their place and nowhere else");
+        // And none at all, which writes nothing.
+        assert_eq!(write_parts_at(&file, &[], 3).ok(), Some(0), "nothing to write");
+        assert!(whole(&file) == expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The system is asked once for every sixty-four parts, each call given the parts that follow the last one's
+    /// at the place they go; and where a call writes less than it was given, is interrupted or is refused, the
+    /// file comes to the same bytes, each of the call's parts written again at its own place.
+    #[test]
+    fn a_call_that_did_not_write_all_it_was_given_is_made_good_part_by_part() {
+        let parts = parts();
+        let joined = parts.concat();
+        let lie: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        // What each call is given: how many parts, how many bytes, and where they go.
+        type Given<'a> = (&'a File, &'a [libc::iovec], libc::off_t);
+        let sum = |given: &[libc::iovec]| given.iter().map(|part| part.iov_len).sum::<usize>();
+        let first = |(file, given, at): Given<'_>, most: usize| {
+            // SAFETY: each says where a part of `parts` lies and how long it is, and they are borrowed until the write returns.
+            let part =
+                unsafe { std::slice::from_raw_parts(given[0].iov_base.cast::<u8>(), given[0].iov_len.min(most)) };
+            file.write_all_at(part, at as u64).expect("written");
+            part.len() as isize
+        };
+        type Call = Box<dyn Fn(Given<'_>) -> isize>;
+        let calls: [(&str, Call); 5] = [
+            // It says it wrote everything and wrote nothing: what the file then holds is what was there.
+            ("nothing, said whole", Box::new(move |(_, given, _)| sum(given) as isize)),
+            ("refused", Box::new(|_| -1)),
+            ("nothing", Box::new(|_| 0)),
+            ("its first part", Box::new(move |given| first(given, usize::MAX))),
+            ("some of its first part", Box::new(move |given| first(given, 3))),
+        ];
+        for (name, call) in calls {
+            let (dir, file) = filled("short", joined.len() + 40);
+            let asked = Cell::new(Vec::new());
+            let made_good = write_parts_by(&file, &lie, 7, |given, at| {
+                let mut so_far = asked.take();
+                so_far.push((given.len(), sum(given), at));
+                asked.set(so_far);
+                call((&file, given, at))
+            });
+            assert_eq!(made_good.ok(), Some(if name == "nothing, said whole" { 0 } else { 3 }), "{name}");
+            let mut at = 7;
+            let expected: Vec<(usize, usize, libc::off_t)> = parts
+                .chunks(PARTS_A_CALL)
+                .map(|some| {
+                    let bytes = some.iter().map(Vec::len).sum::<usize>();
+                    at += bytes as libc::off_t;
+                    (some.len(), bytes, at - bytes as libc::off_t)
+                })
+                .collect();
+            assert_eq!(asked.take(), expected, "{name}");
+            assert_eq!(expected.len(), 3, "sixty-four parts a call, and what is left");
+            let written = whole(&file);
+            if name == "nothing, said whole" {
+                assert!(
+                    written.iter().all(|byte| *byte == 0xee),
+                    "a call believed wrote nothing, and nothing is written"
+                );
+            } else {
+                assert!(written == [&[0xee; 7][..], &joined, &[0xee; 33][..]].concat(), "{name}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

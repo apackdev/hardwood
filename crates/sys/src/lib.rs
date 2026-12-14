@@ -196,6 +196,17 @@ impl system::File for Handle {
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }
 
+    /// As [`system::File::write`] of the parts joined, each written from where it lies (W43).
+    #[cfg(unix)]
+    fn write_parts(&mut self, at: u64, parts: &[&[u8]]) -> Result<(), Fault> {
+        let len: usize = parts.iter().map(|part| part.len()).sum();
+        let within = at.checked_add(len as u64).is_some_and(|end| end <= self.known.load(Ordering::Acquire));
+        if !within && let Some(past) = Fault::past_the_end(at, len, self.len()) {
+            return Err(past);
+        }
+        os::write_parts_at(&self.file, parts, at).map(|_| ()).map_err(|error| fault(&error))
+    }
+
     fn grow(&mut self, len: u64) -> Result<(), Fault> {
         let file = self.len();
         self.grow_known(file, len)
