@@ -832,6 +832,31 @@ mod tests {
         broken(|space| space.queued.entry(3).or_default().push((40, 1)));
     }
 
+    /// The figure written before it was built: how many pages wait, not young, is a count kept as they wait and stop
+    /// waiting, and asked of it looks at no commit up to the oldest one held, only at those after it, which are the few
+    /// since the oldest reader. Five hundred commits wait, one page each, and one more young: asked with nothing held,
+    /// and with the newest held, nothing is looked at; with half held, the half after it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn what_waits_is_counted_without_looking_at_every_commit_it_waits_under() {
+        let mut space = Space::new();
+        for commit in 1..=500 {
+            space.queue(commit, (commit * 2, 1));
+        }
+        space.queue_young(501, (2_000, 3));
+        let looked = space.looked();
+        assert_eq!(space.waiting(None), 500);
+        assert_eq!(space.waiting(Some(500)), 500);
+        assert_eq!(space.looked() - looked, 0, "commits looked at for what waits under every one held, or none");
+        let looked = space.looked();
+        assert_eq!(space.waiting(Some(250)), 250);
+        assert_eq!(space.looked() - looked, 250, "commits looked at for what waits up to the 250th of 500");
+        // Released, undone and said again: the count follows.
+        space.release(100);
+        assert_eq!(space.waiting(None), 400);
+        space.assert_whole();
+    }
+
     #[test]
     #[should_panic(expected = "a count of pages waiting under no commit")]
     fn a_count_under_no_commit_is_not_whole() {
