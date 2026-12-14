@@ -116,6 +116,29 @@ pub(super) fn head(bytes: &[u8]) -> u64 {
     }
 }
 
+/// How two runs of bytes of one length are ordered, as their bytes are, with nothing called for the first
+/// thirty-two of them: eight at a time as numbers, the first two that differ deciding, and what is left under eight
+/// as [`head`] makes a number of it. A key is told from a key of its page within a few bytes past the page's
+/// prefix, and a call to the library to find that out waits longer than the compare does (W42). Past thirty-two
+/// bytes alike the rest is the library's, which is quicker over a long run.
+pub(super) fn order_alike(one: &[u8], other: &[u8]) -> Ordering {
+    debug_assert_eq!(one.len(), other.len(), "the two are of one length");
+    let (mut one, mut other) = (one, other);
+    for _ in 0..4 {
+        let (Some((first, rest)), Some((second, left))) =
+            (one.split_first_chunk::<8>(), other.split_first_chunk::<8>())
+        else {
+            return head(one).cmp(&head(other));
+        };
+        let (first, second) = (u64::from_be_bytes(*first), u64::from_be_bytes(*second));
+        if first != second {
+            return first.cmp(&second);
+        }
+        (one, other) = (rest, left);
+    }
+    one.cmp(other)
+}
+
 /// A key searched for, set against the prefix every key of a page begins with: once for the page, whatever number
 /// of its keys the search then looks at (W40).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +155,7 @@ pub(super) enum Past<'k> {
 pub(super) fn past<'k>(prefix: &[u8], key: &'k [u8], ordered: &mut u64) -> Past<'k> {
     *ordered += 1;
     let common = prefix.len().min(key.len());
-    match prefix[..common].cmp(&key[..common]) {
+    match order_alike(&prefix[..common], &key[..common]) {
         // The key is the beginning of the prefix and no more: every key of the page goes on past it.
         Ordering::Equal if key.len() < prefix.len() => Past::Every(Ordering::Greater),
         Ordering::Equal => Past::Rest(&key[prefix.len()..]),
@@ -153,7 +176,7 @@ pub(super) fn order_past<E, R: AsRef<[u8]>>(
     };
     let held = part.here;
     let common = held.len().min(left.len());
-    let left = match held[..common].cmp(&left[..common]) {
+    let left = match order_alike(&held[..common], &left[..common]) {
         Ordering::Equal if left.len() < held.len() => return Ok(Ordering::Greater),
         Ordering::Equal => &left[held.len()..],
         order => return Ok(order),
@@ -186,7 +209,42 @@ mod tests {
     use hardwood_format::PageNumber;
     use hardwood_format::leaf::{Part, Spill};
 
-    use super::{Past, head, order_past, past, run_before, search_from};
+    use super::{Past, head, order_alike, order_past, past, run_before, search_from};
+
+    /// Two runs of bytes of one length are ordered as their bytes are: every pair of runs of up to four bytes of
+    /// three values, and runs of every length up to forty-four alike but for one byte, at every place it can be,
+    /// more or less by one or by the greatest a byte can be, and alike altogether.
+    #[test]
+    fn two_runs_of_one_length_are_ordered_as_their_bytes_are() {
+        let mut ordered = 0_u64;
+        for len in 0..=4_u32 {
+            let runs: Vec<Vec<u8>> = (0..3_u32.pow(len))
+                .map(|digits| (0..len).map(|at| [0, 0x7f, 0xff][(digits / 3_u32.pow(at) % 3) as usize]).collect())
+                .collect();
+            for one in &runs {
+                for other in &runs {
+                    assert_eq!(order_alike(one, other), one.cmp(other), "{one:?} against {other:?}");
+                    ordered += 1;
+                }
+            }
+        }
+        for len in 0..=44_usize {
+            let one: Vec<u8> = (0..len).map(|at| 0x40 + (at % 7) as u8).collect();
+            assert_eq!(order_alike(&one, &one), Ordering::Equal, "{len} bytes alike");
+            for at in 0..len {
+                for by in [1, 0x3f, 0xbf] {
+                    let mut other = one.clone();
+                    other[at] = other[at].wrapping_add(by);
+                    // What follows the byte that differs is the other way about, and decides nothing.
+                    other[at + 1..].iter_mut().for_each(|byte| *byte = if by == 0xbf { 0 } else { 0xff });
+                    assert_eq!(order_alike(&one, &other), one.cmp(&other), "{len} bytes, at {at}, by {by}");
+                    assert_eq!(order_alike(&other, &one), other.cmp(&one), "{len} bytes, at {at}, by {by}");
+                    ordered += 2;
+                }
+            }
+        }
+        assert!(ordered > 13_000, "{ordered}");
+    }
 
     /// Two runs of bytes whose numbers differ are ordered as the numbers are, and two with one number begin alike
     /// for eight bytes or end before eight with nothing but zeros between them: every run of up to ten bytes of a

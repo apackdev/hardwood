@@ -156,7 +156,7 @@ impl Over {
         };
         let begins = within(&self.page, self.shared);
         let common = begins.len().min(left.len());
-        match begins[..common].cmp(&left[..common]) {
+        match cells::order_alike(&begins[..common], &left[..common]) {
             // The key ends within what the separators share: every one of them goes on past it.
             Ordering::Equal if left.len() < begins.len() => return 0,
             Ordering::Equal => {}
