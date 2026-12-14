@@ -155,7 +155,7 @@ until a whole nightly run started by hand is named. Stage 5 still needs two clai
 | --- | --- | --- |
 | `speed.durable-commit-faster` | Held by its record: 0.45 of LMDB's time alone, 0.38 from four processes | Nothing |
 | `speed.reads-no-slower` | **Held by its record** (2026-12-11, `records/speed.reads-no-slower.md`): on the runner at master `e33edcf`, R7 to R17 merged (run 48827772442, load 0.58 on 3 cores), at the median a point read in a snapshot 0.89 of LMDB's, a snapshot around each read 0.56, a count 0.02, a scan of 100,000 rows 0.94. On the runner after #256 they were 6.31, 22.8 and 3.35 times LMDB's, and at `4562723`, before R9 to R17, a point read was 1.5 times and a scan 1.77 (run 48825788202) | [The read path](#the-read-path), R1 to R18 |
-| `speed.step-and-reply` | Not held. Read on an M1 Pro at master `dc948ec` (2026-12-13, one reading, the machine at a load of 7 to 11 of 10 cores): with nothing synced a step is 1.92 of LMDB's, a reply as the app writes one 2.84 and a reply appended to 2.80; made durable they are 0.61, 0.55 and 0.73 | [The write path](#the-write-path): [where a step's time goes](#where-a-steps-time-goes-at-w31), and the pieces it names. It is the tightest of the three: [The step's budget](#the-steps-budget) |
+| `speed.step-and-reply` | Not held. Read on an M1 Pro at master `dc948ec` (2026-12-13, one reading, the machine at a load of 7 to 11 of 10 cores): with nothing synced a step is 1.92 of LMDB's, a reply as the app writes one 2.84 and a reply appended to 2.80; made durable they are 0.61, 0.55 and 0.73. Read again there with W41 and W42 over master (`deb90a4c`, 2026-12-14, one reading, a load of 6 to 9): 1.33, 1.93 and 1.62 with nothing synced; 0.60, 0.55 and 0.46 made durable | [The write path](#the-write-path): [where a step's time goes](#where-a-steps-time-goes-at-w31), and the pieces it names. It is the tightest of the three: [The step's budget](#the-steps-budget) |
 
 What is open and what is running are not kept here: `gh pr list` and the runs are the record of those. This file
 changes when a piece lands.
@@ -1814,6 +1814,78 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
   (`cells::find`), on the read path too.
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
+
+**W43. A run of pages is written from where its pages lie (2026-12-14, by the measurer).** From the profiles of
+W41 and W42: writing a commit's pages out is 25.0 parts in 100 of a step, 16.3 of a reply as the app writes one
+and 15.7 of a reply appended to, by samples, and of that the system's own write is 24.0, 12.7 and 11.9. The rest
+was a copy: for each run of pages placed one after another, a commit asked for room as long as the run, copied
+every page of the run into it and wrote that. It was a third copy of each page in memory, 2.0 and 2.1 parts of
+the two replies under the copy alone, and an ask as long as the run, two megabytes for five hundred leaves.
+
+**The piece.** `File::write_parts` writes parts one after another at a place, each from where it lies. The real
+system's is `pwritev`, sixty-four parts a call; a call that did not write all it was given is made good part by
+part, each at its own place, and how many calls were made good is said, which is none where nothing went wrong.
+A file with no such call writes the parts joined, as every file did, and a file lent is asked by the file's own
+call. `Store::write_run` is `Store::write_pages` of pages that lie apart: each a page, each forgotten before the
+write, the file made to hold them. A commit gathers which pages a run has, in room asked for once a commit, and
+a page alone is written as before. The same file, byte for byte.
+
+**Counted** (`counted.rs`, `a_run_of_pages_is_written_from_where_they_lie`: five hundred leaves of a tree, a row
+of each put over in one write, 512 pages in one run at the end of the file). One call for the run and one for the
+journal's record, before and after. The most asked for at once was the run's 2,097,152 bytes, and is under a
+quarter of that; a build without checks asked for 7,438,817 bytes in all and asks for 5,300,000 to 5,360,000.
+The bytes other cases count fell with it and their ranges are restated: a large value put whole, and each kind
+of reply flush.
+
+**Written before it was timed** (`eb4ecc03`), against W42 with its compare inlined, cycles fewer in 100, and read
+(four sides by turns, each a process: W42, W42 inlined, this, and W44 over it; `ab-suvw`):
+
+| | Written | Read, cycles | Read, instructions | Read, the clock pair by pair |
+| --- | --- | --- | --- | --- |
+| A reply appended to | 1.5 to 3 | 1.1 | 0.9 | 1.1 faster, give or take 0.4 |
+| A reply as the app writes one | 1 to 2.5 | 0.1 | 0.4 | 0.2, give or take 0.5 |
+| A step | 0.2 to 1 | 0.5 | 0.5 | 0.65, give or take 0.3 |
+
+The step is as written and the replies are under. I wrote the replies from the samples under the copy, and most
+of what those samples were is not saved: the copy read each page for the first time since it was laid, and the
+misses of that reading are now the system's, which copies each page from where it lies where it copied the
+joined run just written. What is saved is the writing of the copy and the asking for its room, which is what the
+instructions say. The load ran 1.8 parts fewer cycles, one process a side and other work beside it, which tells
+nothing.
+
+**Mutants by hand, with checks**, twenty-four: of the gathering of a run in `put_out`, of `Store::write_run`, of
+the real system's gathered write and the handle's, and of the file trait's two. Nineteen failed a case as the
+cases were first written. Four lived, and each fails a case written for it:
+
+- *A call is given one part* (`pwritev` of the first part only): the call says it wrote less than it was given,
+  every part is made good one by one, and the file is right. `write_parts_at` now says how many calls it made
+  good, and the case holds a run that goes well to none.
+- *A page a run is written over is still believed*: no case read a page back wrong after a run. A page believed,
+  written over by a run from where it lies and then written wrong under its header is summed again, the first
+  page of the run and the last, and after a run the system refused (`store.rs`). The mutant that forgets only
+  the first page of a run was first run after this case, and fails it.
+- *The file is not made to hold a run*: no case failed. Four cases of `tree::load` never ended, their own loops
+  trying a refused write again for ever, which is not a case telling it. A run written past the end of the file
+  grows the file by a chunk, once (`store.rs`).
+- *A file lent joins the parts*: the answer is the same and only the copy differs. A store over a file lent
+  writes a run by the file's own call for parts (`store.rs`).
+
+**W44, tried and not kept: what waits under a commit made free in the order it lies in the file.** Making what
+waits under a commit free is 7.4 parts in 100 of a step by samples, nearly all of it giving each extent back to
+the two ordered maps of what is free. I wrote (`96bfe921`) that giving them back in the order they lie, where
+they came in the order the commit stopped using them, would run a step in 1 to 2.5 parts fewer cycles, a reply
+as the app writes one in 0.5 to 1.5 and a reply appended to in 0.3 to 1, from nearer misses in the maps. Read,
+beside W43 in the same run: 0.5 fewer, 0.4 more and 0.9 more; by the clock 0.2 a step, give or take 0.3. It is
+not told from nothing. I had counted nothing before writing it: not how far out of order the extents come, nor
+what of a give is misses. And it moved one case's asks by one (a reply flush with checkpoints behind it, 191
+where at most 190). `space.rs` is as it was.
+
+**The gate's rows read again on this machine** (`hardwood-measure --loaded speed-step-and-reply`, W41 and W42
+over master at `deb90a4c`, one reading, at a load of 6 to 9 of 10 cores; no record is written, the claim not
+holding): with nothing synced a step is 401.2 µs against LMDB's 301.0, 1.33 of it where it was 1.92 at
+`dc948ec`; a reply as the app writes one 283 ms against 147, 1.93 where 2.84; a reply appended to 4.38 s against
+2.70, 1.62 where 2.80. Made durable they are 0.60, 0.55 and 0.46. The data file is 1,351,352,320 bytes against
+LMDB's 1,387,528,192, and 720 steps do not grow it.
 
 **W42. Four pieces of a few lines, from the profile of W41: runs of one length ordered with nothing called, a
 separator read alone by a commit and by a fence, and a put's tree taken from under its name where it is
