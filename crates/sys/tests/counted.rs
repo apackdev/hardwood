@@ -705,6 +705,8 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// one by one are a run or a few. Missed when it was written, and read by CI with checks first: 23,513 to 23,533.
 /// Written before it is counted: none more in either build; in release 0 to 25 fewer, 1,400 to 1,435; with checks
 /// 15 to 60 fewer, 23,490 to 23,540.
+/// Read, each against master's round by round, sources touched and in a target of its own: in release 1,402 to 1,412,
+/// 15 to 24 fewer; with checks 23,513 to 23,533, 23 to 39 fewer. Each as written.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
@@ -721,7 +723,7 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    let often = if cfg!(debug_assertions) { 23_525..=23_585 } else { 1_415..=1_445 };
+    let often = if cfg!(debug_assertions) { 23_500..=23_545 } else { 1_392..=1_422 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
