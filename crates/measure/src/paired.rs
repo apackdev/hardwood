@@ -209,9 +209,25 @@ pub fn gate(itself: &Reading) -> Vec<String> {
     unsteady(itself, true)
 }
 
-/// By how much one build against another lies outside everything a build against itself gave, the medians and
-/// the halves of each `floor`: under them as less than nothing, over them as more, and nothing where it lies among
-/// them.
+/// The error of a reading's median: that of a median of as many pairs, spread as these are or as was written
+/// ([`SIGMA`]), whichever is wider; or, where a pair says more than [`FOLLOWS`] of the next, that of the median of
+/// its blocks by their own spread.
+fn error(reading: &Reading) -> f64 {
+    if reading.follows > FOLLOWS && reading.blocks.len() > 1 {
+        let (count, of_blocks) = spread(&reading.blocks);
+        OF_A_MEDIAN * of_blocks / count.sqrt()
+    } else {
+        OF_A_MEDIAN * reading.spread.max(SIGMA) / (reading.pairs as f64).sqrt()
+    }
+}
+
+/// By how much one build against another is past what a build against itself tells it from: its median further from
+/// each floor's than three errors of the difference of the two, the root of the sum of the squares of each one's
+/// error. Under the floors as less than nothing and over them as more, by how far past the nearest such limit; and
+/// nothing where it is within three errors of any floor.
+///
+/// Lying outside what the floors' medians and halves span is no test: a build that is the same build lies outside
+/// one floor's three values six times in ten, its own median being as wide as theirs.
 ///
 /// # Errors
 /// Why the reading is not taken, which is said and nothing else: there is no floor; a floor fails its [`gate`];
@@ -224,20 +240,20 @@ pub fn taken(floor: &[Reading], against: &Reading) -> Result<Option<f64>, Vec<St
         refused.extend(gate(itself).into_iter().map(|failing| format!("floor {}: {failing}", nth + 1)));
     }
     refused.extend(unsteady(against, false).into_iter().map(|failing| format!("a against b: {failing}")));
-    let all = || floor.iter().flat_map(|reading| [reading.median, reading.halves[0], reading.halves[1]]);
-    let (Some(least), Some(most)) = (all().reduce(f64::min), all().reduce(f64::max)) else {
+    if floor.is_empty() {
         refused.push("no build was read against itself".to_string());
-        return Err(refused);
-    };
+    }
     if !refused.is_empty() {
         return Err(refused);
     }
-    let median = against.median;
-    Ok(if median < least {
-        Some(median - least)
-    } else if median > most {
-        Some(median - most)
-    } else {
-        None
-    })
+    // How far past each floor's limit, as the difference is signed: nothing where it is within one.
+    let past = floor.iter().map(|itself| {
+        let limit = 3.0 * (error(itself).powi(2) + error(against).powi(2)).sqrt();
+        let apart = against.median - itself.median;
+        (apart.abs() > limit).then(|| apart - limit.copysign(apart))
+    });
+    // Past every floor's, by the nearest: floors that pass their gate lie nearer each other than a limit is wide, so
+    // what is past them all is on one side of them all.
+    let past: Option<Vec<f64>> = past.collect();
+    Ok(past.and_then(|past| past.into_iter().reduce(|least, by| if by.abs() < least.abs() { by } else { least })))
 }

@@ -180,25 +180,74 @@ fn where_a_pair_says_much_of_the_next_the_blocks_are_what_is_held() {
 }
 
 #[test]
-fn a_build_is_read_as_another_only_past_everything_a_build_against_itself_read() {
+fn a_build_is_read_as_another_only_past_three_errors_of_the_difference_from_each_floor() {
+    // 940 pairs each at a spread of 0.15: an error of 0.00613 each, and three of the difference of two 0.02601.
+    let limit = 3.0 * 2_f64.sqrt() * 1.2533 * SIGMA / 940_f64.sqrt();
+    assert!((limit - 0.02601).abs() < 0.00001);
     let floor =
         [reading(940, 0.995, [0.99, 1.0], [1.0, 1.0], 0.0), reading(940, 1.004, [1.001, 1.012], [1.0, 1.0], 0.0)];
     let b = |median: f64| reading(940, median, [median, median], [median, median], 0.0);
-    // The floor is 0.99 to 1.012: the medians and the halves of each.
+    // Outside everything the floors read, their medians and halves, and within three errors: not another build.
     assert_eq!(taken(&floor, &b(1.0)), Ok(None));
-    assert_eq!(taken(&floor, &b(0.99)), Ok(None));
-    assert_eq!(taken(&floor, &b(1.012)), Ok(None));
-    let under = taken(&floor, &b(0.96)).expect("it is taken").expect("it is under the floor");
-    assert!(near(under, -0.03), "{under}");
-    let over = taken(&floor, &b(1.05)).expect("it is taken").expect("it is over the floor");
-    assert!(near(over, 0.038), "{over}");
-    // A median is of the floor as a half is, where it is the least or the most.
-    let by_medians =
-        [reading(940, 0.985, [0.99, 1.0], [1.0, 1.0], 0.0), reading(940, 1.015, [1.0, 1.01], [1.0, 1.0], 0.0)];
-    assert_eq!(taken(&by_medians, &b(0.986)), Ok(None));
-    assert_eq!(taken(&by_medians, &b(1.014)), Ok(None));
+    assert_eq!(taken(&floor, &b(0.985)), Ok(None));
+    assert_eq!(taken(&floor, &b(1.02)), Ok(None));
+    // Past the nearer floor's limit, and by how much past that.
+    let under = taken(&floor, &b(0.96)).expect("it is taken").expect("it is under the floors");
+    assert!(near(under, 0.96 - 0.995 + limit), "{under}");
+    let over = taken(&floor, &b(1.05)).expect("it is taken").expect("it is over the floors");
+    assert!(near(over, 1.05 - 1.004 - limit), "{over}");
+    // Just within the nearer floor's limit and just past it.
+    assert_eq!(taken(&floor, &b(0.995 - limit + 0.0001)), Ok(None));
+    assert!(taken(&floor, &b(0.995 - limit - 0.0001)).expect("it is taken").is_some());
     // With no floor read, nothing is taken.
     assert_eq!(taken(&[], &b(0.5)).expect_err("there is no floor").len(), 1);
+    // A reading spread wider than was written is told by its own spread: at 0.30 the limit is as wide again.
+    let mut wide = b(0.96);
+    wide.spread = 0.30;
+    assert_eq!(taken(&floor[..1], &wide), Ok(None));
+    assert!(taken(&floor[..1], &b(0.96)).expect("it is taken").is_some());
+    // And fewer pairs are told by fewer: 32 of each, the limit 14%.
+    let few = |median: f64| reading(32, median, [median, median], [median, median], 0.0);
+    assert_eq!(taken(&[few(1.0)], &few(0.87)), Ok(None));
+    assert!(taken(&[few(1.0)], &few(0.85)).expect("it is taken").is_some());
+}
+
+/// Ratios about `about`, spread by 0.15 as the sum of twelve draws spreads, from a seed.
+fn drawn(seed: u64, about: f64, count: usize) -> Vec<Pair> {
+    let mut state = seed;
+    let mut draw = || {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let ratios: Vec<f64> = (0..count).map(|_| about + 0.15 * ((0..12).map(|_| draw()).sum::<f64>() - 6.0)).collect();
+    pairs(&ratios)
+}
+
+#[test]
+fn the_same_build_drawn_again_is_within_and_one_four_in_a_hundred_faster_clears() {
+    // The reviewer's case: a floor and a build drawn from one distribution are not told apart, over many seeds, where
+    // lying outside the floor's median and halves told six in ten of them apart.
+    let (mut cleared, mut outside) = (0, 0);
+    for seed in 0..200 {
+        let floor = read(&drawn(seed * 2 + 1, 1.0, 940)).expect("there are pairs");
+        let same = read(&drawn(seed * 2 + 2, 1.0, 940)).expect("there are pairs");
+        let span = [floor.median, floor.halves[0], floor.halves[1]];
+        outside += usize::from(span.iter().all(|of| same.median < *of) || span.iter().all(|of| same.median > *of));
+        cleared += usize::from(matches!(taken(std::slice::from_ref(&floor), &same), Ok(Some(_))));
+    }
+    assert!(outside > 80, "{outside} of 200 outside the floor's span");
+    assert!(cleared <= 2, "{cleared} of 200 the same build read as another");
+    // And one faster by four in a hundred is told, at one seed and over them: the limit is 2.6, and three in a
+    // hundred is told seven times in ten.
+    let floor = read(&drawn(1, 1.0, 940)).expect("there are pairs");
+    let faster = read(&drawn(2, 0.96, 940)).expect("there are pairs");
+    assert!(matches!(taken(std::slice::from_ref(&floor), &faster), Ok(Some(by)) if by < 0.0));
+    let told = (0..200).filter(|seed| {
+        let floor = read(&drawn(seed * 2 + 1, 1.0, 940)).expect("there are pairs");
+        let faster = read(&drawn(seed * 2 + 2, 0.96, 940)).expect("there are pairs");
+        matches!(taken(std::slice::from_ref(&floor), &faster), Ok(Some(by)) if by < 0.0)
+    });
+    assert!(told.count() > 150);
 }
 
 #[test]
