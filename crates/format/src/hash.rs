@@ -59,6 +59,8 @@ fn round(state: &mut [u32; 16], words: &[u32; 16]) {
 /// It gives the eight words that are a chaining value and the first 32 bytes of output. BLAKE3 defines eight
 /// more, which only its extended output reads; the kernel has no extended output, so they are not made.
 fn compress(chaining: &[u32; 8], block: &[u32; 16], counter: u64, len: u32, flags: u32) -> [u32; 8] {
+    #[cfg(debug_assertions)]
+    COMPRESSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut state = [0; 16];
     state[..8].copy_from_slice(chaining);
     state[8..12].copy_from_slice(&IV[..4]);
@@ -75,6 +77,20 @@ fn compress(chaining: &[u32; 8], block: &[u32; 16], counter: u64, len: u32, flag
         }
     }
     core::array::from_fn(|word| state[word] ^ state[word + 8])
+}
+
+/// How many blocks the program has compressed, in a build with checks. No other build keeps it.
+#[cfg(debug_assertions)]
+static COMPRESSED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// How many blocks have been compressed since the program began: what a count of the hashing some work asks for is
+/// taken from, in a build with checks. It is the whole program's, every thread's together, so such a count is taken
+/// by a test that is alone in its program.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+#[must_use]
+pub fn blocks_compressed() -> usize {
+    COMPRESSED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 fn words(block: &[u8; BLOCK]) -> [u32; 16] {
