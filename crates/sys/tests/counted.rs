@@ -699,6 +699,12 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// 1,420 to 1,439, and 5,013 to 5,057 with checks; 1 a reply flush, 248 to 251; none the large put, 119 to 137;
 /// and forty more puts of one key 40 fewer, 113 to 118.
 /// Read: each as written, in both builds.
+///
+/// With what a commit stops using waiting in the runs it lies in: the 27 leaves and the root a commit here writes
+/// again were written together by the commit before, so the 28 entries that waited, were said and were given back
+/// one by one are a run or a few. Missed when it was written, and read by CI with checks first: 23,513 to 23,533.
+/// Written before it is counted: none more in either build; in release 0 to 25 fewer, 1,400 to 1,435; with checks
+/// 15 to 60 fewer, 23,490 to 23,540.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
