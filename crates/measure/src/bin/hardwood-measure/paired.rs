@@ -29,6 +29,8 @@
 //! - A checkpoint falls in the same commit on two sides only while both write the same pages. Where a build
 //!   changes what is written they drift, and such pairs are among those counted beyond 2 or a half. The pairs
 //!   printed say where each side's journal grew shorter, which is where it took one.
+//! - Whether the first two of a thing's four run unlike the last two: each pair is in each place as often, which
+//!   balances it and leaves it in the spread. The pairs printed end with the place, 0, 1 or 2, for a reading of it.
 //! - Each side has files of its own, laid where the system put them. A floor's two sides differ so too.
 //! - What a side wrote and did not sync, the system writes back while the others are timed. The door itself does
 //!   nothing off the caller's thread. A floor's two sides leave each other the same.
@@ -446,11 +448,11 @@ mod unix {
                     }
                     // The three pairs of sides that ran one straight after the other: in each, the side of the
                     // lesser number is its `a`.
-                    for next in order.windows(2) {
+                    for (place, next) in order.windows(2).enumerate() {
                         let (left, right) = (next[0].min(next[1]), next[0].max(next[1]));
                         let (which, a_first) = (pair_of(left, right), next[0] == left);
                         println!(
-                            "PAIR {row} {which} {} {} {} {} {} {}{}",
+                            "PAIR {row} {which} {} {} {} {} {} {}{} {place}",
                             at - round,
                             did[left].nanos,
                             did[right].nanos,

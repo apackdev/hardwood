@@ -27,7 +27,8 @@ fn every_row_is_run_by_four_sides_in_turn_and_read_against_the_floor() {
             assert_eq!(pairs.len(), kept, "{row} {which}: {said}");
             let mut firsts = [0_usize, 0];
             for pair in &pairs {
-                let [nth, a, b, first, asked, _] = pair[..] else { panic!("{row}: {pair:?}") };
+                let [nth, a, b, first, asked, _, place] = pair[..] else { panic!("{row}: {pair:?}") };
+                assert!(["0", "1", "2"].contains(&place), "{row}: {said}");
                 assert!(nth.parse::<usize>().expect("a thing's number") < 44, "{row}: {said}");
                 assert!(
                     a.parse::<u64>().expect("a time") > 0 && b.parse::<u64>().expect("a time") > 0,
