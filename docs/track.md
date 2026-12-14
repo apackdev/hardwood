@@ -2177,7 +2177,24 @@ where it was 8. A reply as the app writes one 2.2 parts in 100 shorter and a rep
 0.7 each, if no flush brings more than the bound; a step no change.
 
 **Read:** the three cases hold: two hundred leaves are weighed 5 times, first with 62 pages in memory, and the
-write has 70 at the most under a bound of 64. **In time: not yet read.**
+write has 70 at the most under a bound of 64.
+
+**Read in cycles and instructions, the two pieces together** (2026-12-14: five builds loaded at once and timed
+by turns, each block kept with the instructions retired and the cycles its side ran; these two against the build
+before them, which has W32, W33 and W34; the run is described under W32 and W33):
+
+| Row | Read of | Before, median | With W35 and W36 | Time shorter by, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 702.9 µs | 704.8 µs | Not told from none: 0.5 longer by pairs, give or take 0.5 | None, within 0.1 | 0.5 | 0.4 shorter, by W35 alone |
+| A reply as the app writes one | 50 replies a side | 444.92 ms | 434.39 ms | 2.4 by the medians; 1.7 block against block | 1.2 | 1.4 | 2.2, give or take 0.7 |
+| A reply appended to | 20 replies a side | 7.990 s | 7.799 s | 2.4 by the medians; 1.5 by pairs, give or take 0.5 | 1.2 | 1.7 | 1.8, give or take 0.7 |
+| The load | Once a side | 1,289 s | 1,279 s | Five loading at once | 0.4 | 0.7 | Not written |
+
+- **Within what was written, as far as one process of each build can say.** Processes of one program differ by
+  half a part to a part in cycles on a row (three of each, at the small shape, read after this run), so 1.4
+  where 1.5 to 2.9 was written is not a miss that can be read, and 1.7 is inside its range.
+- **The step is the sum a laid leaf no longer takes**, half a part in cycles where 0.4 was written; a step is
+  never weighed, before or after.
 
 **Found on the way: the bound was not held.** Three of the five cases written for the places that were not
 counted fail on master too, which weighed at every eighth of what was counted and so never saw what was not. Two
