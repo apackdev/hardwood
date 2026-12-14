@@ -1050,6 +1050,8 @@ pub struct Db<F: File> {
     /// [`Db::leaf_walks`].
     #[cfg(debug_assertions)]
     leaf_walks: (u64, u64),
+    /// [`Db::entries_laid`].
+    entries_laid: u64,
     /// How many of its commits began the space's chain again, writing it whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     begun_again: u64,
@@ -1481,6 +1483,7 @@ impl<F: File> Db<F> {
             cells_read: 0,
             #[cfg(debug_assertions)]
             leaf_walks: (0, 0),
+            entries_laid: 0,
             #[cfg(debug_assertions)]
             begun_again: 0,
             #[cfg(debug_assertions)]
@@ -1587,6 +1590,14 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn leaf_walks(&self) -> (u64, u64) {
         self.leaf_walks
+    }
+
+    /// How many entries of branches the commits of this store have laid one by one, since it was opened: a separator
+    /// read, weighed for a cut and laid, with what its entry says of its child. A branch written over the separators
+    /// it was read with lays none (W38).
+    #[must_use]
+    pub fn entries_laid(&self) -> u64 {
+        self.entries_laid
     }
 
     /// What it has cost since it was made or opened, of what the file it writes does not say: for a check that each is

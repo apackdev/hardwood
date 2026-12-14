@@ -797,6 +797,9 @@ impl<F: File> Db<F> {
             }
             let mut page = vec![0; size];
             let (mut count, mut hash, mut summary) = (0u64, 0u128, Summary::NONE);
+            if !self.plan.counting {
+                self.entries_laid += (to - from) as u64;
+            }
             let checksum = {
                 let mut parts = Vec::with_capacity(to - from);
                 for (separator, child) in &entries[from..to] {

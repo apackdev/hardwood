@@ -1,0 +1,143 @@
+//! A branch written again over the separators it was read with is its page with what it says of its children written
+//! over, and no entry of it is laid (W38).
+
+use hardwood_format::seq::Seq;
+use hardwood_kernel::tree::{At, Db};
+use hardwood_sim::Sim;
+
+const WHICH: [u8; 16] = *b"a database's own";
+
+fn row(n: u64) -> Vec<u8> {
+    format!("row/{n:06}").into_bytes()
+}
+
+/// Twenty thousand rows of a hundred bytes: some six hundred leaves under a dozen branches under a root.
+fn twenty_thousand() -> Db<Sim> {
+    let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+    db.begin().expect("no write is open");
+    for n in 0..20_000 {
+        db.put(b"t", &row(n), &[n as u8; 100]).expect("a write is open");
+    }
+    db.commit().expect("it is committed");
+    db
+}
+
+/// Every row is what `value` says it is, read from the file by a store that believes nothing, and the tree is whole.
+fn holds(db: &mut Db<Sim>, rows: u64, value: impl Fn(u64) -> Option<Vec<u8>>) {
+    db.forget();
+    db.verify(Seq::NONE).expect("the tree is whole");
+    for n in 0..rows {
+        assert_eq!(db.get(At::Newest, b"t", &row(n)).expect("it is read"), value(n), "row {n}");
+    }
+}
+
+/// The figure written before it was built: a commit that puts over one row in each of fifty leaves, under every
+/// branch of the tree, lays no entry of a branch. Each leaf is written as one page under the separator it had, so
+/// every branch over them, and the root over those, has the separators it was read with.
+#[test]
+fn a_commit_that_changes_rows_where_they_lie_lays_no_entry_of_a_branch() {
+    let mut db = twenty_thousand();
+    let loaded = db.entries_laid();
+    assert!(loaded >= 500, "{loaded} entries laid for a tree of twenty thousand rows");
+    for fill in [1u8, 2] {
+        db.begin().expect("no write is open");
+        for n in (0..20_000).step_by(400) {
+            db.put(b"t", &row(n), &[fill; 100]).expect("a write is open");
+        }
+        db.commit().expect("it is committed");
+        let laid = db.entries_laid() - loaded;
+        assert_eq!(laid, 0, "{laid} entries laid by a commit that put over fifty rows where they lay, fill {fill}");
+    }
+    holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![2; 100] } else { vec![n as u8; 100] }));
+}
+
+/// A branch one of whose leaves is cut in two has an entry more, and is laid entry by entry, as it was: it alone.
+/// The root over it has the separators it had, and the branches beside it had only a row put over.
+#[test]
+fn a_branch_whose_leaf_is_cut_in_two_is_laid_and_those_beside_it_are_written_over() {
+    let mut db = twenty_thousand();
+    let before = db.entries_laid();
+    db.begin().expect("no write is open");
+    for n in (0..20_000).step_by(400) {
+        db.put(b"t", &row(n), &[9; 100]).expect("a write is open");
+    }
+    // Forty rows between two that are there: more than the leaf they fall in holds with what it has.
+    for n in 0..40u64 {
+        let key = format!("row/010000/{n:02}").into_bytes();
+        db.put(b"t", &key, &[7; 100]).expect("a write is open");
+    }
+    db.commit().expect("it is committed");
+    let laid = db.entries_laid() - before;
+    assert!((2..=130).contains(&laid), "{laid} entries laid: one branch's, whose leaf was cut in two");
+    holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![9; 100] } else { vec![n as u8; 100] }));
+    for n in 0..40u64 {
+        let key = format!("row/010000/{n:02}").into_bytes();
+        assert_eq!(db.get(At::Newest, b"t", &key).expect("it is read"), Some(vec![7; 100]));
+    }
+}
+
+/// A branch one of whose leaves comes to hold nothing has an entry fewer, and is laid: nothing is written over a
+/// page that had the entry.
+#[test]
+fn a_branch_whose_leaf_comes_to_hold_nothing_is_laid() {
+    let mut db = twenty_thousand();
+    let before = db.entries_laid();
+    db.begin().expect("no write is open");
+    for n in 10_000..10_200 {
+        db.delete(b"t", &row(n)).expect("a write is open");
+    }
+    db.commit().expect("it is committed");
+    let laid = db.entries_laid() - before;
+    assert!(laid >= 2, "{laid} entries laid by a commit that emptied leaves");
+    holds(&mut db, 20_000, |n| (!(10_000..10_200).contains(&n)).then(|| vec![n as u8; 100]));
+}
+
+/// A write that spills what it has in memory, puts more and commits: what it spilled were branches written over
+/// their separators with the write's own pages under them, and the commit's are written over those.
+#[test]
+fn a_write_that_spills_writes_its_branches_over_their_separators_twice() {
+    let mut db = twenty_thousand();
+    db.set_bound(16);
+    let before = db.entries_laid();
+    db.begin().expect("no write is open");
+    for fill in [3u8, 4] {
+        for n in (0..20_000).step_by(100) {
+            db.put(b"t", &row(n), &[fill; 100]).expect("a write is open");
+        }
+    }
+    db.commit().expect("it is committed");
+    let laid = db.entries_laid() - before;
+    assert_eq!(laid, 0, "{laid} entries laid by a write that spilled and put over rows where they lay");
+    holds(&mut db, 20_000, |n| Some(if n % 100 == 0 { vec![4; 100] } else { vec![n as u8; 100] }));
+}
+
+/// Separators that go on elsewhere: a branch that has one is laid entry by entry, as it was, and is what it was.
+#[test]
+fn a_branch_with_a_separator_that_goes_on_elsewhere_is_laid() {
+    // Keys that are the same for more bytes than a prefix and an entry hold between them: what tells one from the
+    // next lies past both, so every separator goes on elsewhere.
+    let long = |n: u64| {
+        let mut key = vec![b'k'; 1_100];
+        key.extend_from_slice(format!("/{n:04}").as_bytes());
+        key
+    };
+    let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+    db.begin().expect("no write is open");
+    for n in 0..400 {
+        db.put(b"t", &long(n), &[n as u8; 300]).expect("a write is open");
+    }
+    db.commit().expect("it is committed");
+    let before = db.entries_laid();
+    db.begin().expect("no write is open");
+    for n in (0..400).step_by(7) {
+        db.put(b"t", &long(n), &[5; 300]).expect("a write is open");
+    }
+    db.commit().expect("it is committed");
+    assert!(db.entries_laid() > before, "a branch whose separators go on elsewhere is laid entry by entry");
+    db.forget();
+    db.verify(Seq::NONE).expect("the tree is whole");
+    for n in 0..400 {
+        let value = if n % 7 == 0 { vec![5; 300] } else { vec![n as u8; 300] };
+        assert_eq!(db.get(At::Newest, b"t", &long(n)).expect("it is read"), Some(value), "row {n}");
+    }
+}
