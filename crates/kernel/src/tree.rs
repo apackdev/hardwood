@@ -4095,4 +4095,31 @@ mod tests {
         }
         assert_eq!(db.changed_as_rows, loaded, "a leaf written by the writer was changed as rows");
     }
+    /// The entry a key is under is found by halving. A branch's separators are in order, so of the entries after
+    /// the first no more are asked of than their count has bits; asked one after another from the first, as many are
+    /// as lie before the key's, which under a branch of a 4 KiB page is some thirty-five of seventy.
+    #[test]
+    fn the_entry_a_key_is_under_is_found_by_halving() {
+        let leaf = || Node::Leaf(Rc::new(Vec::new()), Read::default());
+        for count in 0..=140_u16 {
+            // The first entry's separator is the branch's fence, which no key is held to: here it is past every key.
+            let entries: Vec<(Sep, Node)> = (0..count)
+                .map(|nth| (Sep::Own(if nth == 0 { vec![0xFF; 3] } else { (nth * 2).to_be_bytes().to_vec() }), leaf()))
+                .collect();
+            let after = usize::from(count).saturating_sub(1);
+            let bits = (usize::BITS - after.leading_zeros()) as usize;
+            for key in 0..=count * 2 + 1 {
+                let key = key.to_be_bytes();
+                let mut asked = 0;
+                let under = Db::<Memory>::under_by(&entries, |separator| {
+                    asked += 1;
+                    separator <= &key[..]
+                });
+                let last = (1..usize::from(count)).rev().find(|nth| entries[*nth].0.as_slice() <= &key[..]);
+                assert_eq!(under, last.unwrap_or(0), "of {count} entries, the key {key:?}");
+                assert_eq!(Db::<Memory>::under(&entries, &key), under, "of {count} entries, the key {key:?}");
+                assert!(asked <= bits, "of {count} entries, {asked} separators were asked of for the key {key:?}");
+            }
+        }
+    }
 }
