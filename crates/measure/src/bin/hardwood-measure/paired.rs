@@ -1,10 +1,11 @@
 //! Two builds of the door timed pair by pair on the rows of `speed-step-and-reply` (`hardwood_measure::paired`).
 //!
 //! `hardwood-measure paired <a> <b> <rows> <pairs>` starts four sides, each a `hardwood-measure` with a database
-//! of its own: three of the program at `<a>` and one of the program at `<b>`. For each row of `<rows>` (`step`,
-//! `app`, `appended`, with commas between) every thing of the row is done by all four, one after another: the
-//! first two of `<a>` make a pair that is a build against itself, the floor, and the third with `<b>`'s makes the
-//! pair that is read. So the floor is of the very stretch of the machine the reading is of.
+//! of its own: two of the program at `<a>` and two of the program at `<b>`. For each row of `<rows>` (`step`,
+//! `app`, `appended`, with commas between) every thing of the row is done by all four, one after another. The two
+//! of `<a>` make a pair that is a build against itself, and so do the two of `<b>`: the floors. Each of `<a>`'s
+//! with one of `<b>`'s makes a pair that is read. So the floors are of the very stretch of the machine the reading
+//! is of, and neither build has more processes than the other sharing its program's pages.
 //! `hardwood-measure paired-side <dir>` is a side: it loads the trace's file and then does, for each line it reads,
 //! the next thing of the row the line names, and says how long that took. A last argument of `small` to either
 //! makes the file a hundredth of its size, for a trial of the measure itself: what it prints then is no reading.
@@ -18,17 +19,19 @@
 //! How the sides are kept alike, the first run of this having had them not (run 49123053040: one side was loaded
 //! and warmed, and then lay still for the half hour the other took to load, which pushed its pages out of the
 //! system's cache; a build against itself read 0.46). The four load at once. None is warmed alone: before the pairs
-//! of a row, a round of the row's things is done by all four in turn and not kept. Which pair goes first turns
-//! every two things and which side of a pair goes first turns every thing, so each side is first, second, third and
-//! fourth as often as any other.
+//! of a row, a round of the row's things is done by all four in turn and not kept. The four are a ring, a1 a2 b2 b1,
+//! in which each is next to the other of its build and to one of the other build; a thing is done along the ring
+//! from one of the four, one way round or the other, so three of the ring's four pairs are of sides that ran one
+//! straight after the other, and those are the pairs kept of it. Over eight things each side is in each place twice,
+//! and each pair is kept six times, three with either side first.
 //!
 //! What it cannot see, which a reading by it has to say:
 //! - A checkpoint falls in the same commit on two sides only while both write the same pages. Where a build
 //!   changes what is written they drift, and such pairs are among those counted beyond 2 or a half. The pairs
 //!   printed say where each side's journal grew shorter, which is where it took one.
-//! - Each side has files of its own, laid where the system put them. The floor's two sides differ so too.
+//! - Each side has files of its own, laid where the system put them. A floor's two sides differ so too.
 //! - What a side wrote and did not sync, the system writes back while the others are timed. The door itself does
-//!   nothing off the caller's thread. The floor's two sides leave each other the same.
+//!   nothing off the caller's thread. A floor's two sides leave each other the same.
 //! - A side lies still through three others' turns between its own, where a caller's commits follow each other.
 //! - A row made durable: a sync's time is the host's.
 
@@ -76,36 +79,43 @@ fn said(what: &str, reading: &Reading) -> String {
     )
 }
 
-/// What the pairs of a row say, printed: the floor, what is read, the things that ask much more than most apart,
-/// and whether the other build is read as another, which it is only past the floor, and by how much.
-/// `asked` is how much each thing asked for, by the pair's place.
-fn judged(row: &str, floor: &[Pair], read: &[Pair], asked: &[u64]) -> Result<(), String> {
-    let of_floor = paired::read(floor).ok_or_else(|| format!("{row}: no pair of the floor was timed"))?;
-    let of_read = paired::read(read).ok_or_else(|| format!("{row}: no pair was timed"))?;
-    println!("READ {row} {}", said("a against itself", &of_floor));
-    println!("READ {row} {}", said("a against b", &of_read));
+/// A pair, and how much the thing it is of asked for.
+type Asked = (Pair, u64);
+
+/// What the pairs of a row say, printed: each floor, what is read, the things that ask much more than most apart,
+/// and whether the other build is read as another, which it is only past both floors, and by how much.
+fn judged(row: &str, floors: [&[Asked]; 2], read: &[Asked]) -> Result<(), String> {
     // The things that ask over twice what most do: of a reply as the app writes one, the flushes that fold.
-    let mut sorted = asked.to_vec();
+    let mut sorted: Vec<u64> = read.iter().map(|(_, asked)| *asked).collect();
     sorted.sort_unstable();
     let most = sorted.get(sorted.len() / 2).copied().unwrap_or(0) * 2;
-    let of = |pairs: &[Pair], much: bool| -> Vec<Pair> {
-        pairs.iter().zip(asked).filter(|(_, asked)| (**asked > most) == much).map(|(pair, _)| *pair).collect()
+    let of = |pairs: &[Asked], much: Option<bool>| -> Option<Reading> {
+        let kept = pairs.iter().filter(|(_, asked)| much.is_none_or(|much| (*asked > most) == much));
+        paired::read(&kept.map(|(pair, _)| *pair).collect::<Vec<Pair>>())
     };
-    let verdict = |what: &str, floor: &Reading, read: &Reading| match paired::taken(std::slice::from_ref(floor), read) {
-        Ok(Some(by)) => println!("CLEARS {row} {what}: b over a is {:.4}, past the floor by {by:+.4}", read.median),
-        Ok(None) => println!("WITHIN {row} {what}: b over a is {:.4}, within the floor", read.median),
-        Err(why) => println!("NOT TAKEN {row} {what}: b over a reads {:.4}: {}", read.median, why.join("; ")),
-    };
-    verdict("every pair", &of_floor, &of_read);
-    let much = [paired::read(&of(floor, true)), paired::read(&of(read, true))];
-    let rest = [paired::read(&of(floor, false)), paired::read(&of(read, false))];
-    if let ([Some(much_floor), Some(much_read)], [Some(rest_floor), Some(rest_read)]) = (much, rest) {
-        println!("READ {row} {}", said("asked over twice what most are, a against itself", &much_floor));
-        println!("READ {row} {}", said("asked over twice what most are, a against b", &much_read));
-        verdict("asked over twice what most are", &much_floor, &much_read);
-        println!("READ {row} {}", said("the rest, a against itself", &rest_floor));
-        println!("READ {row} {}", said("the rest, a against b", &rest_read));
-        verdict("the rest", &rest_floor, &rest_read);
+    let mut every = true;
+    for (what, much) in
+        [("every pair", None), ("asked over twice what most are", Some(true)), ("the rest", Some(false))]
+    {
+        let (Some(of_a), Some(of_b), Some(of_read)) = (of(floors[0], much), of(floors[1], much), of(read, much)) else {
+            if every {
+                return Err(format!("{row}: a pair of sides was never timed"));
+            }
+            continue;
+        };
+        every = false;
+        println!("READ {row} {what} {}", said("a against itself", &of_a));
+        println!("READ {row} {what} {}", said("b against itself", &of_b));
+        println!("READ {row} {what} {}", said("a against b", &of_read));
+        match paired::taken(&[of_a, of_b], &of_read) {
+            Ok(Some(by)) => {
+                println!("CLEARS {row} {what}: b over a is {:.4}, past what tells it by {by:+.4}", of_read.median)
+            }
+            Ok(None) => {
+                println!("WITHIN {row} {what}: b over a is {:.4}, not told from a build against itself", of_read.median)
+            }
+            Err(why) => println!("NOT TAKEN {row} {what}: b over a reads {:.4}: {}", of_read.median, why.join("; ")),
+        }
     }
     Ok(())
 }
@@ -119,7 +129,7 @@ pub fn read(args: &[&str]) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let mut found = false;
     for row in ROWS {
-        let (mut floor, mut read, mut asked) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut of_a, mut of_b, mut read) = (Vec::new(), Vec::new(), Vec::new());
         for line in text.lines().filter_map(|line| line.split_once("PAIR ").map(|(_, pair)| pair)) {
             let words: Vec<&str> = line.split(' ').collect();
             let [of_row, which, _, a, b, first, much, ..] = words[..] else {
@@ -130,19 +140,17 @@ pub fn read(args: &[&str]) -> Result<(), String> {
             }
             let numbers = a.parse().ok().zip(b.parse().ok()).zip(much.parse::<u64>().ok());
             let ((a, b), much) = numbers.ok_or_else(|| format!("{path}: `{line}` is not a pair"))?;
-            let pair = Pair { a, b, a_first: first == "a" };
+            let pair = (Pair { a, b, a_first: first == "a" }, much);
             match which {
-                "floor" => {
-                    floor.push(pair);
-                    asked.push(much);
-                }
+                "floor-a" => of_a.push(pair),
+                "floor-b" => of_b.push(pair),
                 "read" => read.push(pair),
                 _ => return Err(format!("{path}: `{line}` is not a pair")),
             }
         }
-        if !floor.is_empty() || !read.is_empty() {
+        if !of_a.is_empty() || !of_b.is_empty() || !read.is_empty() {
             found = true;
-            judged(row, &floor, &read, &asked)?;
+            judged(row, [&of_a, &of_b], &read)?;
         }
     }
     if found { Ok(()) } else { Err(format!("{path}: no pair is in it")) }
@@ -363,15 +371,25 @@ mod unix {
         }
     }
 
-    /// The order the four sides do thing `at` in: sides 0 and 1 are the floor's and 2 and 3 the reading's. Which
-    /// pair goes first turns every two things, and which side of each pair every thing, so the two of a pair are
-    /// always next to each other and each side is in each place once in four.
+    /// The ring the four sides are: the two of `a`, sides 0 and 1, then the two of `b` the other way, 3 and 2. Each
+    /// is next to the other of its build and to one of the other build.
+    const RING: [usize; 4] = [0, 1, 3, 2];
+
+    /// The order the four sides do thing `at` in: along the ring from one of the four, one way round for four things
+    /// and the other way for the next four. So over eight things each side is in each place twice, and each two
+    /// next to each other in the ring run one straight after the other six times, three with either first.
     pub fn order(at: usize) -> [usize; 4] {
-        let (floor, read) = if at.is_multiple_of(2) { ([0, 1], [2, 3]) } else { ([1, 0], [3, 2]) };
-        if (at / 2).is_multiple_of(2) {
-            [floor[0], floor[1], read[0], read[1]]
-        } else {
-            [read[0], read[1], floor[0], floor[1]]
+        let (from, back) = (at % 4, (at / 4) % 2 == 1);
+        [0, 1, 2, 3].map(|step| RING[if back { (from + 4 - step) % 4 } else { (from + step) % 4 }])
+    }
+
+    /// What two sides that ran one straight after the other are a pair of, the lesser first: the floor of `a`'s two,
+    /// the floor of `b`'s two, or one of `a`'s against one of `b`'s, which is read.
+    pub fn pair_of(first: usize, second: usize) -> &'static str {
+        match (first.min(second), first.max(second)) {
+            (0, 1) => "floor-a",
+            (2, 3) => "floor-b",
+            _ => "read",
         }
     }
 
@@ -396,7 +414,7 @@ mod unix {
         // loads.
         let mut sides = Vec::new();
         let mut ran = || -> io::Result<()> {
-            for (name, program) in [("a1", a), ("a2", a), ("a3", a), ("b1", b)] {
+            for (name, program) in [("a1", a), ("a2", a), ("b1", b), ("b2", b)] {
                 sides.push(Side::start(program, &under.join(name), small)?);
             }
             for side in &mut sides {
@@ -409,10 +427,11 @@ mod unix {
                 for side in &mut sides {
                     side.rests()?;
                 }
-                let (mut floor, mut read, mut asked) = (Vec::new(), Vec::new(), Vec::new());
+                let (mut of_a, mut of_b, mut read) = (Vec::new(), Vec::new(), Vec::new());
                 for at in 0..round + count {
+                    let order = order(at);
                     let mut did = [None; 4];
-                    for which in order(at) {
+                    for which in order {
                         did[which] = Some(sides[which].does(row)?);
                     }
                     let did = did.map(|did: Option<Did>| did.expect("each of the four did it"));
@@ -425,24 +444,30 @@ mod unix {
                     if at < round {
                         continue;
                     }
-                    let a_first = at % 2 == 0;
-                    for (which, [left, right]) in [("floor", [did[0], did[1]]), ("read", [did[2], did[3]])] {
+                    // The three pairs of sides that ran one straight after the other: in each, the side of the
+                    // lesser number is its `a`.
+                    for next in order.windows(2) {
+                        let (left, right) = (next[0].min(next[1]), next[0].max(next[1]));
+                        let (which, a_first) = (pair_of(left, right), next[0] == left);
                         println!(
                             "PAIR {row} {which} {} {} {} {} {} {}{}",
                             at - round,
-                            left.nanos,
-                            right.nanos,
+                            did[left].nanos,
+                            did[right].nanos,
                             if a_first { "a" } else { "b" },
-                            left.asked.0,
-                            if left.checkpointed { "A" } else { "-" },
-                            if right.checkpointed { "B" } else { "-" },
+                            did[left].asked.0,
+                            if did[left].checkpointed { "A" } else { "-" },
+                            if did[right].checkpointed { "B" } else { "-" },
                         );
+                        let pair = (Pair { a: did[left].nanos, b: did[right].nanos, a_first }, did[left].asked.0);
+                        match which {
+                            "floor-a" => of_a.push(pair),
+                            "floor-b" => of_b.push(pair),
+                            _ => read.push(pair),
+                        }
                     }
-                    floor.push(Pair { a: did[0].nanos, b: did[1].nanos, a_first });
-                    read.push(Pair { a: did[2].nanos, b: did[3].nanos, a_first });
-                    asked.push(did[0].asked.0);
                 }
-                judged(row, &floor, &read, &asked).map_err(io::Error::other)?;
+                judged(row, [&of_a, &of_b], &read).map_err(io::Error::other)?;
             }
             Ok(())
         };
@@ -456,25 +481,35 @@ mod unix {
 
     #[cfg(test)]
     mod tests {
-        use super::order;
+        use super::{order, pair_of};
 
         #[test]
-        fn each_side_is_in_each_place_once_in_four_and_a_pair_s_two_are_next_to_each_other() {
+        fn each_side_is_in_each_place_as_often_and_each_pair_is_kept_as_often_with_either_first() {
             let mut places = [[0_usize; 4]; 4];
-            for at in 0..400 {
+            let mut kept = std::collections::BTreeMap::new();
+            for at in 0..800 {
                 let order = order(at);
+                let mut sorted = order;
+                sorted.sort_unstable();
+                assert_eq!(sorted, [0, 1, 2, 3], "{at}: every side does every thing once");
                 for (place, side) in order.iter().enumerate() {
                     places[*side][place] += 1;
                 }
-                let place = |side: usize| order.iter().position(|other| *other == side).expect("each is in it");
-                assert_eq!(place(0).abs_diff(place(1)), 1, "{at}: {order:?}");
-                assert_eq!(place(2).abs_diff(place(3)), 1, "{at}: {order:?}");
-                // The first of the floor's goes before its second where the first of the reading's does, which is
-                // what a pair's `a_first` says of both: at the even things.
-                assert_eq!(place(0) < place(1), at % 2 == 0, "{at}: {order:?}");
-                assert_eq!(place(2) < place(3), at % 2 == 0, "{at}: {order:?}");
+                for next in order.windows(2) {
+                    let (left, right) = (next[0].min(next[1]), next[0].max(next[1]));
+                    // Two of one build that are not each other's floor are never next to each other.
+                    assert!([(0, 1), (2, 3), (0, 2), (1, 3)].contains(&(left, right)), "{at}: {order:?}");
+                    *kept.entry((left, right, next[0] == left)).or_insert(0_usize) += 1;
+                }
             }
-            assert_eq!(places, [[100; 4]; 4]);
+            assert_eq!(places, [[200; 4]; 4]);
+            // Each of the ring's four pairs, with either side first, 300 times of 800 things.
+            assert_eq!(kept.len(), 8);
+            assert!(kept.values().all(|times| *times == 300), "{kept:?}");
+            assert_eq!(
+                [pair_of(0, 1), pair_of(2, 3), pair_of(0, 2), pair_of(1, 3)],
+                ["floor-a", "floor-b", "read", "read"]
+            );
         }
     }
 }

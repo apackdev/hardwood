@@ -6,8 +6,8 @@ name: paired
 # in its log, each pair and what the pairs say.
 #
 # Each build is the commit this was started on with one ref merged into it, so both have this measure whatever
-# the ref has. Four sides are started, three of `a` and one of `b`; every thing of a row is done by all four, and
-# `b` is read as another build only past what `a` against itself gave on the same things.
+# the ref has. Four sides are started, two of each; every thing of a row is done by all four, and `b` is read as
+# another build only where it is told from each build against itself on the same things.
 on:
   workflow_dispatch:
     inputs:

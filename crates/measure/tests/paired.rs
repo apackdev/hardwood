@@ -206,6 +206,18 @@ fn a_build_is_read_as_another_only_past_three_errors_of_the_difference_from_each
     wide.spread = 0.30;
     assert_eq!(taken(&floor[..1], &wide), Ok(None));
     assert!(taken(&floor[..1], &b(0.96)).expect("it is taken").is_some());
+    // One spread narrower than was written is still told by what was written.
+    let mut narrow = b(0.975);
+    narrow.spread = 0.01;
+    assert_eq!(taken(&floor[..1], &narrow), Ok(None));
+    // Where a pair says much of the next, a reading is told by its blocks' spread: 47 blocks within 0.002 of 0.98
+    // have an error of 0.0004, and the floor's 0.0061 is then nearly all of the difference's, the limit 0.0184.
+    let mut blocked = b(0.975);
+    blocked.follows = 0.5;
+    blocked.blocks = (0..47).map(|at| 0.975 + [0.002, -0.002, 0.0][at % 3]).collect();
+    blocked.order_blocks = [blocked.blocks[..23].to_vec(), blocked.blocks[..23].to_vec()];
+    let by = taken(&floor[..1], &blocked).expect("it is taken").expect("it is told by its blocks");
+    assert!((by - (0.975 - 0.995 + 0.0184)).abs() < 0.0001, "{by}");
     // And fewer pairs are told by fewer: 32 of each, the limit 14%.
     let few = |median: f64| reading(32, median, [median, median], [median, median], 0.0);
     assert_eq!(taken(&[few(1.0)], &few(0.87)), Ok(None));
