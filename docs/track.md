@@ -1592,6 +1592,44 @@ mean of the logarithms of each pair's ratio, give or take two of its standard er
   every flush is one of 12 ms to 53 ms.
 - No side of LMDB was in this reading, so no row's ratio to LMDB's is read here. That is the paired measure's.
 
+**W32 and W33 again, by instructions and cycles (2026-12-14, the same M1 Pro, other work running on it).** Five
+builds of the paired side loaded at once with the same trace and timed by turns: master `dc948ec`; it with W32 and
+W33; then with W34 as well (#450); with W35 and W36 (#451); with W37 (#452). For a row, 240 things unkept on each
+side, then blocks every side runs once each, in a ring begun one further on at each block and turned round every
+fifth: a step in 240 blocks of 64, a reply as the app writes one in 50 blocks of its 240 flushes, a reply appended
+to in 20. Kept for each block beside its times: the instructions retired and the processor's cycles its side ran
+in it (`proc_pid_rusage`), which no reading before this had. What each piece was written to do is in the commits
+`ffe32477`, `82bb9cec` and `c10a571c` of `scratch/time-e`, pushed before the run; what it read is in `fb5a691f`.
+
+| Row | Read of | Master, median | With W32 and W33 | Time shorter by, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 723.2 µs | 681.9 µs | 5.6 by pairs, give or take 0.35 | 1.8 | 5.3; 4.7 block against block | Time 5.4, give or take 1.5; instructions the same within 0.5; cycles 3 to 5 |
+| A reply as the app writes one | 50 replies a side | 456.63 ms | 432.11 ms | 5.4 by the medians; 4.8 block against block | 3.2 | 4.4 | Time 4, give or take 1.5; instructions the same within 0.5; cycles 2.5 to 4.5 |
+| A reply appended to | 20 replies a side | 8.107 s | 7.911 s | 2.4 by the medians; 3.0 block against block | 4.0 | 2.9; 2.7 block against block | Time 4, give or take 1.5; instructions the same within 0.5; cycles 3 to 5 |
+| The load | Once a side | 1,474 s | 1,448 s | Five loading at once | 1.7 | 2.1 | Not written |
+
+- **The reply appended to is read, and is inside what was written, at its low end as the other two were.** A
+  reading of ten replies a side between the two runs had it 1.0 shorter, give or take 0.5 (8.126 s to 8.050 s),
+  which would have been a miss. This one, of twenty, has 2.4 to 3.2 by three ways of reading the time, and 2.9
+  parts fewer cycles. The first of the two was the time's noise and not the piece.
+- **What a time is worth here.** The step reads 5.6 by pairs where the reading above, of the same two builds, had
+  3.6: two parts apart, with half a part of give or take on each. A build read against itself on this machine is
+  one to three parts from itself in time. Instructions are the same from block to block to a part in a thousand,
+  and cycles to a part or two in a hundred: a piece is read by those from here on, and its time is said beside
+  them.
+- **Where the prediction missed: instructions.** Written the same within half a part; read 1.8, 3.2 and 4.0 parts
+  fewer. W32 takes few: a sum is one instruction a word however the words are taken. It is W33. Asking one
+  separator after another was thirty-five compares of keys a branch where halving is seven, each a call of some
+  tens of instructions that the processor runs in a few cycles, having the keys in its cache and the branch
+  guessed: a far larger share of what a step retires than of what it waits for. W33 was weighed by its time, 0.4
+  parts of a step, and its instructions were not counted. So the two pieces are read apart by the two columns:
+  the cycles are nearly all W32's, and the instructions nearly all W33's.
+- **Each reply row is the processor's whole time.** The cycles a side ran in a reply, all its threads together,
+  are 1.08 to 1.14 times what one processor delivers in the reply's clock time; and in the profile of the row the
+  thread that writes is in the door or in the trace for 98.5 parts in 100 of its samples, and waiting to be told
+  the next thing for the rest. Nothing of a reply's time is waiting on the file, whose pages are in memory. What
+  LMDB is ahead by on these rows is work, and none of it is the device.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system
