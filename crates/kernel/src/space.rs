@@ -867,7 +867,8 @@ mod tests {
     /// The figure written before it was built: how many pages wait, not young, is a count kept as they wait and stop
     /// waiting, and asked of it looks at no commit up to the oldest one held, only at those after it, which are the few
     /// since the oldest reader. Five hundred commits wait, one page each, and one more young: asked with nothing held,
-    /// and with the newest held, nothing is looked at; with half held, the half after it.
+    /// and with the newest held, nothing is looked at; with half held, the half after it. Since review (#449), the two
+    /// sides are walked in step: with the newest held one look a side, and with half held as many on each.
     #[cfg(debug_assertions)]
     #[test]
     fn what_waits_is_counted_without_looking_at_every_commit_it_waits_under() {
@@ -878,8 +879,9 @@ mod tests {
         space.queue_young(501, (2_000, 3));
         let looked = space.looked();
         assert_eq!(space.waiting(None), 500);
+        assert_eq!(space.looked() - looked, 0, "commits looked at for what waits with none held");
         assert_eq!(space.waiting(Some(500)), 500);
-        assert_eq!(space.looked() - looked, 0, "commits looked at for what waits under every one held, or none");
+        assert!(space.looked() - looked <= 2, "commits looked at for what waits under every one held");
         let looked = space.looked();
         assert_eq!(space.waiting(Some(250)), 250);
         assert!(space.looked() - looked <= 2 * 250 + 1, "commits looked at for what waits up to the 250th of 500");
