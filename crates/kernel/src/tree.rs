@@ -3114,41 +3114,207 @@ mod tests {
         }
     }
 
-    /// And a root of one entry held as its page over a leaf, which nothing sees to entry by entry before it is
-    /// written, there being no fence under it, gives way to the leaf (W39).
+    /// And a root of one entry held as its page, over a leaf and over a branch held as its page, which nothing sees to
+    /// entry by entry before it is written, its one child holding its fence already, gives way to that child (W39).
     #[test]
-    fn a_root_of_one_entry_held_as_its_page_over_a_leaf_gives_way_to_it() {
-        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+    fn a_root_of_one_entry_held_as_its_page_gives_way_to_what_is_under_it() {
+        for rows in [1_u32, 6] {
+            let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+            db.begin().expect("it begins");
+            for key in 0..rows {
+                db.put(b"t", &key.to_be_bytes(), &[7; 1000]).expect("it is put");
+            }
+            db.commit().expect("it is committed");
+            let newest = db.commits[db.commits.len() - 1];
+            let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
+            let Some(Node::Page(under)) = &tree.root else { panic!("a tree committed is a page") };
+            assert_eq!(tree.height, if rows == 1 { 1 } else { 2 }, "a leaf, and a root of leaves");
+            let wide = tree.layout.summary();
+            let mut page = vec![0; 4096];
+            let mut writer = branch::Writer::new(&mut page, under.child.stamp, &[], wide as u8).expect("it is begun");
+            let entry = branch::Entry { key: Part::whole(&[]), child: under.child, summary: &under.summary[..wide] };
+            writer.push(&entry).expect("a page holds one entry");
+            writer.finish();
+            db.begin().expect("it begins");
+            assert_eq!(db.put(b"t", &0_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+            let write = db.write.as_mut().expect("a write is open");
+            let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
+            let root = held.root.take().expect("it has a root");
+            assert_eq!(matches!(root, Node::Over(..)), rows > 1, "a root of leaves is held as its page");
+            // Under a page of no number the file has: it is in no tree, and nothing is asked after it.
+            let nowhere = Child { page: PageNumber::new(1 << 40).expect("a page"), ..under.child };
+            let mut over = Over::of(page.into(), &nowhere).expect("a page of an entry");
+            *over.child_mut(0) = root;
+            held.root = Some(Node::Over(Rc::new(over), Read::default()));
+            held.height = tree.height + 1;
+            db.commit().expect("it is committed");
+            let newest = db.commits[db.commits.len() - 1];
+            let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
+            assert_eq!(after.height, tree.height, "{rows}: the root of one gave way to what is under it");
+            assert_eq!(db.get(At::Newest, b"t", &0_u32.to_be_bytes()), Ok(Some(vec![8; 1000])));
+            let last = (rows - 1).to_be_bytes();
+            assert_eq!(db.get(At::Newest, b"t", &last), Ok(Some(vec![if rows == 1 { 8 } else { 7 }; 1000])));
+        }
+    }
+
+    /// Under a branch held as its page, a leaf every row of which is deleted comes to nothing, and the branch is
+    /// written entry by entry from its page (W39): the keys the leaf covered are the entry's before it, or the next's
+    /// if it was first, and have changed since, and what is under an entry further off has not. Of a root over leaves
+    /// and of a branch under a root, and of its first leaf, one within it and its last.
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri, for the size of its tree: see `three_levels`")]
+    fn a_leaf_that_comes_to_nothing_under_a_branch_held_as_its_page_has_changed_its_keys() {
+        for (rows, emptied) in [(15_u32, 0), (15, 1), (15, 2), (2000, 0), (2000, 1), (2000, 2)] {
+            let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+            db.begin().expect("it begins");
+            for key in 0..rows {
+                db.put(b"t", &key.to_be_bytes(), &[7; 1000]).expect("it is put");
+            }
+            db.commit().expect("it is committed");
+            // The branch over leaves that the second entry of each branch above it leads to, and the key its keys
+            // are before.
+            let (mut entries, mut level) = root_entries(&mut db);
+            let mut before: Option<Bytes> = None;
+            while level > 1 {
+                assert!(entries.len() > 2, "a branch of three entries or more");
+                before = Some(entries[2].0.to_vec());
+                let Node::Page(second) = &entries[1].1 else { panic!("a branch read has pages under it") };
+                (entries, level) = entries_of(&mut db, &second.child, level);
+            }
+            assert_eq!(before.is_some(), rows > 15, "a root of leaves, and a branch under a root");
+            assert!(entries.len() >= 4, "a branch of four leaves or more");
+            let separators: Vec<Bytes> = entries.iter().map(|(separator, _)| separator.to_vec()).collect();
+            let which = [0, 1, separators.len() - 1][emptied];
+            let moved = if which == 0 { 1 } else { which - 1 };
+            let far = (0..separators.len()).find(|at| *at != which && *at != moved).expect("there are four");
+            let under = |at: usize| -> Vec<[u8; 4]> {
+                let high = separators.get(at + 1).or(before.as_ref());
+                let keys = (0..rows).map(u32::to_be_bytes);
+                keys.filter(|key| key[..] >= separators[at][..] && high.is_none_or(|high| key[..] < high[..])).collect()
+            };
+            let (gone, kept) = (under(which), under(far));
+            assert!(!gone.is_empty() && !kept.is_empty(), "each leaf has keys");
+            let since = db.commits[db.commits.len() - 1].seq;
+            db.begin().expect("it begins");
+            for key in &gone {
+                assert_eq!(db.delete(b"t", key), Ok(true));
+            }
+            db.commit().expect("it is committed");
+            let one = |key: &[u8; 4]| (Bound::Included(key.to_vec()), Bound::Included(key.to_vec()));
+            for key in &gone {
+                assert_eq!(db.changed_since(At::Newest, b"t", &one(key), since), Ok(true), "{rows}, {emptied}");
+                assert_eq!(db.get(At::Newest, b"t", key), Ok(None));
+            }
+            assert_eq!(db.changed_since(At::Newest, b"t", &one(&kept[0]), since), Ok(false), "{rows}, {emptied}");
+            assert_eq!(db.get(At::Newest, b"t", &kept[0]), Ok(Some(vec![7; 1000])));
+        }
+    }
+
+    /// Inside a write, the row with a number of rows before it is found past a branch held as its page by what the
+    /// page says is under each child the write did not read, and so is how many rows are before a key (W39).
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri, for the size of its tree: see `three_levels`")]
+    fn a_row_is_selected_inside_a_write_past_a_branch_held_as_its_page() {
+        let (mut db, _) = three_levels();
         db.begin().expect("it begins");
-        db.put(b"t", b"a", &[7; 100]).expect("it is put");
+        // Under the root's first entry: the write reads one leaf of that branch, and of the root one branch.
+        assert_eq!(db.put(b"t", &1_u32.to_be_bytes(), &[8; 1000]), Ok(true));
+        for n in (0..2000_u32).step_by(97).chain([1999]) {
+            let row = db.select(At::Writing, b"t", u64::from(n)).expect("it is selected");
+            assert_eq!(row.map(|(key, _)| key), Some(n.to_be_bytes().to_vec()), "the row with {n} before it");
+            assert_eq!(db.rank(At::Writing, b"t", &n.to_be_bytes()), Ok(u64::from(n)), "the rows before {n}");
+        }
+        assert_eq!(db.select(At::Writing, b"t", 2000), Ok(None));
         db.commit().expect("it is committed");
-        let newest = db.commits[db.commits.len() - 1];
-        let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
-        let Some(Node::Page(under)) = &tree.root else { panic!("a tree committed is a page") };
-        assert_eq!(tree.height, 1, "a tree of one leaf");
-        let wide = tree.layout.summary();
-        let mut page = vec![0; 4096];
-        let mut writer = branch::Writer::new(&mut page, under.child.stamp, &[], wide as u8).expect("it is begun");
-        let entry = branch::Entry { key: Part::whole(&[]), child: under.child, summary: &under.summary[..wide] };
-        writer.push(&entry).expect("a page holds one entry");
-        writer.finish();
+        assert_eq!(db.count(At::Newest, b"t", &(Bound::Unbounded, Bound::Unbounded)), Ok(2000));
+    }
+
+    /// A scan inside a write, through a root held as its page, gives the rows of its range in order and backward,
+    /// whatever its ends are and wherever they fall among the root's entries, and goes to the entries its range
+    /// covers and no other (W39): a scan of one key under the root's last entry reads the branch it is under and its
+    /// leaf, and one that ends before the key an entry begins at reads nothing of that entry.
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri, for the size of its tree: see `three_levels`")]
+    fn a_scan_inside_a_write_goes_to_the_entries_its_range_covers() {
+        let (mut db, _) = three_levels();
+        let (entries, _) = root_entries(&mut db);
+        let separators: Vec<Bytes> = entries.iter().map(|(separator, _)| separator.to_vec()).collect();
+        let keys: Vec<Bytes> = (0..2000_u32).map(|key| key.to_be_bytes().to_vec()).collect();
         db.begin().expect("it begins");
-        assert_eq!(db.put(b"t", b"b", &[8; 100]), Ok(false));
-        let write = db.write.as_mut().expect("a write is open");
-        let held = write.trees.get_mut(&b"t"[..]).and_then(Option::as_mut).expect("the write has the tree");
-        let root = held.root.take().expect("it has a root");
-        // Under a page of no number the file has: it is in no tree, and nothing is asked after it.
-        let nowhere = Child { page: PageNumber::new(1 << 40).expect("a page"), ..under.child };
-        let mut over = Over::of(page.into(), &nowhere).expect("a page of an entry");
-        *over.child_mut(0) = root;
-        held.root = Some(Node::Over(Rc::new(over), Read::default()));
-        held.height = 2;
+        // Under the root's first entry: the write has the root as its page, and one branch read under it.
+        assert_eq!(db.put(b"t", &keys[1], &[8; 1000]), Ok(true));
+        let write = db.write.as_ref().expect("a write is open");
+        let held = write.trees.get(&b"t"[..]).and_then(Option::as_ref).expect("the write has the tree");
+        assert!(matches!(held.root, Some(Node::Over(..))), "the root is held as its page");
+        let last = separators.len() - 1;
+        let points = [
+            keys[0].clone(),
+            keys[700].clone(),
+            separators[1].clone(),
+            separators[2].clone(),
+            separators[last].clone(),
+            keys[1999].clone(),
+            vec![0xFF; 5],
+        ];
+        let ends = |point: &Bytes| [Bound::Included(point.clone()), Bound::Excluded(point.clone())];
+        let mut starts: Vec<Bound<Bytes>> = points.iter().flat_map(ends).collect();
+        starts.push(Bound::Unbounded);
+        for start in &starts {
+            for end in &starts {
+                for backward in [false, true] {
+                    let range = (start.clone(), end.clone());
+                    let mut within: Vec<&Bytes> = keys.iter().filter(|key| range.contains(*key)).collect();
+                    if backward {
+                        within.reverse();
+                    }
+                    let rows = db.scan(At::Writing, b"t", &range, backward, usize::MAX).expect("it is scanned");
+                    let found: Vec<&Bytes> = rows.iter().map(|(key, _)| key).collect();
+                    assert!(found == within, "{start:?} to {end:?}, backward {backward}: {} rows", found.len());
+                }
+            }
+        }
+        // What a scan reads from the file, with nothing kept: of one key under the root's last entry, the branch and
+        // the leaf; of the last key before the root's third entry begins, to that key and not it, the same.
+        let read = |db: &mut Db<Memory>, range: &Range| {
+            db.forget();
+            let before = db.store.pages_read();
+            assert_eq!(db.scan(At::Writing, b"t", range, false, usize::MAX).expect("it is scanned").len(), 1);
+            db.store.pages_read() - before
+        };
+        let one = (Bound::Included(keys[1999].clone()), Bound::Included(keys[1999].clone()));
+        assert_eq!(read(&mut db, &one), 2, "a key under the root's last entry");
+        let before = keys.iter().rfind(|key| key[..] < separators[2][..]).expect("a key is before it");
+        let to = (Bound::Included(before.clone()), Bound::Excluded(separators[2].clone()));
+        assert_eq!(read(&mut db, &to), 2, "to the key the root's third entry begins at");
         db.commit().expect("it is committed");
-        let newest = db.commits[db.commits.len() - 1];
-        let after = db.committed(newest, b"t").expect("it is read").expect("it is there");
-        assert_eq!(after.height, 1, "the root of one gave way to the leaf under it");
-        assert_eq!(db.get(At::Newest, b"t", b"a"), Ok(Some(vec![7; 100])));
-        assert_eq!(db.get(At::Newest, b"t", b"b"), Ok(Some(vec![8; 100])));
+    }
+
+    /// A branch held as its page that comes first under its parent once all before it hold nothing is fenced anew as
+    /// one read entry by entry is: its first child, a branch the write did not read, is read in and written again to
+    /// hold the fence, and so on down (W39).
+    #[test]
+    #[cfg_attr(miri, ignore = "hours under Miri, for the size of its tree: see `three_levels`")]
+    fn a_branch_held_as_its_page_that_comes_first_and_the_branches_down_its_first_entries_hold_the_fence() {
+        for depth in 1..=3 {
+            let mut db = tall();
+            let height = root_entries(&mut db).1;
+            let (entries, level) = first_down(&mut db, depth);
+            assert!(entries.len() > 1 && level >= 3, "{depth}: a branch of two entries or more, over branches");
+            let Node::Page(second) = &entries[1].1 else { panic!("a branch read has pages under it") };
+            let (under, _) = entries_of(&mut db, &second.child, level);
+            assert!(under.len() > 1, "{depth}: a branch of two entries or more");
+            // A key under the second entry of the branch's second child: the write reads that child, and not its
+            // first.
+            let within = (0..40_000).map(long).find(|key| key[..] >= under[1].0[..]).expect("a key is under it");
+            db.begin().expect("it begins");
+            assert_eq!(db.put(b"t", &within, &[9; 8]), Ok(true));
+            let first = (0..40_000).map(long).filter(|key| key[..] < entries[1].0[..]);
+            first.for_each(|key| assert_eq!(db.delete(b"t", &key), Ok(true)));
+            db.commit().expect("it is committed");
+            assert_eq!(root_entries(&mut db).1, height, "{depth}: the root did not give way");
+            assert!(fenced_down(&mut db) >= 5, "{depth}");
+            assert_eq!(db.get(At::Newest, b"t", &within), Ok(Some(vec![9; 8])));
+        }
     }
 
     /// A root of two entries is one of more than one: with a row put over under it, it stands, written over at the

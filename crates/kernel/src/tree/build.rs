@@ -1410,14 +1410,15 @@ impl<F: File> Db<F> {
     /// [`Db::refence`], of a node `fenced_anew` if its first separator is to change.
     fn refence_if(&mut self, node: &mut Node, level: u8, root: bool, fenced_anew: bool) -> Result<(), Error> {
         // A branch held as its page, every child read under it holding something, has its first entry first still,
-        // under the fence it had: nothing under it is fenced anew unless it is, and it gives way to nothing unless
-        // it is a root of one entry. Anything else of one is seen to entry by entry (W39).
+        // under the fence it had: nothing under it is fenced anew unless it is. A root of it gives way to nothing
+        // here: one of more than one entry stands, and one of one entry, which no commit writes, gives way to a
+        // first child that holds its fence already ([`Db::write_tree`]). Anything else of one is seen to entry by
+        // entry (W39).
         if let Node::Over(over, _) = node {
             if level < 3 {
                 return Ok(());
             }
-            let as_it_was = !fenced_anew && !(root && over.len() == 1);
-            if as_it_was && over.read().iter().all(|(_, child)| !holds_nothing(child)) {
+            if !fenced_anew && over.read().iter().all(|(_, child)| !holds_nothing(child)) {
                 self.entries_gone_over += over.read().len() as u64;
                 if over.read().iter().any(|(_, child)| !matches!(child, Node::Page(_))) {
                     for (_, child) in Rc::make_mut(over).read_mut() {
