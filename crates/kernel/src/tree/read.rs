@@ -329,9 +329,23 @@ impl<F: File> Db<F> {
     }
 
     /// The same, of whatever `not_past` says is not past a separator: so that the separators it is asked of can be
-    /// counted. The first entry's is the branch's fence, and is not asked of.
+    /// counted. The first entry's is the branch's fence, and is not asked of. The rest are in order, so those not
+    /// past a key come before those that are, and where the one becomes the other is found by halving what is left:
+    /// of `n` there are `n + 1` places it may be, and no more are asked of than `n` has bits, which is the fewest
+    /// that tells them apart. The library's `partition_point` asks once more wherever `n` is not a power of two,
+    /// and each ask here is a compare of keys.
     pub(super) fn under_by(entries: &[(Sep, Node)], mut not_past: impl FnMut(&[u8]) -> bool) -> usize {
-        entries.iter().skip(1).take_while(|(separator, _)| not_past(separator.as_slice())).count()
+        // Every entry before `from` is not past the key, and every one from `to` on is.
+        let (mut from, mut to) = (1, entries.len().max(1));
+        while from < to {
+            let middle = from + (to - from) / 2;
+            if not_past(entries[middle].0.as_slice()) {
+                from = middle + 1;
+            } else {
+                to = middle;
+            }
+        }
+        from - 1
     }
 
     pub(super) fn get_in(&mut self, node: &Node, level: u8, key: &[u8]) -> Result<Option<Bytes>, Error> {
