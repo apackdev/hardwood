@@ -410,7 +410,7 @@ impl<F: File> Db<F> {
                 Ok(at) => self.value_with(&rows[at].1, with).map(Some),
                 Err(_) => Ok(None),
             },
-            Node::Laid(laid, _) => match laid.get(laid.find(key)) {
+            Node::Laid(laid, _) => match laid.get(laid.find(key, &mut self.prefixes)) {
                 Some(value) => self.value_with(&value, with).map(Some),
                 None => Ok(None),
             },
@@ -418,7 +418,7 @@ impl<F: File> Db<F> {
             Node::Branch(entries, _) => self.get_in_with(&entries[Self::under(entries, key)].1, level - 1, key, with),
             // The entry found where the page has it, and under it the child read or the page the entry names.
             Node::Over(over, _) => {
-                let at = over.under(key);
+                let at = over.under(key, &mut self.prefixes);
                 match over.at(at) {
                     Some(child) => self.get_in_with(child, level - 1, key, with),
                     None => self.get_on_page_with(&over.says(at).child, level - 1, key, with),
@@ -458,7 +458,10 @@ impl<F: File> Db<F> {
             if is_leaf {
                 let with = with.take().expect("it is given once");
                 let leaf = Leaf::open(&bytes)?;
-                let Ok(at) = cells::find(&leaf, key, |rest| self.spilled(rest))? else {
+                let mut ordered = 0;
+                let found = cells::find(&leaf, key, |rest| self.spilled(rest), &mut ordered);
+                self.prefixes += ordered;
+                let Ok(at) = found? else {
                     return Ok(None);
                 };
                 // Where a value that lies elsewhere lies was held with the leaf.
@@ -474,10 +477,11 @@ impl<F: File> Db<F> {
             }
             // The last entry whose separator is not past the key, and the first if none is: the first's separator
             // is the branch's fence, and not looked at.
-            let past = cells::below(branch.len() - 1, true, |nth| {
-                cells::order(branch.prefix(), &branch.entry(nth + 1)?.key, key, |rest| self.spilled(rest))
+            let past = cells::past(branch.prefix(), key, &mut self.prefixes);
+            let under = cells::below(branch.len() - 1, true, |nth| {
+                cells::order_past(&past, &branch.key(nth + 1)?, |rest| self.spilled(rest))
             })?;
-            child = branch.entry(past)?.child;
+            child = branch.entry(under)?.child;
             level -= 1;
         }
     }
@@ -541,6 +545,8 @@ impl<F: File> Db<F> {
         if slots > HEAD {
             self.store.part(page, HEAD, &mut parts[HEAD..slots])?;
         }
+        // The prefix lies before the slots, which are read: the key is set against it once.
+        let past = cells::past(Leaf::open(parts)?.prefix(), key, &mut self.prefixes);
         let found = cells::search(len, |nth| -> Result<Ordering, Error> {
             let begins = Leaf::open(parts)?.begins(nth)?;
             let look = begins + LOOK.min(size - begins);
@@ -550,8 +556,7 @@ impl<F: File> Db<F> {
             if end > look {
                 self.store.part(page, look, &mut parts[look..end])?;
             }
-            let leaf = Leaf::open(parts)?;
-            cells::order(leaf.prefix(), &leaf.key(nth)?, key, |rest| self.spilled(rest))
+            cells::order_past(&past, &Leaf::open(parts)?.key(nth)?, |rest| self.spilled(rest))
         })?;
         let Ok(at) = found else { return Ok(Ok(None)) };
         let begins = Leaf::open(parts)?.begins(at)?;
@@ -593,9 +598,8 @@ impl<F: File> Db<F> {
     /// searched for, and no cell between is looked at.
     fn cells_within(&mut self, leaf: &Leaf<'_>, range: &Range) -> Result<core::ops::Range<usize>, Error> {
         let mut below = |key: &[u8], or_at: bool| -> Result<usize, Error> {
-            cells::below(leaf.len(), or_at, |nth| {
-                cells::order(leaf.prefix(), &leaf.cell(nth)?.key, key, |rest| self.spilled(rest))
-            })
+            let past = cells::past(leaf.prefix(), key, &mut self.prefixes);
+            cells::below(leaf.len(), or_at, |nth| cells::order_past(&past, &leaf.key(nth)?, |rest| self.spilled(rest)))
         };
         let start = match &range.0 {
             Bound::Unbounded => 0,
@@ -619,8 +623,9 @@ impl<F: File> Db<F> {
         }
         // How many entries after the first have a separator before `key`, or before it or at it.
         let mut below = |key: &[u8], or_at: bool| -> Result<usize, Error> {
+            let past = cells::past(branch.prefix(), key, &mut self.prefixes);
             cells::below(branch.len() - 1, or_at, |nth| {
-                cells::order(branch.prefix(), &branch.entry(nth + 1)?.key, key, |rest| self.spilled(rest))
+                cells::order_past(&past, &branch.key(nth + 1)?, |rest| self.spilled(rest))
             })
         };
         // An entry is all before the range where the next one's separator is not past the range's start.
@@ -652,7 +657,8 @@ impl<F: File> Db<F> {
         (from, to): (bool, bool),
     ) -> Result<(bool, bool), Error> {
         let mut order = |nth: usize, key: &[u8]| -> Result<Ordering, Error> {
-            cells::order(branch.prefix(), &branch.entry(nth)?.key, key, |rest| self.spilled(rest))
+            let past = cells::past(branch.prefix(), key, &mut self.prefixes);
+            cells::order_past(&past, &branch.key(nth)?, |rest| self.spilled(rest))
         };
         let from = match &range.0 {
             _ if nth == 0 => from,
@@ -969,13 +975,13 @@ impl<F: File> Db<F> {
             // its end is under, each found where the page has it: no other entry is looked at (W39).
             Node::Over(over, _) => {
                 let first = match &range.0 {
-                    Bound::Included(start) | Bound::Excluded(start) => over.under(start),
+                    Bound::Included(start) | Bound::Excluded(start) => over.under(start, &mut self.prefixes),
                     Bound::Unbounded => 0,
                 };
                 let past = match &range.1 {
-                    Bound::Included(end) => over.under(end) + 1,
+                    Bound::Included(end) => over.under(end, &mut self.prefixes) + 1,
                     // An entry that begins at the end has no key before it.
-                    Bound::Excluded(end) => match over.under(end) {
+                    Bound::Excluded(end) => match over.under(end, &mut self.prefixes) {
                         last if last > 0 && over.begins_at(last, end) => last,
                         last => last + 1,
                     },
@@ -1248,7 +1254,7 @@ impl<F: File> Db<F> {
             }
             Node::Laid(laid, _) => {
                 for (nth, key) in keys.iter().enumerate() {
-                    match laid.get(laid.find(key.as_ref())) {
+                    match laid.get(laid.find(key.as_ref(), &mut self.prefixes)) {
                         Some(value) => self.value_with(&value, |value| each(first + nth, Some(value)))?,
                         None => each(first + nth, None),
                     }
@@ -1309,9 +1315,10 @@ impl<F: File> Db<F> {
                 // A key given again is answered as it was, and one after it is looked for from the cell after the
                 // one it was found at, or from the cell it would have been at.
                 if nth == 0 || keys[nth - 1].as_ref() != key {
+                    let past = cells::past(leaf.prefix(), key, &mut self.prefixes);
                     let found = cells::search_from(leaf.len(), from, |at| {
                         self.looked += 1;
-                        cells::order(leaf.prefix(), &leaf.cell(at)?.key, key, |rest| self.spilled(rest))
+                        cells::order_past(&past, &leaf.key(at)?, |rest| self.spilled(rest))
                     })?;
                     (from, last) = match found {
                         Ok(at) => (at + 1, Some(at)),
@@ -1340,14 +1347,16 @@ impl<F: File> Db<F> {
         while from < keys.len() {
             // The last entry whose separator is not past the key, and the first if none is, as a get finds it.
             let key = keys[from].as_ref();
+            let past = cells::past(branch.prefix(), key, &mut self.prefixes);
             let under = cells::below(branch.len() - 1, true, |nth| {
-                cells::order(branch.prefix(), &branch.entry(nth + 1)?.key, key, |rest| self.spilled(rest))
+                cells::order_past(&past, &branch.key(nth + 1)?, |rest| self.spilled(rest))
             })?;
             // The keys under it: those before the next entry's separator, the first of which this one is.
             let run = if under + 1 < branch.len() {
                 let next = branch.entry(under + 1)?.key;
                 1 + cells::run_before(&keys[from + 1..], |key| {
-                    let order = cells::order(branch.prefix(), &next, key.as_ref(), |rest| self.spilled(rest))?;
+                    let past = cells::past(branch.prefix(), key.as_ref(), &mut self.prefixes);
+                    let order = cells::order_past(&past, &next, |rest| self.spilled(rest))?;
                     Ok::<bool, Error>(order == Ordering::Greater)
                 })?
             } else {

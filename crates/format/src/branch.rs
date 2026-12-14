@@ -436,6 +436,42 @@ impl<'p> Branch<'p> {
     #[inline(always)]
     pub fn entry(&self, nth: usize) -> Result<Entry<'p>, Malformed> {
         let page = self.page;
+        let (key, mut at) = self.through_key(nth)?;
+        let child = page.get(at..at + Child::BYTES).and_then(|child| child.first_chunk());
+        let child = Child::read(child.ok_or(Malformed::OutOfPage)?);
+        at += Child::BYTES;
+        let summary = page.get(at..at + self.summary).ok_or(Malformed::OutOfPage)?;
+        if !Limits::of(page.len()).takes_key(&key) || child.page.get() == 0 {
+            return Err(Malformed::Reserved);
+        }
+        Ok(Entry { key, child, summary })
+    }
+
+    /// The separator of the entry with `nth` entries before it, as [`Branch::entry`] gives it, with nothing of the
+    /// entry read past it: what a search looks at. What the entry says of its child, and its summary, are not held
+    /// to the page.
+    ///
+    /// # Errors
+    ///
+    /// What [`Branch::entry`] refuses for the entry's place, for the three bytes it begins with and for its
+    /// separator.
+    #[allow(
+        clippy::inline_always,
+        reason = "a search reads one a probe: called, a separator goes through memory, as an entry did (R15)"
+    )]
+    #[inline(always)]
+    pub fn key(&self, nth: usize) -> Result<Part<'p>, Malformed> {
+        let (key, _) = self.through_key(nth)?;
+        if Limits::of(self.page.len()).takes_key(&key) { Ok(key) } else { Err(Malformed::Reserved) }
+    }
+
+    /// An entry up to the end of its separator, which [`Branch::key`] and [`Branch::entry`] both read: the
+    /// separator, and where in the page what follows it begins. The slot and the three bytes the entry begins with
+    /// are held to the page and to what an entry may say; the separator is not yet held to what a key may be.
+    #[allow(clippy::inline_always, reason = "it is all of `Branch::key`, and the first half of `Branch::entry`")]
+    #[inline(always)]
+    fn through_key(&self, nth: usize) -> Result<(Part<'p>, usize), Malformed> {
+        let page = self.page;
         if nth >= self.len() {
             return Err(Malformed::OutOfPage);
         }
@@ -449,8 +485,7 @@ impl<'p> Branch<'p> {
             return Err(Malformed::Reserved);
         }
         let here = usize::from(u16_at(head, 1));
-        let limits = Limits::of(page.len());
-        if here > limits.key {
+        if here > Limits::of(page.len()).key {
             return Err(Malformed::OverLimit);
         }
         let mut at = begins + ENTRY;
@@ -463,15 +498,7 @@ impl<'p> Branch<'p> {
         } else {
             None
         };
-        let key = Part { here: bytes, rest };
-        let child = page.get(at..at + Child::BYTES).and_then(|child| child.first_chunk());
-        let child = Child::read(child.ok_or(Malformed::OutOfPage)?);
-        at += Child::BYTES;
-        let summary = page.get(at..at + self.summary).ok_or(Malformed::OutOfPage)?;
-        if !limits.takes_key(&key) || child.page.get() == 0 {
-            return Err(Malformed::Reserved);
-        }
-        Ok(Entry { key, child, summary })
+        Ok((Part { here: bytes, rest }, at))
     }
 }
 
@@ -601,6 +628,9 @@ mod tests {
             assert_eq!((branch.len(), branch.is_empty(), branch.prefix(), branch.summary()), (2, false, &b"k:"[..], 2));
             assert!(branch.entries().eq(entries().map(Ok)));
             assert_eq!(branch.entry(2), Err(Malformed::OutOfPage));
+            // A separator read alone is the entry's.
+            assert!((0..2).map(|nth| branch.key(nth)).eq(entries().map(|entry| Ok(entry.key))));
+            assert_eq!(branch.key(2), Err(Malformed::OutOfPage));
         }
     }
 
@@ -813,6 +843,15 @@ mod tests {
             let branch = Branch::open(&page).expect("its header, prefix and slots are a branch's");
             assert_eq!(branch.entry(nth).err(), Some(why), "{what}");
             assert_eq!(Branch::whole(&page).err(), Some(why), "{what}");
+            // A separator read alone is refused for what is wrong up to its end, and not for what is wrong past it:
+            // what the entry says of its child, and its summary.
+            let past_it = [
+                "an entry that runs off the end",
+                "a summary wider than what is left",
+                "a child that is the file's first page",
+            ];
+            let alone = branch.key(nth).err();
+            assert_eq!(alone, (!past_it.contains(&what)).then_some(why), "{what}, its separator alone");
         }
         // Only the whole pass looks at the checksum.
         let mut torn = golden();
@@ -836,9 +875,12 @@ mod tests {
                     refused += 1;
                     continue;
                 };
-                for entry in branch.entries() {
+                for (nth, entry) in branch.entries().enumerate() {
+                    // Its separator read alone is the entry's, wherever there is an entry.
+                    let alone = branch.key(nth);
                     match entry {
                         Ok(entry) => {
+                            assert_eq!(alone, Ok(entry.key), "byte {at} made {byte}, entry {nth}");
                             entries += 1;
                             let is_one = Limits::of(PAGE).takes_key(&entry.key) && entry.child.page.get() > 0;
                             assert!(is_one && entry.summary.len() == branch.summary());

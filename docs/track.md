@@ -1815,6 +1815,104 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
 
+**W40. A key is set against a page's prefix once, and a look reads the separator alone (2026-12-14, by the
+measurer).** From the table above: the search of a branch held as its page, and of a leaf. Each look ordered the
+page's prefix against the key again, then what the cell holds, and to get at a branch's separator read the whole
+entry, what it says of its child and its summary. `cells::past` now sets the key against the prefix where the
+search of a page begins: what is left of the key past it, or, of a key that does not begin with it, how every key
+of the page is ordered against it. `cells::order_past` orders a key of the page by what its cell holds against
+that, and `cells::order` is gone. `Branch::key` reads an entry up to the end of its separator, as `Leaf::key`
+reads a cell up to the end of its key, and both are what a look reads: of a page of the store (a get, a get by
+parts, keys asked for together, the ends of a scan), of a branch a write holds as its page (`Over::under`) and of
+a leaf it holds as bytes.
+
+**Counted, written before it** (`c845d290`, three cases of `sought.rs`, failing; `Db::prefixes_ordered`):
+
+| What | Before | Written | Read |
+| --- | --- | --- | --- |
+| 414 gets, of keys that are there and keys that are not, in a tree of three levels: prefixes ordered, in the 1,243 pages gone into | 5,838 | 1,243 | 1,243 |
+| Fifty puts over rows inside a write | 703 | 150 | 151 |
+| Fifty gets, and fifty deletes, inside that write | | 150 each | 150 each |
+| A scan of ten rows, the mean of twenty | 33 | 16 or fewer | 16 or fewer |
+
+The one more of the puts is the tree's name, looked for once in the catalog's leaf, which I did not count.
+
+**Held.** `cells.rs` holds the two functions to the order of the bytes: every prefix, cell and rest of up to two
+bytes of two values against every key of up to five, 21,609 orderings, the prefix counted once and the rest asked
+for only where all before it is the key's. The format's tests hold a separator read alone to the entry's, over
+every byte of a page made every value, and to refusing what is wrong up to its end and nothing past it.
+Twenty-two mutants by hand, with checks: twenty-one failed a case on the first run. The one that lived set the
+key against the prefix of a leaf read by parts before the rest of the leaf's head was copied: every prefix the
+cases read by parts ended within the 256 bytes copied first, so both orders read the same bytes. A case of keys
+that share three hundred bytes, of a tree wider than twice what a reader keeps, fails it with checks and without.
+
+**In time, twice, and the cycles missed twice** (an M1 Pro under other work, a load of 13 to 40; W39's build
+against W40's on the same tree, two processes a build, parts in 100 fewer the four ways; a minus is more):
+
+| | Written | Read, first | Written again | Read, `Leaf::key` inlined |
+| --- | --- | --- | --- | --- |
+| Instructions, a step | 0.5 to 1.5 | 0.9 to 1.1 | 1.0 to 1.4 | 0.9 to 1.5 |
+| Instructions, a reply as the app writes one | 2 to 4 | 2.9 to 3.0 | 3.0 to 3.8 | 3.1 to 3.4 |
+| Instructions, a reply appended to | 3 to 6 | 4.2 to 4.4 | 4.3 to 5.5 | 4.6 to 4.7 |
+| Instructions, the load | 0 to 1 | 1.3 to 1.4 | 1.4 to 2.0 | 1.4 to 1.6 |
+| Cycles, a step | 0.5 to 1.5 | 1.2 to 1.3 | 1.2 to 2.0 | -0.2 to 0.6 |
+| Cycles, a reply as the app writes one | 2 to 4 | -0.3 to 0.5 | 1.5 to 3.5 | -0.1 to 2.1 |
+| Cycles, a reply appended to | 3 to 6 | -0.8 to -0.4 | 2.5 to 5 | 0.5 to 0.9 |
+| Cycles, the load | 0 to 1 | -0.9 to -0.6 | 0.5 to 2 | -0.6 to 0.6 |
+
+The instructions are as written, both times. The cycles are not, either time, and by the clock the replies are
+within what two processes of one build differ by (0.7 to 5 parts in 100).
+
+- **The first miss, in part: a call a look.** The search of a leaf read `Leaf::cell`, which is inlined, and W40
+  has it read `Leaf::key`, which was not, and a release build has no link-time pass: W40's binary called it from
+  fifteen places where W39's calls it from two, once a look, the key coming back through memory. Inlined
+  (`bafbe253`, the second prediction in it), the reply appended to went from 0.4 to 0.8 more cycles to 0.5 to 0.9
+  fewer. I had written the cycles as the instructions and not read the binary first.
+- **The second miss: what W40 took out cost next to no cycles.** A prefix of a few bytes compared again, and a
+  child and a summary read beside the separator, are instructions the processor ran beside what a look waits for,
+  and W40 left what it waits for: the profile below has the search of a branch held as its page at 12.0 parts in
+  100 of a reply appended to and 7.4 of one as the app writes it, more than half of it inside `memcmp`, which a
+  look calls once, through the library's stub, for a separator of a few bytes; and the halving takes a branch a
+  look that cannot be predicted. So W40 is held by its counts, as the fewest prefixes a search can order, and is
+  next to nothing in time. I should have asked of the profile what a look waits for before writing cycles from
+  instructions; the next piece's prediction is written from samples, not from instructions.
+
+**What is left, by the profiles of W40's head** (2026-12-14, on a desk; the head of this piece, which has master
+with the runs piece and W32 and W33; 38,640 samples of the step, 6,922 of a reply as the app writes one, 18,320
+of a reply appended to; parts in 100 of each, a function with all under it):
+
+| What | A step | A reply as the app writes one | A reply appended to |
+| --- | --- | --- | --- |
+| The commit, all of it | 61.3 | 54.3 | 48.0 |
+| `pwrite` | 21.5 | 14.7 | 12.1 |
+| The journal's record (`append_commit`) | 4.8 | 9.1 | 4.2 |
+| `Space::release_young` | 8.0 | 3.1 | 2.0 |
+| A page read from the file (`Store::page`) | 13.0 | 11.0 | 10.2 |
+| of which under a get, of pages the write has not loaded | 8.7 | 6.9 | 9.8 |
+| A get | 12.9 | 15.9 | 23.8 |
+| A put | 18.3 | 18.9 | 27.0 |
+| `load_given` | 8.1 | 8.5 | 4.8 |
+| The search of a branch held as its page (`Over::under`) | under 2 | 7.4 | 12.0 |
+| `memcmp`, wherever | 2.4 | 7.4 | 11.8 |
+| `memmove`, wherever | 6.8 | 8.5 | 9.8 |
+| The allocator | 8.0 | 6.8 | 6.3 |
+
+- **A look calls `memcmp`.** Of the 2,203 samples of `Over::under` in the reply appended to, 1,275 are `memcmp`
+  and its stub and 840 its own. A flush of that reply is some 7,500 acts, each going down the branches over its
+  leaf. Two
+  pieces follow from it: the first bytes of a separator compared where the look is, with no call; and a write
+  that remembers the leaf its last key was in and the keys that bound it, so that a key between them goes down
+  no branch.
+- **A get inside a write copies the pages it reads.** A page the write has not loaded is read whole out of the
+  file for a get (`Db::believed` under `get_on_page_with`): 8.7 parts of a step, 6.9 and 9.8 of the replies; of
+  it a third to a half the copy, 15 to 21 in 100 the sum, 13 to 20 the zeroing #452 takes out. A page the commit
+  before wrote has a new number, so it is not among the pages kept until it is read once. Not reading back what
+  the store wrote is W26's second part, the owner's to decide (plan.md). How many of these reads are of pages
+  the commit before wrote, and how many of pages pushed out of what is kept, is not counted yet.
+- **`release_young` is 8.0 parts of a step after the runs piece**, `Space::give` 7.6 under it.
+- **The trace's own work is in the step**: 2.6 parts are `elmdb_v2::packed`, the harness compressing a value
+  inside what is timed, on both stores' sides alike.
+
 **W29. A leaf says in its header whether every value of it is here (2026-12-13, by the kernel's writer; format 8).**
 Found in a plant at each commit's `reached`: the reply flushes walked 281,124 cells to find what lies elsewhere, and
 98.5% of them were in leaves with no value elsewhere, each walked to learn that. Bit 0 of a leaf's header byte 1 now

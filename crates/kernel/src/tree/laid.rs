@@ -441,16 +441,17 @@ impl Buffer {
     }
 
     /// How the `nth` cell's key compares with `key`.
-    fn compare(&self, nth: usize, key: &[u8]) -> Ordering {
+    fn compare(&self, nth: usize, key: &[u8], ordered: &mut u64) -> Ordering {
         let rests = |spill: &Spill| Ok::<_, Malformed>(&self.rests[&spill.hash][..]);
-        cells::order(self.leaf().prefix(), &self.cell(nth).key, key, rests).expect("a rest is held")
+        let past = cells::past(self.leaf().prefix(), key, ordered);
+        cells::order_past(&past, &self.cell(nth).key, rests).expect("a rest is held")
     }
 
     /// Where `key` is, or where it would go: as `binary_search` gives it.
-    fn find(&self, key: &[u8]) -> Result<usize, usize> {
+    fn find(&self, key: &[u8], ordered: &mut u64) -> Result<usize, usize> {
         // As a read searches a page of the store: its rests are held beside it, by the hash each spill says.
         let rests = |spill: &Spill| Ok::<_, Malformed>(&self.rests[&spill.hash][..]);
-        cells::find(&self.leaf(), key, rests).expect("its cells are cells")
+        cells::find(&self.leaf(), key, rests, ordered).expect("its cells are cells")
     }
 
     /// The change made where the buffer lies, if the prefix stands and the cells fit: a copy of the page if a mark
@@ -652,10 +653,11 @@ impl Laid {
         }
     }
 
-    /// Where `key` is, or would go: in the last buffer whose first key is not past it, or the first.
-    pub(super) fn find(&self, key: &[u8]) -> Place {
-        let buffer = self.run[1..].partition_point(|buffer| buffer.compare(0, key) != Ordering::Greater);
-        Place { buffer, at: self.run[buffer].find(key) }
+    /// Where `key` is, or would go: in the last buffer whose first key is not past it, or the first. `ordered`
+    /// counts each time the key is ordered against a buffer's prefix.
+    pub(super) fn find(&self, key: &[u8], ordered: &mut u64) -> Place {
+        let buffer = self.run[1..].partition_point(|buffer| buffer.compare(0, key, ordered) != Ordering::Greater);
+        Place { buffer, at: self.run[buffer].find(key, ordered) }
     }
 
     /// The value at a place the key is.
@@ -804,7 +806,7 @@ mod tests {
                 if !keep && !rows.is_empty() && drawn.below(8) != 0 {
                     key = rows[drawn.below(rows.len())].0.clone();
                 }
-                let place = laid.find(&key);
+                let place = laid.find(&key, &mut 0);
                 let at = rows.binary_search_by(|(have, _)| have.as_slice().cmp(&key));
                 assert_eq!(laid.index(place), at, "seed {seed}, step {step}");
                 let (mark, before) = (laid.clone(), laid.rows());
@@ -849,7 +851,7 @@ mod tests {
             assert_eq!(Rc::strong_count(&laid.run[0].page), 1, "held by nothing else");
             let before = Rc::as_ptr(&laid.run[0].page);
             let key = vec![b'k', n];
-            let place = laid.find(&key);
+            let place = laid.find(&key, &mut 0);
             laid.change(&key, place, value.as_ref()).expect("made");
             copied += usize::from(!core::ptr::eq(before, Rc::as_ptr(&laid.run[0].page)));
         }
