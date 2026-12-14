@@ -259,6 +259,52 @@ fn a_value_appended_to_is_summed_and_one_too_short_for_the_field_is_refused() {
     assert_eq!(db.sum(At::Newest, b"t", &ALL), Ok(0x0105));
 }
 
+/// A value hashed where it was put is hashed anew where it is appended to in the same write (W34): what it hashed
+/// to is of bytes it no longer is. On pages of 4 KiB a value past a cell that is appended to has a head. On pages of
+/// 16 KiB the two together still fit a cell, and are lifted by their hash all the same, being longer than
+/// [`LIFTED`]: a leaf held as its page's bytes has the first in a cell and nothing of what it hashed to, and a leaf
+/// held as rows has it as it was put, with its hash. Every way the row is lifted by the hash of all its bytes, and
+/// the commit's pages read as them.
+#[test]
+fn a_value_put_long_and_appended_to_in_the_same_write_is_hashed_as_what_it_is() {
+    for (page, by_rows) in [(4096_u32, false), (16384, false), (4096, true), (16384, true)] {
+        if by_rows && cfg!(not(debug_assertions)) {
+            continue;
+        }
+        let said = format!("on pages of {page}, by rows {by_rows}");
+        let mut db = Db::create(Sim::new(), page, WHICH).expect("an empty file takes a database");
+        #[cfg(debug_assertions)]
+        db.write_by_rows(by_rows);
+        let (first, more) = (bytes(1, LIFTED + 500), bytes(2, 300));
+        commit(&mut db, |db| {
+            assert_eq!(db.put(b"t", b"k", &first), Ok(false));
+            assert!(append(db, b"k", &more));
+        });
+        let whole = [first, more].concat();
+        assert_eq!(db.content(At::Newest), Ok(lift(b"k", &whole).to_le_bytes()), "{said}");
+        assert_eq!(db.get(At::Newest, b"t", b"k"), Ok(Some(whole)), "{said}");
+    }
+}
+
+/// A value too long for a cell is weighed as its bytes while a write has it in memory, hashed where it was put
+/// (W34) as before: a write is held to its bound by what it has, and a value is most of what it has.
+#[test]
+fn a_long_value_put_is_weighed_as_its_bytes_in_what_a_write_holds() {
+    for by_rows in [false, true] {
+        if by_rows && cfg!(not(debug_assertions)) {
+            continue;
+        }
+        let mut db = made();
+        #[cfg(debug_assertions)]
+        db.write_by_rows(by_rows);
+        db.begin().expect("no write is open");
+        assert_eq!(db.put(b"t", b"k", &bytes(3, 8 * PAGE)), Ok(false));
+        // Its eight pages and its key's byte, and the page a leaf held as bytes is laid in.
+        assert_eq!(db.held_pages(), if by_rows { 9 } else { 10 }, "by rows {by_rows}");
+        db.commit().expect("it is committed");
+    }
+}
+
 /// What an append reads of a value is held to its hash: a value whose last page or head is not what it was is not
 /// appended to, and the write is as it was. A byte changed in its first run is not read by an append, and is found by the
 /// next read of the value.

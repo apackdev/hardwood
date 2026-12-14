@@ -8,13 +8,38 @@ impl<F: File> Db<F> {
     /// Bytes too long for a cell, in pages of their own: kept with the commit's pages, and written with them where
     /// they were placed, in the call of the run they lie in (W3c).
     pub(super) fn spill(&mut self, bytes: &[u8]) -> Result<Spill, Error> {
+        self.spill_hashed(bytes, None)
+    }
+
+    /// The same, of bytes whose hash is `hash` if it was taken already: a value hashed where it was brought into
+    /// the write is not hashed again to be written (W34).
+    fn spill_hashed(&mut self, bytes: &[u8], hash: Option<Hash128>) -> Result<Spill, Error> {
         let pages = (bytes.len() as u64).div_ceil(self.store.page_size() as u64);
         let page = self.place(pages)?;
         if self.plan.counting {
             return Ok(Spill { len: bytes.len() as u64, page, hash: [0; 16], head: false });
         }
         self.out_bytes(page, bytes)?;
-        Ok(Spill { len: bytes.len() as u64, page, hash: Blake3::of(bytes), head: false })
+        Ok(Spill { len: bytes.len() as u64, page, hash: hash.unwrap_or_else(|| Blake3::of(bytes)), head: false })
+    }
+
+    /// A value in memory too long for a cell, in pages of its own ([`Db::spill`]), by the hash it was brought with if
+    /// it was brought with one.
+    fn spill_value(&mut self, value: &Value) -> Result<Spill, Error> {
+        match value {
+            Value::Hashed(bytes, hash) => self.spill_hashed(bytes, Some(*hash)),
+            Value::Here(bytes) => {
+                // Bytes lifted by their hash were hashed where they were brought. What is left to hash here is what
+                // a cell of this page's size does not hold and is lifted as it is: a page smaller than 4 KiB has such.
+                debug_assert!(
+                    bytes.len() <= LIFTED,
+                    "a value of {} bytes was not hashed where it was brought",
+                    bytes.len()
+                );
+                self.spill(bytes)
+            }
+            Value::There(_) | Value::Grown(_) => unreachable!("it is not bytes in memory"),
+        }
     }
 
     /// Keep bytes that lie in pages of their own from `first` on as pages of the commit being made, the last padded
@@ -330,10 +355,7 @@ impl<F: File> Db<F> {
                     self.reached_laid += 1;
                     let rows: Vec<Value> = laid.rows().into_iter().map(|(_, value)| value).collect();
                     let lying = |values: &[Value]| -> alloc::string::String {
-                        alloc::format!(
-                            "{:?}",
-                            values.iter().filter(|value| !matches!(value, Value::Here(_))).collect::<Vec<_>>()
-                        )
+                        alloc::format!("{:?}", values.iter().filter(|value| value.here().is_none()).collect::<Vec<_>>())
                     };
                     assert_eq!(lying(&elsewhere), lying(&rows), "a leaf's values that lie elsewhere are its rows'");
                 }
@@ -420,7 +442,7 @@ impl<F: File> Db<F> {
     /// A value a write's trees reach: as it lies, if it lies in pages of its own, or as it was appended to.
     fn reach_value(&mut self, value: &Value, had: &mut Had, live: &mut BTreeSet<u64>) -> Result<(), Error> {
         match value {
-            Value::Here(_) => {}
+            Value::Here(_) | Value::Hashed(..) => {}
             // A head the write did not spill is of a commit before, and so is every run it lists: none of them is the
             // write's to keep, and the head is not read for them.
             Value::There(spill) if spill.head && !had.spilled.contains(&spill.page.get()) => {
@@ -687,9 +709,11 @@ impl<F: File> Db<F> {
                 for (key, value) in &rows[from..to] {
                     self.key_part_keeping(key, prefix, limits, kept)?;
                     match value {
-                        Value::Here(bytes) if bytes.len() > limits.value => _ = self.spill(bytes)?,
+                        Value::Here(bytes) | Value::Hashed(bytes, _) if bytes.len() > limits.value => {
+                            _ = self.spill_value(value)?;
+                        }
                         Value::Grown(grown) => _ = self.write_grown(grown, seq)?,
-                        Value::Here(_) | Value::There(_) => {}
+                        Value::Here(_) | Value::Hashed(..) | Value::There(_) => {}
                     }
                 }
                 written.push((separator, Self::counted(self.place(1)?, seq)));
@@ -708,8 +732,10 @@ impl<F: File> Db<F> {
                 for (key, value) in &rows[from..to] {
                     let key_part = self.key_part_keeping(key, prefix, limits, kept)?;
                     let value_part = match value {
-                        Value::Here(bytes) if bytes.len() <= limits.value => Part::whole(bytes),
-                        Value::Here(bytes) => Part { here: &[], rest: Some(self.spill(bytes)?) },
+                        Value::Here(bytes) | Value::Hashed(bytes, _) if bytes.len() <= limits.value => {
+                            Part::whole(bytes)
+                        }
+                        Value::Here(_) | Value::Hashed(..) => Part { here: &[], rest: Some(self.spill_value(value)?) },
                         // It stays where it lies.
                         Value::There(spill) => Part { here: &[], rest: Some(*spill) },
                         Value::Grown(grown) => Part { here: &[], rest: Some(self.write_grown(grown, seq)?) },
@@ -811,7 +837,7 @@ impl<F: File> Db<F> {
             }
             let spill = match value {
                 None => continue,
-                Some(Value::Here(bytes)) => self.spill(bytes)?,
+                Some(value @ (Value::Here(_) | Value::Hashed(..))) => self.spill_value(value)?,
                 Some(Value::Grown(grown)) => self.write_grown(grown, seq)?,
                 Some(Value::There(_)) => unreachable!("a value that lies elsewhere has its place"),
             };

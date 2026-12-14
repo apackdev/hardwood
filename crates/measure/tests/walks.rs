@@ -219,9 +219,12 @@ fn a_walk_of_more_leaves_than_are_kept_asks_the_allocator_for_no_page() {
         asked
     };
     db.read(|snap| {
-        // Every leaf read whole once, summed and held: a page asked for each, some four hundred.
+        // Every leaf read whole once, summed and held: a page asked for each until a reader keeps as many as it
+        // keeps, two hundred and fifty-six, and none after, where each leaf read takes the room of the one it
+        // pushes out (W37). So the walk is of leaves not held, and asks for fewer pages than it reads leaves, of
+        // which there are more than three hundred: it asked for one each.
         let first = walk(snap, false);
-        assert!(first > 300, "{first} asks by the walk that first reads {WIDE} rows' leaves");
+        assert!((257..=300).contains(&first), "{first} asks by the walk that first reads {WIDE} rows' leaves");
         // The bytes a leaf is read into are asked for once, by the first walk that reads one so, and the branches
         // the first walk's leaves pushed out of what is kept are read again, a page each.
         let second = walk(snap, false);

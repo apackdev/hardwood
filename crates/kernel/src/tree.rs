@@ -349,6 +349,11 @@ fn lift_hashed(key: &[u8], value: &Hash128) -> u128 {
 #[derive(Clone, Debug)]
 enum Value {
     Here(Shared),
+    /// Bytes in memory that are longer than [`LIFTED`], and what they hash to: hashed once, where they were brought
+    /// into the write ([`Value::brought`]). Their row is lifted by it, and the commit that writes them in pages of
+    /// their own says it of them; neither hashes them again (W34). Bytes are never changed where they are held, and
+    /// what is made of them and more bytes is hashed anew.
+    Hashed(Shared, Hash128),
     There(Spill),
     Grown(Rc<Grown>),
 }
@@ -410,10 +415,29 @@ impl Grown {
 type Row = (Bytes, Value);
 
 impl Value {
+    /// Bytes brought into a write, to be a row's value: with what they hash to, taken here and once, if they are
+    /// longer than [`LIFTED`].
+    fn brought(bytes: Shared) -> Value {
+        if bytes.len() > LIFTED {
+            let hash = Blake3::of(&bytes);
+            Value::Hashed(bytes, hash)
+        } else {
+            Value::Here(bytes)
+        }
+    }
+
+    /// Its bytes, if they are in memory whole.
+    fn here(&self) -> Option<&Shared> {
+        match self {
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Some(bytes),
+            Value::There(_) | Value::Grown(_) => None,
+        }
+    }
+
     /// How many bytes of a cell it takes.
     fn in_cell(&self, limits: Limits) -> usize {
-        match self {
-            Value::Here(bytes) if bytes.len() <= limits.value => bytes.len(),
+        match self.here() {
+            Some(bytes) if bytes.len() <= limits.value => bytes.len(),
             _ => Spill::BYTES,
         }
     }
@@ -421,7 +445,7 @@ impl Value {
     /// How many bytes it is.
     fn len(&self) -> u64 {
         match self {
-            Value::Here(bytes) => bytes.len() as u64,
+            Value::Here(bytes) | Value::Hashed(bytes, _) => bytes.len() as u64,
             Value::There(spill) => spill.len,
             Value::Grown(grown) => grown.len,
         }
@@ -430,7 +454,7 @@ impl Value {
     /// How many bytes of it are in memory.
     fn in_memory(&self) -> usize {
         match self {
-            Value::Here(bytes) => bytes.len(),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => bytes.len(),
             Value::There(_) => Spill::BYTES,
             Value::Grown(grown) => Spill::BYTES + grown.tail.len() + grown.kept.len() * 12,
         }
@@ -440,6 +464,7 @@ impl Value {
     fn lift(&self, key: &[u8]) -> u128 {
         match self {
             Value::Here(bytes) => lift(key, bytes),
+            Value::Hashed(_, hash) => lift_hashed(key, hash),
             Value::There(spill) => lift_hashed(key, &spill.hash),
             Value::Grown(grown) => lift_hashed(key, &grown.hash),
         }
@@ -1034,8 +1059,13 @@ pub struct Db<F: File> {
     tracking: Option<Ranges>,
     /// Whether a write was abandoned and no commit has been followed since.
     abandoned: bool,
-    /// How many bytes have been brought into memory, put or read there, since what a write has was last counted.
+    /// How many bytes have been brought into the memory of the write that is open, put or read or made there, since
+    /// what it has was last counted ([`Db::held_pages`]), or since it began: no less than what it has grown by.
     brought: usize,
+    /// How many pages the write that is open had in memory when it was last counted, none when it began; or nothing,
+    /// if it has since been given what it had at a mark, which is not what was counted. With `brought` it is what
+    /// the write can have at the most, and a write that cannot be past its bound is not counted to see (W36).
+    weighed: Option<usize>,
     /// Whether a sync of what a load inside a write filled failed, and no one has been told ([`Db::sync_failed`]).
     sync_failed: bool,
     /// What the count of a commit's pages from its cuts was held to: [`Wholes`].
@@ -1085,6 +1115,9 @@ pub struct Db<F: File> {
     /// How many extents its commits put in the queue as they read what was dropped whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     walked: u64,
+    /// How many times a write has been weighed against its bound, by a walk of all it has: [`Db::weighings`].
+    #[cfg(debug_assertions)]
+    weighings: u64,
     /// Whether a write holds a leaf it changes as rows: [`Db::write_by_rows`].
     #[cfg(debug_assertions)]
     by_rows: bool,
@@ -1253,7 +1286,7 @@ fn in_memory(node: &Node, page: usize) -> usize {
 /// page of each that lies in them, or its head, and every page of the runs one appended to keeps.
 fn value_held(value: &Value, held: &mut BTreeSet<u64>) {
     match value {
-        Value::Here(_) => {}
+        Value::Here(_) | Value::Hashed(..) => {}
         Value::There(rest) => drop(held.insert(rest.page.get())),
         Value::Grown(grown) => {
             held.extend(grown.kept.iter().flat_map(|run| run.page.get()..run.page.get() + run.pages))
@@ -1517,6 +1550,7 @@ impl<F: File> Db<F> {
             tracking: None,
             abandoned: false,
             brought: 0,
+            weighed: None,
             sync_failed: false,
             #[cfg(debug_assertions)]
             wholes: Wholes { on: true, compared: 0, skipped: 0 },
@@ -1544,6 +1578,8 @@ impl<F: File> Db<F> {
             begun_again: 0,
             #[cfg(debug_assertions)]
             walked: 0,
+            #[cfg(debug_assertions)]
+            weighings: 0,
             #[cfg(debug_assertions)]
             by_rows: false,
             #[cfg(debug_assertions)]
@@ -1703,6 +1739,15 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn rows_lifted(&self) -> u64 {
         self.lifted
+    }
+
+    /// How many times a write of its has been weighed against its bound, which is a walk of everything the write
+    /// has in memory: for a count that a write is weighed only when what it has could be past the bound (W36).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn weighings(&self) -> u64 {
+        self.weighings
     }
 
     /// Whether a write holds leaves it changes as rows.
@@ -1913,6 +1958,8 @@ impl<F: File> Db<F> {
         // What an abandoned write left of the space may have given out pages the newest commit reaches.
         assert!(!self.abandoned, "a commit is followed after a write is abandoned and before one is begun");
         self.noted_building.clear();
+        // A write that begins has nothing in memory, whatever was brought into the one before it or its commit.
+        (self.brought, self.weighed) = (0, Some(0));
         self.write = Some(Write {
             seq,
             trees: BTreeMap::new(),
@@ -3659,7 +3706,7 @@ mod tests {
                     });
                     // `PREFIX` and what is not room: what is written.
                     let took = SIZE - writer.room();
-                    let rows = rows.into_iter().map(|(key, value)| (key, Value::Here(value.into()))).collect();
+                    let rows = rows.into_iter().map(|(key, value)| (key, Value::brought(value.into()))).collect();
                     let node = Node::Leaf(Rc::new(rows), Read::default());
                     match whole {
                         true => assert_eq!(weight(&node, SIZE, 0), took, "{shared} shared, {long}, {count} rows"),

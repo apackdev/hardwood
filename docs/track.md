@@ -1367,6 +1367,52 @@ What the count does not say: that the bytes are where the time is. LMDB at 16 Ki
 and its path, more bytes than this. The floor's count of the same row has the door turning pages into rows and
 calling for pages several times a page written, which W5 and W6 began on.
 
+### W34. A long value is hashed once
+
+**2026-12-13, by the measurer.** Found in the profile of a paired side's load, some twenty minutes of one core on
+an M1 Pro: BLAKE3 is 43 parts in 100 of it (1,725 of 4,022 samples), in three places a third each. A value too long
+for a cell was hashed where it is put, for its row's part of the content hash (`lift`, 595 samples); again where
+the commit writes its pages, to say its hash in its cell (`Db::spill`, 590); and whole each time it is read back
+(`Db::spilled`, 564). The kernel's BLAKE3 reads 600 to 780 MB/s on that processor, and a compression function
+that reads its words by a table and moves none read the same, so what there is to have is in hashing fewer bytes.
+
+**The piece** is the second of the three. A value longer than `LIFTED` is hashed where a put, a load or an append
+that still fits a cell brings its bytes into the write, and held with what it hashed to (`Value::Hashed`): its row
+is lifted by that hash, and the commit says it of the pages it writes. A value is the 40 bytes it was, a row 64
+and a node 112, measured both ways. What is made of a value and more bytes is hashed anew, and a leaf held as its
+page's bytes keeps nothing of a hash for a value in a cell.
+
+**Written before it** (`6c20c8c`, a count case failing): the blocks the hash's compression function is given,
+counted by a build with checks in a program of one test (`crates/kernel/tests/hashed.rs`). A put of a long value
+and its commit hash it 5 times in a build with checks and 3 in a release build (the put, the commit's spill, the
+journal's chain over the record that holds it, and two checks that lift every row); 2 after, in both. The load's
+processor time 14.7 parts in 100 shorter, give or take 2, and the hash's share of it from 42.9 to 34. The three
+rows with nothing synced: no change, within 1 part each.
+
+**Read:**
+
+- The count: 2. "1360 blocks more for 16384 bytes more, which hashed once is 272" before.
+- The load, two sides of the paired measure loading the same trace at once, one of master with W32 and W33 and one
+  of that with this: 1,217.01 s of a processor to 1,046.61 s, **14.0 parts in 100 shorter**; 1,447 s to 1,255 s by
+  the clock, 13.3. Within what was written. The hash's share was not profiled again.
+- The rows are not read. They were timed in the same run, the step's row in eleven seconds of it, while hand
+  mutants of another piece were compiling on the machine: the step read 2.4 parts longer by pairs, by quarters
+  of those seconds 0.9, 0.9, 3.3 and 2.1, and the two replies 0.7 and 1.9 shorter. They are read again with
+  nothing of the measurer's beside them, and until then nothing is said of them.
+
+**Mutants, twelve by hand, all failing a case:** the commit hashing what it writes whatever it was given; a put
+bringing its value unhashed, and a load; hashed from its length and not past it; never hashed where it is
+brought; the row lifted by hashing its bytes again; hashed of all but its first byte; the commit saying no hash;
+what it hashed to carried over an append that still fits a cell; one hashed never too long for a cell, and taking
+a cell whatever its length; one hashed weighed as no bytes in what a write holds. Two lived until a case was
+written for each (`appends.rs`): the hash carried over an append, which only a leaf held as rows on pages of 16
+KiB can show, a leaf held as bytes having such a value in a cell with nothing of its hash; and the weight.
+
+**What is left of a long value's hashing:** the read back, a third of the load's, where a value read is to be
+believed as kept bytes by its first page, its length and its hash, as a page is by its sum, which is a design
+note and a claim before it is a piece; and the journal's chain over a record that holds the value, the second of
+the two hashings a put still has.
+
 ### W13. A put copies its value once
 
 Writer: the kernel's. Bookkeeping: what is written to the file and to the journal is byte for byte as before,
@@ -2598,6 +2644,77 @@ In the order, both went ahead of W13 and W14 for the reply rows: W16 was 14.8% a
 before it is code; W15 was 12% and code alone, so it was built first. W16's two pieces are read since and
 neither is built: its place in the order is the kernel's writer's to write again.
 
+### W35 and W36. A leaf laid in memory is not summed, and a write is weighed only when it could be past its bound
+
+**2026-12-13, by the measurer.** Two small pieces from the profiles of the three rows with nothing synced, in one
+pull request, each with its case written first and seen to fail.
+
+**W35.** `Buffer::lay_keeping` sealed the page it lays with the format's sum by tables, some 2 µs of a 4 KiB page:
+38 of a step's 9,466 samples. A commit writes a copy of the page under its own stamp and sums that by the
+system's, and a change made where the page lies leaves the first sum stale, so nothing read it. The page's header
+is written and no sum is taken. **Written before it:** a unit test that a page laid in memory says no sum, failing
+with one; a step 0.4 parts in 100 shorter and a reply as the app writes one 0.1, which no timing will tell from
+none. **Read:** the test holds. The mutant is the line as it was.
+
+**W36.** To hold a write to its bound it is weighed: a walk of everything it has in memory. It was weighed each
+time an eighth of the bound had been brought in since the time before, by a count of what was brought that was
+the store's and not the write's. So a write far under its bound was walked again and again, and a write that
+began was walked for what the writes before it and their commits had brought. The walk is 2.2 parts in 100 of a
+reply as the app writes one (389 of 17,971 samples) and 1.8 of a reply appended to (338 of 18,619), nearly all of
+it in the flushes that fold; a step never brings an eighth of the bound and has none.
+
+- What a write has is no more than it had when it was last weighed and what has been brought since. While those
+  two do not come to more than the bound it is not past it, and is not walked.
+- A write that begins has nothing. One gone back to a mark has what it had at the mark, and is weighed at its next
+  look. A spill made leaves its trees as pages, and it is weighed again there, a step for each tree.
+- That holds only if every byte a write comes to have in memory is counted where it is brought, and five places
+  were not: a leaf made for a tree that has none, a way down made under a branch everything was cut out of, a leaf
+  held as bytes turned into rows by a change and by a cut (whole keys, where a page has what they share once), and
+  a row of a leaf held as rows whose value is more in memory than it was.
+- A build with checks walks wherever a walk is left out, and stops a write that has more than it was last weighed
+  at and has brought since: as often as every build walked before.
+
+**Written before it** (`890b783`, three cases failing over a tree of 20,000 rows and a bound of 64 pages,
+`crates/kernel/tests/weighed.rs`, by `Db::weighings`): twenty writes of ten pages after one that was weighed are
+not weighed at all; a write of a hundred leaves is first weighed with 56 pages in memory or more, where it was at
+its first put with none; two hundred leaves are weighed 6 times at the most where it was 25; forty leaves never,
+where it was 8. A reply as the app writes one 2.2 parts in 100 shorter and a reply appended to 1.8, give or take
+0.7 each, if no flush brings more than the bound; a step no change.
+
+**Read:** the three cases hold: two hundred leaves are weighed 5 times, first with 62 pages in memory, and the
+write has 70 at the most under a bound of 64.
+
+**Read in cycles and instructions, the two pieces together** (2026-12-14: five builds loaded at once and timed
+by turns, each block kept with the instructions retired and the cycles its side ran; these two against the build
+before them, which has W32, W33 and W34; the run is described under W32 and W33):
+
+| Row | Read of | Before, median | With W35 and W36 | Time shorter by, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 702.9 µs | 704.8 µs | Not told from none: 0.5 longer by pairs, give or take 0.5 | None, within 0.1 | 0.5 | 0.4 shorter, by W35 alone |
+| A reply as the app writes one | 50 replies a side | 444.92 ms | 434.39 ms | 2.4 by the medians; 1.7 block against block | 1.2 | 1.4 | 2.2, give or take 0.7 |
+| A reply appended to | 20 replies a side | 7.990 s | 7.799 s | 2.4 by the medians; 1.5 by pairs, give or take 0.5 | 1.2 | 1.7 | 1.8, give or take 0.7 |
+| The load | Once a side | 1,289 s | 1,279 s | Five loading at once | 0.4 | 0.7 | Not written |
+
+- **Within what was written, as far as one process of each build can say.** Processes of one program differ by
+  half a part to a part in cycles on a row (three of each, at the small shape, read after this run), so 1.4
+  where 1.5 to 2.9 was written is not a miss that can be read, and 1.7 is inside its range.
+- **The step is the sum a laid leaf no longer takes**, half a part in cycles where 0.4 was written; a step is
+  never weighed, before or after.
+
+**Found on the way: the bound was not held.** Three of the five cases written for the places that were not
+counted fail on master too, which weighed at every eighth of what was counted and so never saw what was not. Two
+hundred trees made in one write, a row each, are 200 pages in memory under a bound of 64, and the write never
+spills. A hundred trees cut empty by a range and put into come to 79 pages, where 75 is the most the bound, its
+eighth and one operation allow. Forty values in pages of their own appended to in a leaf held as rows never spill
+under a bound of 8.
+
+**Mutants, fifteen by hand, all failing a case of `weighed`:** a write beginning with what was brought before it,
+and with the weight of the one before it; what was brought since left out of what it could have; weighed at every
+eighth whatever it could have, and never; a spill made leaving the weight it had before; its weight forgotten
+once it is weighed, and weighed as having nothing; what was brought kept over a weighing; gone back to a mark
+keeping its weight; and each of the five places not brought. The way down lived until its case cut by a range
+from the key of no bytes: a range with no bounds takes the root away and makes no way down.
+
 ### W14. A branch written again gathers its children once
 
 A finding for the kernel's writer. `Builder::write_below` builds `below` with no capacity and extends it a child
@@ -2727,6 +2844,75 @@ of a point read on this format, with the pages above the leaf kept and the leaf 
 | R8 | A scan, a count, a rank and a write's reads walk pages in their bytes | A scan from 18 ms toward 7.5 ms |
 | R9 | A scan that allocates nothing for a row | A scan toward 2 to 3 ms |
 | R10 | The whole program optimised together | Read after the rest; nothing on the door as it stands |
+
+### W37. A leaf a write changes is copied into memory once, and a page read takes the room of one let go of
+
+**2026-12-14, by the measurer.** Two changes to what reading a page into memory costs beside the copy of it, from
+the profiles of the three rows with nothing synced. In a reply as the app writes one, reading pages is 8.6 parts
+in 100 (1,542 of 17,971 samples): the sum 3.1, the copy out of the file 2.1, and filling the page's room with
+zeros before the copy 1.4. Under a leaf's first change is a second copy of the page, at most 0.8 (147 samples).
+
+- **A leaf the open write reads to change is the write's from there.** The page was shared with what the reader
+  keeps, so the write's first change of it copied all of it (`Rc::make_mut` under `Laid::change`): a room asked
+  for and 4 KiB copied, for every leaf a write changes. What is kept now lets go of the page as the write takes
+  it (`Db::taken_out`), and the change is made where the page lies. The page is one the commit stops using, so
+  what was kept of it was read by nothing after: it held one of the 256 places a leaf has until it was pushed out.
+- **Not for a commit's own build.** A commit loads the catalog's leaf once to count its pages and once to write
+  them, and the second finds it kept. Taken out there, the leaf was copied out of the file once more a commit:
+  four cases of `counted.rs` refused that in a trial, and it is taken out only while a write is open.
+- **A page read takes the room of the last page let go of.** A page pushed out of what is kept, replaced in it or
+  forgotten, that nothing else holds, leaves its room to the next page read (`Kept::room`): no room is asked for
+  and none is filled with zeros. The copy out of the file writes all of it or fails
+  ([`File::copy_out`](../crates/kernel/src/system.rs)), and a read that fails drops the room. Where none was let
+  go of, or it is of another size, room is asked for and filled as before. A build with checks fills the room
+  given on with a byte no page is made of.
+- **What it costs.** A reader of an earlier commit that reads the leaf again while the write is open copies it
+  from the file, without summing it, where it found it kept. And a build with checks copies each leaf a write
+  read to change once more: its check of what the write noted of a page against what the page names (W6) read
+  what was kept.
+
+**Written before it** (`ac36cb33`, by a count of how often the allocator is asked for a page's room,
+`crates/sys/tests/counted.rs`): five hundred leaves got and then put to in one write ask for 500 to 540 rooms,
+where they asked for 1,011; six hundred leaves read whole with 256 kept ask for 257 to 280, where they asked for
+550. Cycles: a reply as the app writes one 1 to 2.5 parts in 100 fewer, a step 0.3 to 1; and, in `c10a571c`
+before the run, a reply appended to 1.5 to 3 fewer, and instructions 0.3 to 1 part fewer for each reply and 0.1
+to 0.5 for a step. Time: not told from none on one machine.
+
+**Read:** 510 rooms and 266, in both builds. Five hundred leaves a write is the first to read, put to with no get
+before: 500 to 540 as well.
+
+**Read in cycles and instructions** (2026-12-14: five builds loaded at once and timed by turns, each block kept
+with the instructions retired and the cycles its side ran; this piece against the build before it, which has W32
+to W36; the run is described under W32 and W33):
+
+| Row | Read of | Before, median | With W37 | Time shorter by, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 704.8 µs | 696.5 µs | Not told from none: 1.2 by the medians, 0.7 longer by pairs | 0.7 | 1.5 | Instructions 0.1 to 0.5; cycles 0.3 to 1 |
+| A reply as the app writes one | 50 replies a side | 434.39 ms | 424.78 ms | 2.2 by the medians; 2.5 block against block | 1.0 | 2.7 | Instructions 0.3 to 1; cycles 1 to 2.5 |
+| A reply appended to | 20 replies a side | 7.799 s | 7.569 s | 3.0 by the medians; 3.2 by pairs, give or take 0.3 | 1.25 | 2.7 | Instructions 0.3 to 1; cycles 1.5 to 3 |
+| The load | Once a side | 1,279 s | 1,263 s | Five loading at once | 0.4 | 1.3 | Cycles 0.5 to 2 |
+
+- **The cycles are as written, at the top of it or a little over.** One process of each build was read, and
+  processes of one program differ by half a part to a part in cycles on a row (three of each, at the small shape,
+  read after this run): so 2.7 parts is read, and 2.5 against 2.7 is not.
+- **Where the prediction missed: instructions, more than written.** 1.0 to 1.25 parts fewer on the replies where
+  0.3 to 1 was written, and 0.7 on a step where 0.1 to 0.5 was. What was weighed was the copy and the filling
+  with zeros, which are few instructions for their cycles. What was not weighed is the asking: a room not asked
+  for is a call into the allocator and a call to give it back that are not made, some hundreds of instructions a
+  page, 500 leaves a large write.
+
+**What is held as it is today moved with it,** each downward, in `counted.rs`: a reply flush asks for some 12,000
+bytes fewer and one that folds some 30,000, three rooms and seven; a large value put whole for a room or two
+fewer; a commit that writes every leaf for a room fewer a leaf, 1,363 to 1,378 asks where it was 1,415 to 1,445.
+The pages copied out of the file are as they were in a build without checks: 9 a reply flush, 12 where it folds,
+3 for a large value put. In a build with checks they are 12, 18 and 4, for the check above.
+
+**Mutants, thirteen by hand, all failing a case:** a page another still holds given on, and none given on; a page
+pushed out, one replaced and one forgotten each not let go of; room of another size given, room never given, and
+room given and kept to give again (`store::room`, a unit test of the room by where it lies); a leaf taken out for
+a commit's build too, never taken out, taken out only where no write is open, and each of the two places a write
+takes one out left out (`counted.rs`: the second place is reached only by a leaf the write is the first to read,
+which is why that case is there).
 
 ### R1. A process's readers share one open store
 
@@ -3673,6 +3859,45 @@ LMDB's own way to read sorted keys, on both.
 copied a leaf; R16's bytes would take that away for a reader that holds its commit. A branch is searched for
 each run's first key from its first entry. `cost.keys-in-one-descent` is declared and its check is its
 reviewer's.
+
+## Telling one build from another in time
+
+By the measurer, 2026-12-13. A count says what a piece took away. Whether a write is faster for it is a reading in
+time, and three ways of taking one on a hosted runner were tried before one could be read.
+
+**Whole rows in turns: not a reading.** Run 49102882241 ran the rows build after build, the same build more than
+once. The same binary read 9 to 65 in a hundred apart between its own turns, and three of the six predictions
+written for it missed. So W13, W27 and W28 are held by their counts, and their records' "in time: not read" stands:
+nothing of that run says they are faster or slower.
+
+**Pairs, one side loaded after the other: caught by its floor.** `hardwood-measure paired` (#444) has each thing of
+a row done by one build and then the other and reads the median of the ratios, and reads a build against itself
+first, the floor. Its first run, 49123053040, read a build against itself at a median of 0.4644 on the step, the
+halves 0.3991 and 0.5317, 549 of 960 pairs beyond 2 or a half, a pair saying 0.238 of the next. **Why:** the first
+side was loaded and warmed and then lay idle some thirty minutes while the second loaded, and the system had taken
+its pages back. **Written and missed:** five minutes a pair of sides was written; it was 62, nearly all of it
+loading, and the run was stopped at 180 minutes with one row done. Nothing of it is read.
+
+**Four sides at once.** Every side loads at the same time and a round of the row's things is done by all and not
+kept before any pair is. A second design, three sides of the build read from and one of the other, was not run: the
+reviewer found that the one build's program is then in three processes and the other's in one, which a build
+against itself cannot see. As it stands: two sides of each build in a ring, a1 a2 b2 b1; a thing is done along
+the ring from one of the four, either way round; the three pairs that ran one straight after the other are kept.
+Of eight things each of the four pairs is kept six times, three with either side first. Each build's two sides are
+a floor, and each of one build's with one of the other's is read.
+
+**What is read as another build.** A floor passes its gate where its median is within three errors of one, each half
+within three of a half's, and its orders within three errors of their difference of each other; the error of a
+median of n pairs is 1.2533 s / sqrt(n), s the spread written, 0.15, or by blocks of 20 where a pair says over
+0.2 of the next. The other build is read past a floor only where the medians differ by more than three errors of
+their difference, each reading's error by its own spread or the one written, whichever is wider. **A verdict that
+was no test, found by the reviewer:** the first rule read a build as another where its median lay outside the
+floor's median and halves. A build that is the same build lies outside those three 61 times in a hundred, and
+outside two floors' six 30 times. By the rule as it stands the same build is read as another 3 times in a
+thousand. At 960 pairs a floor and 1,920 read, a build is told from another past 2.2 in a hundred.
+
+**What it cannot see** is said at the head of `crates/measure/src/bin/hardwood-measure/paired.rs`: each side's
+files are its own, and a pair's place in the line of four is balanced and not read.
 
 ## The step's budget
 
