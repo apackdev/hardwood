@@ -1011,8 +1011,13 @@ pub struct Db<F: File> {
     tracking: Option<Ranges>,
     /// Whether a write was abandoned and no commit has been followed since.
     abandoned: bool,
-    /// How many bytes have been brought into memory, put or read there, since what a write has was last counted.
+    /// How many bytes have been brought into the memory of the write that is open, put or read or made there, since
+    /// what it has was last counted ([`Db::held_pages`]), or since it began: no less than what it has grown by.
     brought: usize,
+    /// How many pages the write that is open had in memory when it was last counted, none when it began; or nothing,
+    /// if it has since been given what it had at a mark, which is not what was counted. With `brought` it is what
+    /// the write can have at the most, and a write that cannot be past its bound is not counted to see (W36).
+    weighed: Option<usize>,
     /// Whether a sync of what a load inside a write filled failed, and no one has been told ([`Db::sync_failed`]).
     sync_failed: bool,
     /// What the count of a commit's pages from its cuts was held to: [`Wholes`].
@@ -1464,6 +1469,7 @@ impl<F: File> Db<F> {
             tracking: None,
             abandoned: false,
             brought: 0,
+            weighed: None,
             sync_failed: false,
             #[cfg(debug_assertions)]
             wholes: Wholes { on: true, compared: 0, skipped: 0 },
@@ -1834,6 +1840,8 @@ impl<F: File> Db<F> {
         // What an abandoned write left of the space may have given out pages the newest commit reaches.
         assert!(!self.abandoned, "a commit is followed after a write is abandoned and before one is begun");
         self.noted_building.clear();
+        // A write that begins has nothing in memory, whatever was brought into the one before it or its commit.
+        (self.brought, self.weighed) = (0, Some(0));
         self.write = Some(Write {
             seq,
             trees: BTreeMap::new(),
