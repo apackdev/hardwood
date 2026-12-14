@@ -862,6 +862,42 @@ fn a_branch_copied_after_a_savepoint_asks_for_no_numbers_of_its_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A scan inside a write, over a leaf the write has changed, is given each row where it lies (W45). Such a leaf is
+/// held as its bytes, and a scan turned all of it into rows to give the few its range has: a key put together and a
+/// value copied for every row of the leaf, each in room asked for, at every scan.
+///
+/// Forty rows put, one in a leaf, and then the three rows from each read by a scan that copies nothing out: counted
+/// are the asks of the forty scans, and the bytes they ask for.
+#[test]
+fn a_scan_of_a_leaf_a_write_has_changed_asks_for_no_row_of_it() {
+    use std::ops::Bound::{Excluded, Included};
+    let (dir, mut hold) = twenty_thousand("counted-walked-where-it-lies");
+    let ranges: Vec<_> = (0..20_000).step_by(500).map(|n| (Included(key(n)), Excluded(key(n + 3)))).collect();
+    let (asked, given) = hold
+        .transact(|db| {
+            (0..20_000).step_by(500).try_for_each(|n| db.put(b"t", &key(n), &[1; 100]).map(|_| ()))?;
+            let (was, mut given) = (asks(), (0, 0));
+            for range in &ranges {
+                for backward in [false, true] {
+                    db.scan_with(At::Writing, b"t", range, backward, &mut |_, value| {
+                        given = (given.0 + 1, given.1 + value.len());
+                        true
+                    })?;
+                }
+            }
+            let now = asks();
+            Ok(((now.0 - was.0, now.1 - was.1), given))
+        })
+        .expect("it is committed")
+        .1;
+    assert_eq!(given, (240, 24_000), "three rows a scan, each a hundred bytes");
+    // As it is, every row of the leaf, some forty, its key and its value, at every scan: 6,256 asks, of 759,840
+    // bytes in a build with checks and 759,200 in one without. Written before the change: nothing but the room a key is put together in, which the
+    // first scan asks for and the rest are lent: one ask or none, of under 4,096 bytes.
+    assert!(asked.0 <= 1 && asked.1 < 4_096, "{asked:?} asked for, by eighty scans of three rows");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A run of pages is written from where its pages lie (W43). A commit asked for room as long as each run of pages
 /// it wrote, copied every page of the run there and wrote that: a third copy of each page in memory, and an ask
 /// as long as the run.
