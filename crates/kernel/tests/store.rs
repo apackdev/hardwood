@@ -1089,6 +1089,50 @@ fn a_page_written_over_by_a_run_from_where_it_lies_is_summed_again_however_it_wa
     }
 }
 
+/// A file lent is asked for parts as the file itself is (W43): a store over `&mut F` writes a run from where its pages
+/// lie by the file's own call, and not by the one a file with none has, which joins them.
+#[test]
+fn a_file_lent_writes_parts_by_the_file_s_own_call() {
+    /// A file that counts the parts it was given apart, and the writes it was given joined.
+    struct Apart(Sim, Vec<usize>, usize);
+    impl File for Apart {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn copy_out(&self, at: u64, into: &mut [u8]) -> Result<(), Fault> {
+            self.0.copy_out(at, into)
+        }
+        fn write(&mut self, at: u64, bytes: &[u8]) -> Result<(), Fault> {
+            self.2 += 1;
+            self.0.write(at, bytes)
+        }
+        fn write_parts(&mut self, at: u64, parts: &[&[u8]]) -> Result<(), Fault> {
+            self.1.push(parts.len());
+            self.0.write(at, &parts.concat())
+        }
+        fn grow(&mut self, len: u64) -> Result<(), Fault> {
+            self.0.grow(len)
+        }
+        fn punch(&mut self, at: u64, len: u64) -> Result<(), Fault> {
+            self.0.punch(at, len)
+        }
+        fn cut(&mut self, len: u64) -> Result<(), Fault> {
+            self.0.cut(len)
+        }
+        fn sync(&mut self) -> Result<(), Fault> {
+            self.0.sync()
+        }
+    }
+    let mut file = Apart(Sim::new(), Vec::new(), 0);
+    let mut store = Store::create(&mut file, PAGE as u32, WHICH).expect("a file of nothing takes a database");
+    store.take(3).expect("there is room");
+    let pages: Vec<Vec<u8>> = (1..4).map(|page| leaf(page, Seq::new(1, 2))).collect();
+    let run: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
+    store.write_run(number(1), &run).expect("they were given out");
+    drop(store);
+    assert_eq!((&file.1[..], file.2), (&[3][..], 1), "three parts apart, and the header's one write joined");
+}
+
 /// A run written from where it lies past the end of the file grows the file for it, a chunk, as a page written
 /// there does (W43): a commit gives out pages past the file's end and the write of them makes the file hold them.
 #[test]
