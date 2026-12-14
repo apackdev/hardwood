@@ -1815,6 +1815,68 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
 
+**W42. Four pieces of a few lines, from the profile of W41: runs of one length ordered with nothing called, a
+separator read alone by a commit and by a fence, and a put's tree taken from under its name where it is
+(2026-12-14, by the measurer; one pull request, each piece with its own check).**
+
+- **Two runs of bytes of one length are ordered eight at a time** (`cells::order_alike`): as numbers, the first
+  two that differ deciding, with nothing called for the first thirty-two bytes and the library's compare past
+  them. It is what sets a key against a page's prefix (`cells::past`), a cell against what is left of a key
+  (`cells::order_past`), a key against what a branch's separators share (`Over::under`) and a fence against its
+  page (`Over::fenced_by`). Held to the order of the bytes over every pair of runs of up to four bytes of three
+  values and, in runs of every length up to forty-four, every place one byte can differ, by one and by the most
+  a byte can: 13,000 orderings and more.
+- **What a commit reads of a branch held as its page is the separator alone** (`Over::separators_read`,
+  `Over::separator_read`, by `Branch::key`): each read the child's whole entry, what it says of its child and its
+  summary, to get at its separator, 3.3 parts in 100 of a reply appended to by samples.
+- **A branch is held to its fence with nothing called** (`Over::fenced_by`): the first separator read alone, and
+  the page's prefix and it each against as much of the fence, 1.1 parts by samples.
+- **A put takes its tree from under its name and puts it back there** (`Db::changing`): it removed the name from
+  the write's ordered map and inserted it again, an act. The name stays where it is.
+
+**Written before they were timed** (`e907b708` and `c9fe38a4`), the four together against W41 beneath them,
+cycles fewer in 100, and read (four sides by turns, each a process, 240 steps a round and 64 rounds, 50 and 20
+replies of 240 flushes; a minus is more):
+
+| | Written | Read |
+| --- | --- | --- |
+| Cycles, a reply appended to | 4 to 8 | 1.9 |
+| Cycles, a reply as the app writes one | 2.5 to 5 | 1.2 |
+| Cycles, a step | 0.8 to 2.5 | 0.6 |
+| Instructions, the replies | 1 to 4 | 0.2 and 0.5 |
+| Instructions, a step | 0 to 2 | 0.4 |
+
+**All three missed, and why.** `cells::order_alike` was a call: 677 samples of 13,983 in the profile of a reply
+appended to over these four pieces, 4.8 parts in 100, in a function of its own, called once a look. I wrote
+"nothing called" of what it does and did not read whether the compiler put it where it is used; it is W40's first
+miss again, and I had not looked. What a commit reads of a branch came to 2.0 parts where it was 3.3 and I wrote
+under 1.5, and holding a branch to its fence to under 0.4.
+
+**The compare put where each look is** (`#[inline(always)]`, `c8058f0d`, with the reading above and what is
+written of it): the function is gone from the binary. Written against the four pieces without it, cycles fewer in
+100, and read by a second run of four sides by turns (`ab-suvw`):
+
+| | Written | Read |
+| --- | --- | --- |
+| Cycles, a reply appended to | 1 to 2.5 | 1.3 |
+| Cycles, a reply as the app writes one | 0.5 to 1.5 | 0.9 |
+| Cycles, a step | 0 to 0.5 | 0.0 |
+| Instructions, a reply appended to | 0.5 to 2 | 0.7 |
+
+Each as written. By the clock, pair by pair: a reply appended to 1.5 parts in 100 faster, give or take 0.4; one as
+the app writes it 0.7, give or take 0.5; a step 0.3, give or take 0.3. So the four pieces with it, against W41:
+some 3.2 parts in 100 of a reply appended to, 2.1 of one as the app writes it and 0.6 of a step, each still under
+what was first written of them.
+
+**Mutants by hand, with checks.** Nine of `order_alike`: eight failed a case on the first run. The one that lived
+compares the first eight bytes again where the second eight would be: every pair alike in the first eight then
+falls through four rounds to the library's compare of what is left, which is the whole of it, so the answer is
+the same and only the time differs; nothing but a clock tells it from the piece. Ten of the three others: seven
+failed on the first run, and the three of `fenced_by` lived, no case asking a fence of another length, a fence
+alike in length and not in bytes, or the prefix alone. A case of `tree.rs` now holds a branch held as its page to
+the fence its page has and to no other, over pages with no prefix, a short one and one of more than eight bytes,
+and first separators of 0, 1, 6 and 43 bytes: the three fail it.
+
 **What a commit reads back and writes, counted at the full shape (2026-12-14, by the measurer; two throwaway
 builds over W41's second form, one process each, 480 flushes of each reply and 6,400 steps after the load).**
 The question W40's profile left: of the pages read out of the file inside a write, how many the commit before
