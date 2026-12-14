@@ -52,7 +52,8 @@ fn a_change_inside_a_write_orders_its_key_against_one_prefix_a_level() {
         assert_eq!(db.put(b"t", &row(n), &[1; 100]), Ok(true));
     }
     let puts = db.prefixes_ordered() - before;
-    assert_eq!(puts, 50 * 3, "{puts} prefixes ordered by fifty puts");
+    // And one for the tree's name, in the catalog's leaf, the once the write looks for it: written before as 150.
+    assert_eq!(puts, 50 * 3 + 1, "{puts} prefixes ordered by fifty puts");
     for n in (0..20_000).step_by(400) {
         assert_eq!(db.get(At::Writing, b"t", &row(n)), Ok(Some(vec![1; 100])));
     }

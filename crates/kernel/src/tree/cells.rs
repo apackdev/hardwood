@@ -98,26 +98,48 @@ pub(super) fn run_before<K, E>(keys: &[K], mut before: impl FnMut(&K) -> Result<
     Ok(low)
 }
 
-/// How a key as a page has it, after the page's `prefix`, is ordered against `key`. Its rest, if it goes on elsewhere,
-/// is asked of `rest` only if all before it is the key's. The prefix is ordered against the key, and `ordered` counts
-/// that.
-pub(super) fn order<E, R: AsRef<[u8]>>(
-    prefix: &[u8],
-    part: &Part<'_>,
-    key: &[u8],
-    rest: impl FnOnce(&Spill) -> Result<R, E>,
-    ordered: &mut u64,
-) -> Result<Ordering, E> {
+/// A key searched for, set against the prefix every key of a page begins with: once for the page, whatever number
+/// of its keys the search then looks at (W40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Past<'k> {
+    /// The key begins with the prefix, and this is what is left of it: each key of the page is ordered against the
+    /// key by what its cell holds past the prefix against this.
+    Rest(&'k [u8]),
+    /// The key does not begin with the prefix, so every key of the page is ordered against it alike: before it, or
+    /// after it.
+    Every(Ordering),
+}
+
+/// `key` set against a page's `prefix`, which `ordered` counts: what [`order_past`] orders each key of the page by.
+pub(super) fn past<'k>(prefix: &[u8], key: &'k [u8], ordered: &mut u64) -> Past<'k> {
     *ordered += 1;
-    let mut left = key;
-    for held in [prefix, part.here] {
-        let common = held.len().min(left.len());
-        match held[..common].cmp(&left[..common]) {
-            Ordering::Equal if left.len() < held.len() => return Ok(Ordering::Greater),
-            Ordering::Equal => left = &left[held.len()..],
-            order => return Ok(order),
-        }
+    let common = prefix.len().min(key.len());
+    match prefix[..common].cmp(&key[..common]) {
+        // The key is the beginning of the prefix and no more: every key of the page goes on past it.
+        Ordering::Equal if key.len() < prefix.len() => Past::Every(Ordering::Greater),
+        Ordering::Equal => Past::Rest(&key[prefix.len()..]),
+        order => Past::Every(order),
     }
+}
+
+/// How a key as a page has it, after the page's prefix, is ordered against the key `past` was made of
+/// ([`past`]). Its rest, if it goes on elsewhere, is asked of `rest` only if all before it is the key's.
+pub(super) fn order_past<E, R: AsRef<[u8]>>(
+    past: &Past<'_>,
+    part: &Part<'_>,
+    rest: impl FnOnce(&Spill) -> Result<R, E>,
+) -> Result<Ordering, E> {
+    let left = match past {
+        Past::Rest(left) => *left,
+        Past::Every(order) => return Ok(*order),
+    };
+    let held = part.here;
+    let common = held.len().min(left.len());
+    let left = match held[..common].cmp(&left[..common]) {
+        Ordering::Equal if left.len() < held.len() => return Ok(Ordering::Greater),
+        Ordering::Equal => &left[held.len()..],
+        order => return Ok(order),
+    };
     match &part.rest {
         None if left.is_empty() => Ok(Ordering::Equal),
         None => Ok(Ordering::Less),
@@ -132,14 +154,70 @@ pub(super) fn find<E: From<Malformed>, R: AsRef<[u8]>>(
     mut rest: impl FnMut(&Spill) -> Result<R, E>,
     ordered: &mut u64,
 ) -> Result<Result<usize, usize>, E> {
-    search(leaf.len(), |nth| order(leaf.prefix(), &leaf.cell(nth)?.key, key, &mut rest, &mut *ordered))
+    let past = past(leaf.prefix(), key, ordered);
+    search(leaf.len(), |nth| order_past(&past, &leaf.key(nth)?, &mut rest))
 }
 
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
 
-    use super::{run_before, search_from};
+    use core::cmp::Ordering;
+
+    use hardwood_format::PageNumber;
+    use hardwood_format::leaf::{Part, Spill};
+
+    use super::{Past, order_past, past, run_before, search_from};
+
+    /// A key of a page, its prefix, what its cell holds and its rest elsewhere, is ordered against a key searched for
+    /// as the bytes of the three one after another are, whether the prefix was set against the key once for many
+    /// keys of the page or for each: every prefix, cell and rest of up to two bytes of two values, against every
+    /// key of up to five. The key is ordered against the prefix once, and the rest is asked for only where all
+    /// before it is the key's.
+    #[test]
+    fn a_key_set_against_a_prefix_once_orders_each_key_of_the_page_as_its_bytes_do() {
+        let mut strings: Vec<Vec<u8>> = Vec::from([Vec::new()]);
+        for len in 1..=5_u32 {
+            for bits in 0..(1_u32 << len) {
+                strings.push((0..len).map(|at| if bits >> at & 1 == 0 { b'a' } else { b'b' }).collect());
+            }
+        }
+        let short: Vec<&Vec<u8>> = strings.iter().filter(|bytes| bytes.len() <= 2).collect();
+        let spill = Spill { page: PageNumber::new(9).expect("a page"), len: 1, hash: [0; 16], head: false };
+        let mut checked = 0_u64;
+        for prefix in &short {
+            for key in &strings {
+                let mut ordered = 0;
+                let set = past(prefix, key, &mut ordered);
+                assert_eq!(ordered, 1, "counted once");
+                match set {
+                    Past::Rest(left) => assert_eq!([prefix.as_slice(), left].concat(), **key),
+                    Past::Every(_) => assert!(!key.starts_with(prefix)),
+                }
+                for here in &short {
+                    for rest in &short {
+                        let part = Part { here, rest: (!rest.is_empty()).then_some(spill) };
+                        let whole = [prefix.as_slice(), here.as_slice(), rest.as_slice()].concat();
+                        let mut asked = false;
+                        let order = order_past(&set, &part, |_| {
+                            asked = true;
+                            Ok::<_, ()>(rest.as_slice())
+                        });
+                        assert_eq!(order, Ok(whole.cmp(key)), "{prefix:?} {here:?} {rest:?} against {key:?}");
+                        let before = [prefix.as_slice(), here.as_slice()].concat();
+                        let is_the_key_s = key.starts_with(&before);
+                        assert_eq!(asked, !rest.is_empty() && is_the_key_s, "{prefix:?} {here:?} against {key:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 7 * 63 * 7 * 7);
+        // A rest that is refused is the answer.
+        let part = Part { here: b"a", rest: Some(spill) };
+        assert_eq!(order_past(&past(b"", b"ab", &mut 0), &part, |_| Err::<&[u8], _>("refused")), Err("refused"));
+        assert_eq!(order_past(&Past::Every(Ordering::Less), &part, |_| Err::<&[u8], _>("refused")), Ok(Ordering::Less));
+    }
 
     /// Of every number of keys up to three hundred, with every number of them before: the run is as many as are
     /// before, and it is found in no more looks than twice the bits of that many and one, so that one key before
