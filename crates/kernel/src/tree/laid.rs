@@ -441,7 +441,8 @@ impl Buffer {
     /// How the `nth` cell's key compares with `key`.
     fn compare(&self, nth: usize, key: &[u8], ordered: &mut u64) -> Ordering {
         let rests = |spill: &Spill| Ok::<_, Malformed>(&self.rests[&spill.hash][..]);
-        cells::order(self.leaf().prefix(), &self.cell(nth).key, key, rests, ordered).expect("a rest is held")
+        let past = cells::past(self.leaf().prefix(), key, ordered);
+        cells::order_past(&past, &self.cell(nth).key, rests).expect("a rest is held")
     }
 
     /// Where `key` is, or where it would go: as `binary_search` gives it.
