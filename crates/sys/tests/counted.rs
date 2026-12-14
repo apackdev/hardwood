@@ -835,10 +835,9 @@ fn a_branch_copied_after_a_savepoint_asks_for_no_numbers_of_its_own() {
     // Three asks a put with no savepoint, 120, in either build. With one, 325 while each copy of a branch asked for
     // numbers of its own: 205 more, for the forty leaves copied and the branches over them. Written before the
     // change: one fewer for each branch copied, which of some 700 leaves under a root are between two and fifteen,
-    // 190 to 203 more.
+    // 190 to 203 more. Read: 196 more, nine branches copied, in either build.
     assert_eq!((each[0], each[2]), (120, 120), "{each:?}");
-    assert_eq!(each[1], each[3], "{each:?}");
-    assert!((190..=203).contains(&(each[1] - each[0])), "{each:?}");
+    assert_eq!((each[1], each[3]), (316, 316), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
