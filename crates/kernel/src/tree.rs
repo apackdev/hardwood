@@ -1060,6 +1060,8 @@ pub struct Db<F: File> {
     entries_laid: u64,
     /// [`Db::asked_after`].
     asked_after: u64,
+    /// [`Db::entries_gone_over`].
+    entries_gone_over: u64,
     /// How many of its commits began the space's chain again, writing it whole: [`Db::costs`].
     #[cfg(debug_assertions)]
     begun_again: u64,
@@ -1502,6 +1504,7 @@ impl<F: File> Db<F> {
             leaf_walks: (0, 0),
             entries_laid: 0,
             asked_after: 0,
+            entries_gone_over: 0,
             #[cfg(debug_assertions)]
             begun_again: 0,
             #[cfg(debug_assertions)]
@@ -1624,6 +1627,15 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn asked_after(&self) -> u64 {
         self.asked_after
+    }
+
+    /// How many entries of branches writes were given in memory and their commits went over: one for each entry of a
+    /// branch read into memory entry by entry, and one for each entry of a branch in memory that a commit looks at
+    /// as it joins what is small, fences anew, finds what the write reaches, and writes (W39). A count, for a
+    /// check that a write passing through a branch has of it what it read, and its commit goes over that.
+    #[must_use]
+    pub fn entries_gone_over(&self) -> u64 {
+        self.entries_gone_over
     }
 
     /// What it has cost since it was made or opened, of what the file it writes does not say: for a check that each is
