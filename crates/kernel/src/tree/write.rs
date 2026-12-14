@@ -279,16 +279,17 @@ impl<F: File> Db<F> {
         change: impl FnOnce(&mut Self, &mut Tree) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
         let write = self.write.as_mut().ok_or(Error::NoWrite)?;
-        let (held, was_the_writes) = match write.trees.remove(name) {
-            Some(Some(touched)) => (Some(touched), true),
+        // A tree the write has is put back under the name it was kept under, which is asked for once a write (W31).
+        let (held, kept) = match write.trees.remove_entry(name) {
+            Some((kept, Some(touched))) => (Some(touched), Some(kept)),
             // Taken away by this write: the name is free, and stays so unless a tree is made.
-            Some(None) => {
-                write.trees.insert(name.to_vec(), None);
-                (None, false)
+            Some((kept, None)) => {
+                write.trees.insert(kept, None);
+                (None, None)
             }
             None => {
                 let newest = self.commits[self.commits.len() - 1];
-                (self.committed(newest, name)?, false)
+                (self.committed(newest, name)?, None)
             }
         };
         let made = held.is_none() && make;
@@ -296,8 +297,10 @@ impl<F: File> Db<F> {
             return Ok(None);
         };
         let answered = change(self, &mut held);
-        if was_the_writes || answered.is_ok() {
-            self.set(name, Some(held));
+        match kept {
+            Some(kept) => drop(self.write.as_mut().and_then(|write| write.trees.insert(kept, Some(held)))),
+            None if answered.is_ok() => self.set(name, Some(held)),
+            None => {}
         }
         // A tree made by what is put into it is made, as the record says and replay does: the name is new to the
         // catalog, which a listing of the trees reads.
