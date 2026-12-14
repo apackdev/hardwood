@@ -52,7 +52,9 @@ pub struct Space {
     /// What is leased, and the parts of it that are free: held out, and given to nothing meanwhile.
     leased: Vec<Extent>,
     out: Vec<Extent>,
-    /// The free extents as a commit says them: what is free and what is held out, joined. No two touch.
+    /// The free extents as a commit says them, kept while something is leased: what is free and what is held out,
+    /// joined. No two touch. While nothing is leased nothing is held out, a commit says what is free, and this is
+    /// empty: [`Space::said_free`] is `free` (W46).
     told: BTreeMap<u64, u64>,
     /// What changed since the space was last said.
     changed: Changed,
@@ -211,13 +213,29 @@ impl Space {
         self.step(Step::Unfreed((first, pages)));
     }
 
+    /// Whether what a commit says is free is kept apart from what is free: whether anything is leased.
+    fn apart(&self) -> bool {
+        !self.leased.is_empty()
+    }
+
+    /// The free extents as a commit says them, by their first pages: what is free, or while something is leased
+    /// what is kept of it apart.
+    fn said_free(&self) -> &BTreeMap<u64, u64> {
+        if self.apart() { &self.told } else { &self.free }
+    }
+
     /// An extent is free as a commit says it, or stops being: what was said of it is what changed, undone.
     fn tell(&mut self, extent: Extent, free: bool) {
+        let apart = self.apart();
         let (to, from) = if free {
-            self.told.insert(extent.0, extent.1);
+            if apart {
+                self.told.insert(extent.0, extent.1);
+            }
             (&mut self.changed.free_in, &mut self.changed.free_out)
         } else {
-            self.told.remove(&extent.0);
+            if apart {
+                self.told.remove(&extent.0);
+            }
             (&mut self.changed.free_out, &mut self.changed.free_in)
         };
         if !from.remove(&extent) {
@@ -247,14 +265,31 @@ impl Space {
         self.tell((first, pages), true);
     }
 
+    /// The same where nothing is leased, of pages just made free: `joined` is the free extent they are now of, and
+    /// what of it is before them and after them was free as a commit says it, each an extent.
+    fn tell_joined(&mut self, (first, pages): Extent, (at, held): Extent) {
+        if at < first {
+            self.tell((at, first - at), false);
+        }
+        if first + pages < at + held {
+            self.tell((first + pages, at + held - first - pages), false);
+        }
+        self.tell((at, held), true);
+    }
+
     /// Pages are no longer free as a commit says it. They were.
     fn tell_taken(&mut self, (first, pages): Extent) {
         if pages == 0 {
             return;
         }
         self.look(1);
-        let (at, held) = self.told.range(..=first).next_back().map(|(&at, &held)| (at, held)).expect("it was told");
-        debug_assert!(first + pages <= at + held, "pages {first}..{} are taken, and not all were free", first + pages);
+        let within = self.told.range(..=first).next_back().map(|(&at, &held)| (at, held)).expect("it was told");
+        self.tell_cut((first, pages), within);
+    }
+
+    /// Pages are no longer free as a commit says it, which were of the extent `within`, free as a commit says it.
+    fn tell_cut(&mut self, (first, pages): Extent, (at, held): Extent) {
+        debug_assert!(at <= first && first + pages <= at + held, "pages {first}..{} were not all free", first + pages);
         self.tell((at, held), false);
         if at < first {
             self.tell((at, first - at), true);
@@ -270,14 +305,29 @@ impl Space {
         if extent.1 == 0 {
             return;
         }
-        self.join(extent);
-        self.tell_given(extent);
+        let joined = self.join(extent);
+        if self.apart() {
+            self.tell_given(extent);
+        } else {
+            self.tell_joined(extent, joined);
+        }
+    }
+
+    /// Pages taken from the free extent `within` are no longer free as a commit says it: of the extent a commit
+    /// says they lie in, which is `within` while nothing is leased.
+    fn took(&mut self, taken: Extent, within: Extent) {
+        if self.apart() {
+            self.tell_taken(taken);
+        } else if taken.1 > 0 {
+            self.tell_cut(taken, within);
+        }
     }
 
     /// Make pages free as [`Space::give`] does, and nothing more: what they are as a commit says it is as it was.
-    fn join(&mut self, (mut first, mut pages): Extent) {
+    /// It says the free extent they are of.
+    fn join(&mut self, (mut first, mut pages): Extent) -> Extent {
         if pages == 0 {
-            return;
+            return (first, pages);
         }
         self.look(2);
         debug_assert!(
@@ -296,6 +346,7 @@ impl Space {
             pages += held;
         }
         self.insert(first, pages);
+        (first, pages)
     }
 
     /// Take `pages` pages one after another from the smallest free extent that holds them, the lowest of those
@@ -307,7 +358,7 @@ impl Space {
         if held > pages {
             self.insert(first + pages, held - pages);
         }
-        self.tell_taken((first, pages));
+        self.took((first, pages), (first, held));
         Some(first)
     }
 
@@ -320,7 +371,7 @@ impl Space {
         if held > 1 {
             self.insert(page + 1, held - 1);
         }
-        self.tell_taken((page, 1));
+        self.took((page, 1), (page, held));
         true
     }
 
@@ -332,7 +383,7 @@ impl Space {
         if held > pages {
             self.insert(first + pages, held - pages);
         }
-        self.tell_taken((first, pages));
+        self.took((first, pages), (first, held));
         Some(first)
     }
 
@@ -342,7 +393,7 @@ impl Space {
         let &(pages, _) = self.sizes.iter().next_back()?;
         let &(_, first) = self.sizes.range((pages, 0)..).next()?;
         self.remove(first, pages);
-        self.tell_taken((first, pages));
+        self.took((first, pages), (first, pages));
         Some((first, pages))
     }
 
@@ -350,8 +401,19 @@ impl Space {
     /// given out.
     pub fn hold_out(&mut self, leased: &[Extent]) {
         // A lease of no pages holds nothing out.
-        self.leased = leased.iter().filter(|(_, pages)| *pages > 0).copied().collect();
+        let leased: Vec<Extent> = leased.iter().filter(|(_, pages)| *pages > 0).copied().collect();
+        if !self.apart() && !leased.is_empty() {
+            // Nothing was held out, so what a commit says is free is what is free, each extent of it looked at: it
+            // is kept apart from here, while what is held out is the one and not the other.
+            self.look(self.free.len() as u64);
+            self.told = self.free.clone();
+        }
+        self.leased = leased;
         self.hold_out_again();
+        if !self.apart() {
+            // All that was held out is free again, so what is free is what a commit says is.
+            self.told = BTreeMap::new();
+        }
     }
 
     fn hold_out_again(&mut self) {
@@ -405,7 +467,7 @@ impl Space {
 
     /// The free extents, with what is held out among them, in the order they lie in: what a commit says is free.
     pub fn told(&self) -> impl Iterator<Item = Extent> + '_ {
-        self.told.iter().map(|(&first, &pages)| {
+        self.said_free().iter().map(|(&first, &pages)| {
             self.look(1);
             (first, pages)
         })
@@ -434,6 +496,13 @@ impl Space {
         }
         let sizes: BTreeSet<(u64, u64)> = self.free.iter().map(|(&first, &pages)| (pages, first)).collect();
         assert_eq!(self.sizes, sizes, "the free extents by how long are those by where");
+        if self.apart() {
+            let all = joined(lists[0].1.iter().chain(&lists[1].1).copied().collect());
+            assert_eq!(lists[2].1, all, "what a commit says is free is what is free and what is held out, joined");
+        } else {
+            assert!(self.out.is_empty(), "something is held out with nothing leased: {:?}", self.out);
+            assert!(self.told.is_empty(), "what a commit says is free is kept apart with nothing leased");
+        }
         for (commit, extents) in &self.queued {
             assert!(extents.iter().all(|(_, pages)| *pages > 0), "an extent of no pages waits: {extents:?}");
             let pages: u64 = extents.iter().map(|(_, pages)| pages).sum();
@@ -619,17 +688,17 @@ impl Space {
     #[must_use]
     pub fn is_told(&self, (first, pages): Extent) -> bool {
         self.look(1);
-        self.told.get(&first) == Some(&pages)
+        self.said_free().get(&first) == Some(&pages)
     }
 
     /// The extents free as a commit says it that begin before `page`, the nearest first.
     pub fn told_before(&self, page: u64) -> impl Iterator<Item = Extent> + '_ {
-        self.told.range(..page).rev().inspect(|_| self.look(1)).map(|(&first, &pages)| (first, pages))
+        self.said_free().range(..page).rev().inspect(|_| self.look(1)).map(|(&first, &pages)| (first, pages))
     }
 
     /// The extents free as a commit says it that begin at `page` or after, the nearest first.
     pub fn told_from(&self, page: u64) -> impl Iterator<Item = Extent> + '_ {
-        self.told.range(page..).inspect(|_| self.look(1)).map(|(&first, &pages)| (first, pages))
+        self.said_free().range(page..).inspect(|_| self.look(1)).map(|(&first, &pages)| (first, pages))
     }
 
     /// What waits under `commit`, each looked at.
@@ -774,6 +843,9 @@ impl Space {
         let Some(Undo { steps, leased, out }) = self.undo.take() else {
             return;
         };
+        // What a commit says is free is kept apart, or is not, as it is now, the whole way back: where it is, each
+        // change of it is undone beside the change of what is free that it was made with.
+        let apart = self.apart();
         for step in steps.into_iter().rev() {
             match step {
                 Step::Freed((first, pages)) => self.remove(first, pages),
@@ -799,6 +871,15 @@ impl Space {
             }
         }
         (self.leased, self.out) = (leased, out);
+        if !self.apart() {
+            // It was what is free at the mark, and is again.
+            self.told = BTreeMap::new();
+        } else if !apart {
+            // It was kept apart at the mark and not on the way back to it: it is made again of what it is.
+            self.look((self.free.len() + self.out.len()) as u64);
+            let all = self.free.iter().map(|(&first, &pages)| (first, pages)).chain(self.out.iter().copied());
+            self.told = joined(all.collect()).into_iter().collect();
+        }
     }
 }
 
