@@ -699,7 +699,7 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         // in is not asked for, 24,000 to 32,000 bytes: 99 to 118 asks for 91,669 to 105,205 bytes, and with checks
         // 678 to 722 for 307,189 to 324,885.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (660..=740, 300_000..=332_000) } else { (93..=125, 88_000..=110_000) };
+            if cfg!(debug_assertions) { (660..=740, 280_000..=305_000) } else { (93..=125, 70_000..=90_000) };
         let bytes = or_gathered(bytes, 33_000);
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
@@ -784,7 +784,9 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
     // asks for its page and a vector of what its children came to. Read on the two together, not written before:
     // 1,334 to 1,344, and with checks 27,758 to 27,831, the checks laying each such branch by the writer as well and
     // finding what the commit stops using both ways.
-    let often = if cfg!(debug_assertions) { 27_730..=27_860 } else { 1_325..=1_355 };
+    // W48: the root's page and each leaf's are laid out in rooms a commit before gave back. Read, not written
+    // before: 1,221 to 1,285, and with checks 27,643 to 27,758.
+    let often = if cfg!(debug_assertions) { 27_620..=27_780 } else { 1_210..=1_295 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -823,16 +825,20 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
     assert!((500..=540).contains(&asked), "{asked} rooms asked for, for 500 leaves read and changed");
     // And a leaf not yet held to its structure, which a write that reads it to change walks first: the same. A store
     // that believes nothing holds none, and a put with no get before it is the leaf's first reader.
+    //
+    // W48: the rooms are the ones the write before read its leaves into, given back when it ended, so what is
+    // counted of this write is the pages it read from the file, and that it asked for next to no room for them.
     hold.tree().forget();
-    let asked = hold
+    let (asked, read) = hold
         .transact(|db| {
-            let was = rooms();
+            let was = (rooms(), db.store().pages_read());
             (0..20_000).step_by(40).try_for_each(|n| db.put(b"t", &key(n + 20), &[2; 100]).map(|_| ()))?;
-            Ok(rooms() - was)
+            Ok((rooms() - was.0, db.store().pages_read() - was.1))
         })
         .expect("it is committed")
         .1;
-    assert!((500..=540).contains(&asked), "{asked} rooms asked for, for 500 leaves changed that nothing had read");
+    assert!((500..=540).contains(&read), "{read} pages read, for 500 leaves changed that nothing had read");
+    assert!(asked <= 40, "{asked} rooms asked for, for 500 leaves read into the rooms of the write before");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -842,8 +848,13 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
 /// nothing given back to it.
 ///
 /// Five hundred leaves, a row put in each, three writes one after another. Counted are the rooms of a page asked
-/// for by each write and its commit: the first asks for the five hundred it reads its leaves into and the five
-/// hundred it lays them out in, and a few for the branches over them; the two after ask for next to none.
+/// for by each write and its commit: the first asks for the five hundred it reads its leaves into, and a few for
+/// the branches over them, and lays them out in the rooms the load's commit laid its pages out in; the two after
+/// ask for next to none.
+///
+/// Written before the change: 1,000 to 1,100 for the first and under 40 for each after it, where each asked for
+/// 1,018 to 1,030. Read: 519, 16 and 7. The first is half of what I wrote: I had not counted the load, whose commit
+/// had laid out more than five hundred pages and given their rooms back.
 #[test]
 fn a_write_takes_the_rooms_of_the_write_before_it() {
     let (dir, mut hold) = twenty_thousand("counted-rooms-kept");
@@ -858,8 +869,14 @@ fn a_write_takes_the_rooms_of_the_write_before_it() {
         .expect("it is committed");
         asked.push(rooms() - was);
     }
-    assert!((1_000..=1_100).contains(&asked[0]), "{asked:?}: the first write asks for each room it uses");
-    assert!(asked[1..].iter().all(|asked| *asked < 40), "{asked:?}: and the writes after it for next to none");
+    // A build that checks itself lays each page again by the writer and reads each leaf again from the file, in
+    // rooms of its own that it gives back to nothing: 4,000 and more a write, and not what is counted here.
+    if cfg!(debug_assertions) {
+        assert!(asked[1..].iter().all(|after| after + 500 < asked[0]), "{asked:?}: five hundred fewer after the first");
+    } else {
+        assert!((500..=540).contains(&asked[0]), "{asked:?}: the first write asks for each room it reads a leaf into");
+        assert!(asked[1..].iter().all(|asked| *asked < 40), "{asked:?}: and the writes after it for next to none");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -968,7 +985,7 @@ fn a_run_of_pages_is_written_from_where_they_lie() {
     if WRITES_PARTS {
         assert!(most < to_data / 4, "{most} bytes asked for at once, for a run of {to_data}");
         if !cfg!(debug_assertions) {
-            assert!((5_300_000..5_360_000).contains(&asked), "{asked} bytes asked for");
+            assert!((3_240_000..3_300_000).contains(&asked), "{asked} bytes asked for");
         }
     } else {
         // Windows has no such call yet: the run is joined in room asked for once, as it was everywhere.
@@ -1206,15 +1223,19 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // bytes fewer a flush, 159 to 180 asks for 81,771 to 139,899 bytes, and 1,338 to 1,342 for 403,810 to
         // 449,810 where it folds; with checks 2,240 to 2,917 for 856,456 to 963,138, and 6,114 to 6,137 for
         // 1,783,934 to 1,828,278.
-        (false, false, false) => (160..=185, 86_000..=116_000),
-        (false, false, true) => (154..=190, 78_000..=146_000),
-        (false, true, false) => (2_195..=2_975, 850_000..=980_000),
-        (false, true, true) => (2_195..=2_975, 848_000..=988_000),
+        // W48: a flush's ten pages are read into and laid out in rooms the flush before gave back. Read, not
+        // written before: 146 to 166 asks for 40,107 to 74,291 bytes, half of what a flush asked for, and 1,318 to
+        // 1,325 for 342,354 to 369,850 where it folds; with checks 2,228 to 2,905 for 807,192 to 913,994, and 6,094
+        // to 6,119 for 1,710,294 to 1,742,302.
+        (false, false, false) => (145..=170, 38_000..=66_000),
+        (false, false, true) => (141..=171, 38_000..=78_000),
+        (false, true, false) => (2_180..=2_960, 795_000..=925_000),
+        (false, true, true) => (2_180..=2_960, 795_000..=928_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_335..=1_354, 402_000..=444_000),
-        (true, false, true) => (1_335..=1_359, 398_000..=456_000),
-        (true, true, false) => (6_097..=6_147, 1_778_000..=1_836_000),
-        (true, true, true) => (6_097..=6_172, 1_774_000..=1_841_000),
+        (true, false, false) => (1_313..=1_332, 336_000..=376_000),
+        (true, false, true) => (1_313..=1_337, 336_000..=378_000),
+        (true, true, false) => (6_075..=6_125, 1_700_000..=1_750_000),
+        (true, true, true) => (6_075..=6_150, 1_700_000..=1_756_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).
