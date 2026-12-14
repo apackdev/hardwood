@@ -657,14 +657,18 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
     }
     // The work of a put, held as it is today: what the pieces that follow bring down.
     for (round, (as_rows, copied, held, allocations, allocated)) in work.iter().copied().enumerate() {
-        // No page is held to its structure: what the put reads, the store laid (W26). One was. A build with checks
-        // copies the leaf the put changed once more, to hold what the write noted of it to what it names (W6): the
-        // write took the page out of what is kept (W37).
+        // No page is held to its structure: what the put reads, the store laid (W26). One was. And none is made
+        // rows: the branch the put goes through is held as its page (W39). One was. A build with checks copies the
+        // leaf the put changed once more, to hold what the write noted of it to what it names (W6): the write took
+        // the page out of what is kept (W37).
         let copies = if cfg!(debug_assertions) { 4 } else { 3 };
-        assert_eq!((as_rows, copied, held), (1, copies, 0), "put {round}: {work:?}");
-        // A build with checks asks about twice as often, for its checks. W37 took a room or two from each.
+        assert_eq!((as_rows, copied, held), (0, copies, 0), "put {round}: {work:?}");
+        // A build with checks asks six times as often, for its checks. W37 took a room or two from each, and by W39
+        // the branch the put goes through is not made entries. Read on the two together, not written before: 98 to
+        // 118 asks for 123,821 to 137,357 bytes, and with checks 677 to 722 for 339,341 to 357,037, the first put
+        // asking least often.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (580..=680, 305_000..=345_000) } else { (115..=150, 165_000..=190_000) };
+            if cfg!(debug_assertions) { (660..=740, 332_000..=364_000) } else { (93..=125, 119_000..=143_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -743,10 +747,12 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    // W37: a room fewer for each leaf, the page read being the write's own to change. Read again over master with
-    // what a commit stops using waiting in runs: 1,345 to 1,355, and 23,460 to 23,533 with checks, where master
-    // asks 1,392 to 1,422.
-    let often = if cfg!(debug_assertions) { 23_440..=23_560 } else { 1_335..=1_365 };
+    // W37: a room fewer for each leaf, the page read being the write's own to change.
+    // W38 and W39: the root, written over the page it was read from at the 27 entries read and held as that page,
+    // asks for its page and a vector of what its children came to. Read on the two together, not written before:
+    // 1,334 to 1,344, and with checks 27,758 to 27,831, the checks laying each such branch by the writer as well and
+    // finding what the commit stops using both ways.
+    let often = if cfg!(debug_assertions) { 27_730..=27_860 } else { 1_325..=1_355 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -999,18 +1005,29 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     assert_eq!(commit.to_data % u64::from(PAGE), 0, "flush {flush}");
     // A build with checks asks more than twice as often, for its checks.
     let checked = cfg!(debug_assertions);
+    // W38: a branch written over the separators it was read with asks for its page and for nothing else, where
+    // laying it asked for its parts, its cuts and its page: 185 to 200 asks a flush where 240 to 266 were, and
+    // 1,350 to 1,370 where it folds.
+    // W39: a branch a flush goes through is held as the page it was read from, and no entry is made of it: about
+    // half the bytes are asked for, 151,467 to 193,539 a flush where 280,000 to 345,000 were, in 162 to 186 asks;
+    // where it folds 521,090 to 549,786 where 660,000 to 720,000 were, in 1,347 to 1,356 asks. With checks more is
+    // asked than was, each such branch being laid by the writer as well and made entries to be weighed: 2,244 to
+    // 2,927 asks for 925,000 to 1,043,834 bytes, and 6,122 to 6,152 for 1,888,846 to 1,922,406 where it folds.
+    // Read, not written before.
     let (often, bytes) = match (folds, checked, checkpointed) {
         // W37: a leaf read to be changed is copied into memory once, and a page read takes the room of one let go
-        // of. Some 12,000 bytes fewer a flush and 30,000 where it folds, three rooms and seven.
-        (false, false, false) => (230..=262, 270_000..=320_000),
-        (false, false, true) => (230..=290, 270_000..=365_000),
-        (false, true, false) => (1_850..=2_650, 740_000..=860_000),
-        (false, true, true) => (1_850..=2_650, 740_000..=885_000),
+        // of. Read on W37 and W39 together, not written before: 154 to 179 asks a flush for 115,115 to 185,267
+        // bytes, and 1,335 to 1,343 for 463,522 to 502,642 where it folds; with checks 2,239 to 2,918 for 889,318 to
+        // 1,006,826, and 6,112 to 6,140 for 1,839,502 to 1,885,398.
+        (false, false, false) => (155..=180, 111_000..=150_000),
+        (false, false, true) => (149..=185, 112_000..=192_000),
+        (false, true, false) => (2_190..=2_970, 875_000..=1_015_000),
+        (false, true, true) => (2_190..=2_970, 878_000..=1_020_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_395..=1_440, 630_000..=680_000),
-        (true, false, true) => (1_395..=1_440, 630_000..=700_000),
-        (true, true, false) => (4_990..=5_070, 1_450_000..=1_520_000),
-        (true, true, true) => (4_990..=5_070, 1_450_000..=1_560_000),
+        (true, false, false) => (1_328..=1_347, 458_000..=495_000),
+        (true, false, true) => (1_328..=1_352, 459_000..=509_000),
+        (true, true, false) => (6_090..=6_140, 1_825_000..=1_885_000),
+        (true, true, true) => (6_090..=6_165, 1_828_000..=1_900_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).
@@ -1018,12 +1035,14 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     if folds {
         assert!((15..=16).contains(&pages), "flush {flush}: {pages} pages");
         assert_eq!(journal, text + 5_003, "flush {flush}");
-        assert_eq!((as_rows, copied, held), (7, 12 + checks_read(6), 0), "flush {flush}");
+        // And none made rows, where seven were: the branches it goes through are each held as its page (W39).
+        assert_eq!((as_rows, copied, held), (0, 12 + checks_read(6), 0), "flush {flush}");
     } else {
         assert_eq!(pages, 10, "flush {flush}");
         assert_eq!(journal, 300, "flush {flush}");
-        // None held to its structure, the store having laid what the flush reads (W26): two were.
-        assert_eq!((as_rows, copied, held), (5, 9 + checks_read(3), 0), "flush {flush}");
+        // None held to its structure, the store having laid what the flush reads (W26): two were. And none made
+        // rows, the branches the flush goes through each held as its page (W39): five were.
+        assert_eq!((as_rows, copied, held), (0, 9 + checks_read(3), 0), "flush {flush}");
     }
     assert!(often.contains(&asks), "flush {flush}: {asks} asks");
     assert!(bytes.contains(&asked), "flush {flush}: {asked} bytes asked");

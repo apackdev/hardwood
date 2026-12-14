@@ -1552,6 +1552,269 @@ is written again by the commit. `a_refused_change_leaves_its_tree_out_of_the_wri
 alike, one refused an append in the write and one not, end at the same page; under the mutant, at page 12 where 10.
 **In time: not read.**
 
+**W38. A branch written again over the separators it was read with is its page, with its children written over
+(2026-12-14, by the measurer).** From the profiles of the three rows with nothing synced on master at `dc948ec`:
+`write_branches` is 11.1 parts in 100 of a reply appended to (20,153 samples), 8.1 of a reply as the app writes one
+(1,650 of 20,264) and 10.5 of a step's samples in the door (995 of 9,466), and half of it is `branch_cuts`. A commit
+that changes one leaf under a branch of a hundred children read every separator of the branch, weighed each for a cut,
+cut it to what the page's prefix leaves of it and laid it again, to make the page it had read but for one entry's child.
+
+**The piece.**
+
+- **A branch keeps the page it was read from** (`Read::was`) while its entries are that page's, each in its
+  place, and none of its separators goes on elsewhere. Whatever gives a branch in memory an entry or takes one
+  lets go of the page: a range cut out of it, and a join, of the branch an entry is taken from and of the branch
+  given another's entries.
+- **Written again with the page still, under the fence it had, each entry come to one page, it is a copy of
+  that page** with what each entry says of its child written over where it lies
+  (`format::branch::write_over`), then stamped and summed. No separator is read, weighed or laid. The root is
+  written so too where it has more than one entry, and is then not a root that may give way.
+- **Any other branch is laid as before**: one with a leaf cut in two under it or a leaf come to nothing, one
+  cut or joined, one with a separator that goes on elsewhere.
+- **The file is the same file, byte for byte.** The page a writer lays for those separators is the page read
+  but for the children, the stamp and the sum, and pages are placed in the order they were. A build with checks
+  lays every such branch by the writer as well and holds the two equal.
+
+**Written before it** (`f437fe0f`, three count cases failing, `crates/kernel/tests/over.rs`, by
+`Db::entries_laid`): a commit that puts over one row in each of fifty leaves of a tree of twenty thousand rows
+lays 0 entries of a branch, where it laid 550; a write that spills twice and commits 0, where 3,138; with one of
+the fifty leaves cut in two, 2 to 130, where 553. Cycles against the build before it (master with W32 to W37): a
+reply appended to 6 to 10 parts in 100 fewer, a reply as the app writes one 5 to 9, a step 5 to 9. Instructions:
+7 to 12, 6 to 11, 6 to 10. The load: none within half a part.
+
+**Read:** 0, 0 and 78 entries laid. What `counted.rs` reads is under W39, where its ranges were read again over all
+three pieces.
+
+**Read in cycles and instructions** (2026-12-14: two processes of each build, four sides loaded at once and
+timed by turns; each of the four ways one process of the one can be set against one of the other is a figure):
+
+| Row | Read of | Before, medians of the two | With W38 | Time shorter by, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 623.8 and 617.6 µs | 587.1 and 582.2 µs | 5.1 to 6.5 by pairs, give or take 0.3 | 6.2 to 6.5 | 3.7 to 5.1 | Instructions 6 to 10; cycles 5 to 9 |
+| A reply as the app writes one | 50 replies a side | 422.74 and 429.30 ms | 403.76 and 404.00 ms | 4.5 to 5.9 | 6.3 to 6.4 | 3.5 to 5.0 | Instructions 6 to 11; cycles 5 to 9 |
+| A reply appended to | 20 replies a side | 7.267 and 7.393 s | 6.917 and 6.947 s | 4.8 to 6.2 | 8.7 to 8.8 | 4.7 to 6.3 | Instructions 7 to 12; cycles 6 to 10 |
+| The load | Once a side | 1,329 and 1,332 s | 1,317 and 1,318 s | Four loading at once | 1.5 to 1.6 | 0.8 to 1.0 | None within 0.5 |
+
+- **Instructions are as written on all three rows. Cycles are under on all three, and the load missed.**
+- **Why the cycles are under.** I wrote cycles as a share of instructions. What went ran faster than the rest
+  does: by these readings 6.3 parts of the reply's instructions were some 4.3 of its cycles. It was a loop over
+  the bytes of a page just read, all of it in the cache, with nothing asked of the allocator.
+- **Why the load missed.** I wrote that the load lays its branches for the first time. Its commits are many, and
+  each after the first passes through branches the commits before it wrote: those that gain no leaf are written
+  over. A part and a half of its instructions went with them.
+
+**Mutants.** Of the format's `write_over`, ten by hand, all failing a case (`80fe0687`). Of the kernel's side,
+twenty by hand (`bea82dd0`): seventeen failed a case of the suites they were run against, and three lived
+until a case was written for each or the list of suites was widened: the summary under a branch not folded (no
+case was of a tree that keeps a summary: one is now, held to a tree made at once over six ranges); a root of one
+entry written over (no commit writes one, so one is made by hand in `tree.rs`'s tests and held to give way); a
+root that stood taken for one that may give way (three tests of `tree.rs` that the first list left out fail
+it).
+
+**Found on the way.** The first test at the write asked five things of the entries, three of them implied by
+the others. Asking instead that the page is let go of where the entries change found the one place that was
+missing: a branch given another's entries by a join kept its page, and two cases of `left.rs` refused a commit
+of 72 entries over a page of 40. The format refuses more children than the page has entries, so nothing was
+written wrong.
+
+**W38b. What a commit stops using is found from the children its write read (2026-12-14, by the measurer).** From W38's
+profile: with the branches written over, the pass that finds what a commit stops using (`Db::left`) still went into
+every entry of every branch in memory, and asked after every child of every page read, to learn of nearly all of them
+that the write still has the page.
+
+**The piece.** A branch in memory that has still the page it was read from (W38), a page of a commit before, has
+that page's entries: an entry the write did not read is the page the entry names, kept. So only the entries read
+are gone into, and of that page only the children read are asked after. A page the write spilled is stamped with
+the write's number and is in no tree of a commit before; a branch read from one is gone into at every entry. It is
+told by the stamp of the page read and not by what the write says it spilled, which a spill the system refused has
+already taken the page out of.
+
+**Written before it** (`4a4ec757`, the count case failing, by `Db::asked_after`): a commit of fifty leaves under a
+tree of twenty thousand rows asks after at most 110 pages, where 552. Cycles against W38: a step 1.5 to 3 parts in
+100 fewer, a reply as the app writes one 2.5 to 4.5, a reply appended to 3 to 5.5; instructions 1.5 to 3.5, 2.5 to
+5, 2.5 to 5; the load 0.5 to 2 fewer cycles.
+
+**Read:** 60 pages asked after.
+
+| Row | Instructions fewer, in 100 | Cycles fewer | Written before |
+| --- | --- | --- | --- |
+| A step, nothing synced | 4.1 to 5.4 | 0.6 to 3.6 | Instructions 1.5 to 3.5; cycles 1.5 to 3 |
+| A reply as the app writes one | 4.7 to 5.1 | 2.1 to 4.0 | 2.5 to 5; 2.5 to 4.5 |
+| A reply appended to | 7.0 to 7.2 | 1.9 to 6.0 | 2.5 to 5; 3 to 5.5 |
+| The load | 0.1 to 0.4 | 0.4 to 1.5 | Cycles 0.5 to 2 |
+
+(Two processes of each build, four sides loaded at once and timed by turns, 2026-12-14; the machine was busy, and
+one process of the new build read its steps 12 parts longer by block than the other.)
+
+- **Instructions are over what was written on all three rows; cycles are as written or under.** What went is mostly
+  the halving search that asked of each child whether the write keeps it: many instructions and few cycles, the
+  list being in the cache. I wrote the two as one figure.
+- **The load's instructions miss**, at 0.1 to 0.4 parts fewer. The same build's load read 0.9 parts apart between
+  this run and the next and 0.1 to 0.2 within one, so this is at the edge of what a run tells.
+
+**Found building it.** The first form told a page of a commit before by the write's list of what it spilled. A spill
+the system refuses takes its pages out of that list, and a branch read from one then stood over a page it had no
+right to: a commit freed a page twice. `spills.rs` failed it; told by the stamp, it holds.
+
+**Mutants.** W39 replaced the list this piece kept of what stands, and its mutants are under W39. Of the form
+this piece had, eleven by hand of the condition and of what is asked after. With checks ten failed a case and one
+lived: a page of the write's own read under a branch that stands, passed over as one the page names. The case meant
+for it forged a stamp, and the store refused the forged page under the true code and the mutant alike. Made from a
+real spill, the case fails it in both builds (with checks by the pass that finds everything both ways, without by
+the page being free that the commit keeps). Without checks all eleven fail a case.
+
+**W39. A branch a write passes through is its page (2026-12-14, by the measurer).** From the profiles of W38b's tree (a
+reply as the app writes one, 7,688 samples; a reply appended to, 18,214) and of LMDB's beside it. LMDB's reply is its
+writes: `pwrite` and `writev` are 53 parts in 100 of a reply as the app writes one and 54 of one appended to, and
+everything else it does is under half its time. Hardwood's `pwrite` is 11 parts of its reply, about half the bytes LMDB
+writes. So what hardwood is slower by is its own work in memory, and of that the largest thing a design could take away
+was what it did with every entry of every branch a write went through: a branch of some hundred and fifty entries was
+made a separator and a node an entry when it was read (`load_given`, 14.8 parts of the reply, a third of it the branch),
+and its commit went over all of them to join what is small, to fence, to find what it stops using, and to write.
+
+**The piece.** A branch a write goes through is held as the page it was read from and a node for each child the
+write read under it (`Node::Over`, `tree/over.rs`; design.md, "A branch a write passes through is its page"). A
+key's entry is found by halving over the page's separators where they lie. The commit goes over the children read.
+Written again with each child come to one page, it is a copy of its page with those entries written over
+(`format::branch::write_over_at`), and how many keys are under it is what its parent said, less what went and what
+came. Where its entries change as a whole it is made entries in memory, as a leaf held as bytes is made rows.
+
+**Written before it** (`08927433`, the count case failing,
+`over::a_write_and_its_commit_go_over_the_entries_the_write_read_and_no_other`, by `Db::entries_gone_over`): a write
+that puts over one row in each of fifty leaves of a tree of twenty thousand rows, and its commit, go over at most 400
+entries of branches, about 320 with checks and 260 without, where 3,308 and 2,758. Cycles against W38b: a reply as the
+app writes one 6 to 11 parts in 100 fewer, a reply appended to 6 to 11, a step 4 to 8; instructions 8 to 13 on the
+replies and 5 to 9 on a step; the load 1 to 3 parts fewer cycles. The same file, byte for byte.
+
+**Read:** 298 entries gone over with checks, 240 without. The small trace's file is the same page for page as
+W38b's, but for the head.
+
+**Read by `counted.rs`, and not written before.** As first built it asked the allocator some 200 times more a
+commit of every leaf: a vector and a copy of a separator for each child written, in each pass of the commit. The
+count case of that commit said so on the day, when master was merged in. With the children written into one vector,
+each under its separator where it lies in the page:
+
+| What | Before | With W39 |
+| --- | --- | --- |
+| A commit that writes every leaf, asks | 1,392 to 1,422 (master) | 1,391 to 1,401 |
+| A reply flush, asks and bytes | 180 to 240; 280,000 to 345,000 | 162 to 186; 151,467 to 193,539 |
+| A flush that folds, asks and bytes | 1,345 to 1,385; 660,000 to 720,000 | 1,347 to 1,356; 521,090 to 549,786 |
+| A large put, bytes | 182,540 to 187,452 | 136,157 to 141,533 |
+| Pages made rows: a flush, one that folds, a large put | 5, 7, 1 | 0, 0, 0 |
+
+**Read in cycles and instructions** (2026-12-14, on a desk: two processes of each build, four sides loaded at once
+and timed by turns; each of the four ways one process of the one can be set against one of the other is a figure):
+
+| Row | Read of | W38b, medians of the two | With W39 | Time shorter by block, in 100 | Instructions fewer | Cycles fewer | Written before |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A step, nothing synced | 15,360 steps a side | 735.5 and 733.6 µs | 639.4 and 638.0 µs | 12.7 to 13.2 | 12.7 to 13.0 | 10.2 to 10.9 | Instructions 5 to 9; cycles 4 to 8 |
+| A reply as the app writes one | 50 replies a side | 398.39 and 393.82 ms | 349.58 and 346.17 ms | 11.2 to 13.1 | 6.5 to 6.6 | 10.4 to 11.2 | Instructions 8 to 13; cycles 6 to 11 |
+| A reply appended to | 20 replies a side | 6.825 and 6.835 s | 5.825 and 5.750 s | 14.7 to 15.9 | 8.7 to 8.8 | 14.3 to 15.1 | Instructions 8 to 13; cycles 6 to 11 |
+| The load | Once a side | 1,741 and 1,775 s | 1,744 and 1,772 s | Four loading at once | 0.5 to 0.8 more | 0.4 more to 1.7 fewer | Cycles 1 to 3 fewer |
+
+- **The step is over what was written, in instructions and in cycles.** I scaled the step from the profile of a
+  reply, where the folds' leaves are most of what a commit writes. What I expect and have not checked, there
+  being no profile of W38b's step: a step's commit writes a few leaves under as many branches, so the branches
+  were a larger part of it than of a reply.
+- **A reply's instructions are under and its cycles at the top or over.** What went with the entries was not
+  mostly instructions: it was a separator copied into memory of its own for each entry, and the allocator asked
+  for it. A flush asks for half the bytes it did. I wrote cycles as a share of instructions, as if what went ran
+  as the rest does; W38 missed the other way for the same reason, what it took away being a loop over bytes in
+  the cache.
+- **The load missed: its instructions are 0.5 to 0.8 parts more, both processes of the new build over both of
+  the old.** Not looked into. The same build's load read 0.9 parts apart between this run and the one before it
+  and 0.1 to 0.2 within a run, so half a part within a run is a difference and not the run.
+  What I expect and have not checked: the load cuts a leaf in two under its last branch at nearly every commit,
+  the one case the page saves nothing in, the branch being written entry by entry after it was searched where it
+  lies. A profile of the load would say.
+- **The step's cycles in this run are not the step's cycles in the run before it**: W38b's two processes read
+  42.8 and 42.9 G cycles for their steps here and 35.9 and 36.9 G there, over the same 95 G instructions. The
+  machine was doing something else while the steps were read. The sides are read by turns, so each build had
+  the same of it, and the replies' cycles are within 8 parts of the run before.
+
+**Mutants, by hand, with checks.** Thirty-eight of the kernel's side and eight of the format's. The format's eight
+all failed a case on the first run. Of the kernel's, thirteen lived the suites they were first run against, and
+each was a finding:
+
+- **The catalog** (one, and two more written for the fix): above.
+- **A page of no entry held as its page.** No writer lays one, and a file made elsewhere could hold one: a key has
+  no entry to be under in it. What may be held so is now what `Over::of` takes, with a case of a page of no entry
+  and of one with a separator that goes on elsewhere.
+- **A root of one entry held as its page, written over; and a root of two given way as if it had one** (two):
+  no commit writes a root of one entry, so one is made by hand over a leaf and over a branch, and a root of two
+  leaves is held to lay no entry.
+- **A root of one entry not seen to entry by entry where fences are seen to** (one): no case could tell the guard
+  from its absence, the root's one child holding its fence already and `write_tree` giving way either way. The
+  guard is removed.
+- **The interval of the entry beside a leaf that came to nothing** (two): no case deleted every row of a leaf by
+  its keys under a branch of a tree with a branch in it. One does now, of the first leaf, one within and the last,
+  under a root and under a branch.
+- **A branch fenced anew left as it was** (one): the cases of fences are of a tree of keys of 1,200 bytes, whose
+  separators go on elsewhere, so no branch of it is ever held as its page. The first case I wrote for it used
+  that tree too and the mutant lived it. The case is now of a tree whose separators lie whole in their pages, and
+  holds that the branch is its page before the commit.
+- **The keys under children not read not counted** (one): no case asked for the row with a number of rows before it
+  inside a write.
+- **Scans inside a write** (four): stopping an entry early, going forward for backward, starting at the first
+  entry, going on to the entry that begins at its end. No case scanned inside a write a tree with a branch in it.
+  One does now: every pair of ends over seven points, both ways, against the keys there are, and what two scans
+  read from the file with nothing kept, two pages each.
+
+All thirty-seven that remain fail a case. Not run without checks.
+
+**Found on the way.**
+
+- **A branch made entries after it was read had named nothing to the commit.** Nothing is noted of a branch held
+  as its page where it is read; made entries, joined, and its page let go of, its commit read the page again to
+  learn what it named. `left.rs` failed it. What the page names is now noted where it is made entries, and where
+  a spill writes it.
+- **The catalog's branches did not stand.** A commit goes into its trees to find what stands, and not into the
+  catalog, so the root of a catalog of two levels was read again. A mutant that dropped the catalog's kept pages
+  lived, there being no case of such a catalog that went far enough to lose a tree. The catalog's branches now
+  stand as a tree's do, and a case of eight hundred trees holds it.
+- **A scan inside a write** went over every entry of a branch in memory, and would have made every entry of one
+  held as its page. It goes to the entries its range covers.
+- **A forged page this store laid, held as its page, stopped the process** (found by CI, run 49270182015, on the
+  pull request's first run; my miss). A page this store laid is believed well formed with no pass over it (W26),
+  so a branch rewritten beneath the store, to the checksum and the stamp laid, was made its page with no entry of
+  it read, and the first key looked for under it met an entry outside the page where the code says no entry is
+  refused. `a_laid_page_forged_to_its_checksum_and_stamp_is_read_without_a_panic` of `checks/tests/laid.rs` failed
+  it in a build without checks, the only build in which that case writes, and I had run that suite with checks
+  alone. `Over::of` now reads each entry once, where the branch is made its page, and takes none with an entry
+  that is none: such a page is read entry by entry as before W39, and refused. It reads them where it asked each
+  whether its separator goes on, which `Branch::any_goes_on` answered from one byte an entry; that is gone from
+  the format. A case holds a page with an entry outside it, and one whose first or second entry names the file's
+  first page, to be held so by nobody; seven mutants of the one line each fail it. **Not timed:** the builds
+  timed above read one byte an entry there, and this reads each entry, once a branch a write.
+
+**What is left, by the profiles of W39's build** (2026-12-14, on a desk; 44,920 samples of the step, 7,225 of a
+reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each, a function with all under it):
+
+| What | A step | A reply as the app writes one | A reply appended to |
+| --- | --- | --- | --- |
+| The commit, all of it | 65.7 | 57.0 | 55.2 |
+| `pwrite` | 20.3 | 10.1 | 11.4 |
+| `Space::release_young` | 9.0 | 7.6 | 7.0 |
+| A page read from the file (`Store::page`) | 9.5 | 8.4 | 7.4 |
+| A get | 10.6 | 16.9 | 20.2 |
+| A put | 16.2 | 15.6 | 23.1 |
+| `load_given` | 6.9 | 6.8 | 4.4 |
+| The search of a branch held as its page (`Over::under`) | 1.9 | 7.3 | 9.8 |
+| `memcmp`, wherever | 2.3 | 6.4 | 9.1 |
+| The allocator | 7.4 | 7.8 | 5.8 |
+
+- **`release_young` and `wants_checkpoint` are before the runs piece** (#449, merged): the build profiled is cut
+  from a master before it. They are to be read again on master.
+- **The search of a branch where it lies is 7.3 parts of a reply as the app writes one and 9.8 of one appended
+  to**: of the first, 525 samples, 277 its own and 195 `memcmp`. W39 took `load_given` from 14.8 and 13.8 parts
+  of the two replies in W38b's build to 6.8 and 4.4, and this search is part of what it paid: in W38b's build it
+  was over entries in memory and no function of its own. Each look reads the whole entry, child and summary with
+  the separator, and orders the page's prefix against the key again. The next piece: the key is ordered against
+  the prefix once a page, and a look reads the separator alone. The same holds of a leaf's cells
+  (`cells::find`), on the read path too.
+- **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
+  store wrote is the owner's to decide (plan.md, W26's second part).
+
 **W29. A leaf says in its header whether every value of it is here (2026-12-13, by the kernel's writer; format 8).**
 Found in a plant at each commit's `reached`: the reply flushes walked 281,124 cells to find what lies elsewhere, and
 98.5% of them were in leaves with no value elsewhere, each walked to learn that. Bit 0 of a leaf's header byte 1 now
