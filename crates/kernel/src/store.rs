@@ -320,12 +320,7 @@ impl Rooms {
 
     /// Give back the room of a page read: kept if nothing else holds it and fewer than [`ROOMS`] are, and the
     /// allocator's again if not.
-    pub fn give(
-        &self,
-        #[cfg_attr(not(debug_assertions), expect(unused_mut, reason = "a build with checks fills it"))] mut room: Rc<
-            [u8],
-        >,
-    ) {
+    pub fn give(&self, room: Rc<[u8]>) {
         let mut read = self.read.borrow_mut();
         if Rc::strong_count(&room) != 1 || read.len() >= ROOMS {
             return;
@@ -333,7 +328,11 @@ impl Rooms {
         // Nothing is to be read of what was not copied: where a build checks itself, what was there is no longer
         // the page it was.
         #[cfg(debug_assertions)]
-        Rc::get_mut(&mut room).expect("nothing else holds it").fill(0xd5);
+        let room = {
+            let mut room = room;
+            Rc::get_mut(&mut room).expect("nothing else holds it").fill(0xd5);
+            room
+        };
         read.push(room);
     }
 
