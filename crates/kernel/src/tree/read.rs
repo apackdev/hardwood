@@ -76,7 +76,7 @@ impl<F: File> Db<F> {
     /// A row's value, read where it lies if that is not in memory.
     fn value(&mut self, value: &Value) -> Result<Bytes, Error> {
         match value {
-            Value::Here(bytes) => Ok(bytes.to_vec()),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(bytes.to_vec()),
             Value::There(spill) => self.spilled(spill),
             Value::Grown(grown) => self.grown_bytes(grown),
         }
@@ -86,7 +86,7 @@ impl<F: File> Db<F> {
     /// from where it lies.
     fn value_with<T>(&mut self, value: &Value, with: impl FnOnce(&[u8]) -> T) -> Result<T, Error> {
         match value {
-            Value::Here(bytes) => Ok(with(bytes)),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(with(bytes)),
             Value::There(spill) => Ok(with(&self.spilled(spill)?)),
             Value::Grown(grown) => Ok(with(&self.grown_bytes(grown)?)),
         }
@@ -95,7 +95,7 @@ impl<F: File> Db<F> {
     /// The summary of a row's value, which is read for it only if the tree keeps one.
     pub(super) fn summary_of(&mut self, layout: Layout, value: &Value) -> Result<Summary, Error> {
         match value {
-            Value::Here(bytes) => Ok(Summary::of(layout, bytes)),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(Summary::of(layout, bytes)),
             _ if layout.summary() == 0 => Ok(Summary::NONE),
             value => Ok(Summary::of(layout, &self.value(value)?)),
         }
@@ -132,6 +132,16 @@ impl<F: File> Db<F> {
             self.note(true, over.child(), (Vec::new(), over.children()));
         }
         node.by_rows()
+    }
+
+    /// A leaf the write that is open has read to change is the write's from there, and kept by nothing else (W37):
+    /// its first change then copies nothing, and the page is one its commit stops using, which nothing reads again.
+    /// A commit's own build is not such a write: it loads the catalog's pages once to count and once to write, and
+    /// the second finds them kept.
+    fn taken_out(&mut self, page: PageNumber) {
+        if self.write.is_some() {
+            self.kept.forget(page);
+        }
     }
 
     /// [`Db::load`], of a node a write is to change: a leaf laid as the writer lays it is held as its page's bytes
@@ -210,7 +220,8 @@ impl<F: File> Db<F> {
                     }
                 }
                 self.brought += bytes.len() + rests.values().map(Vec::len).sum::<usize>();
-                let laid = Buffer::of(Rc::clone(&bytes), rests);
+                self.taken_out(child.page);
+                let laid = Buffer::of(bytes, rests);
                 if let Some(write) = self.write.as_mut().filter(|write| write.seq == child.stamp) {
                     write.loaded.insert(child.page.get(), laid.spills().collect());
                 }
@@ -253,7 +264,8 @@ impl<F: File> Db<F> {
                     }
                 }
                 self.brought += bytes.len() + rests.values().map(Vec::len).sum::<usize>();
-                let laid = Buffer::of(Rc::clone(&bytes), rests);
+                self.taken_out(child.page);
+                let laid = Buffer::of(bytes, rests);
                 if let Some(write) = self.write.as_mut().filter(|write| write.seq == child.stamp) {
                     write.loaded.insert(child.page.get(), laid.spills().collect());
                 }
@@ -996,7 +1008,7 @@ impl<F: File> Db<F> {
                         continue;
                     }
                     let more = match value {
-                        Value::Here(bytes) => each(key, bytes),
+                        Value::Here(bytes) | Value::Hashed(bytes, _) => each(key, bytes),
                         value => each(key, &self.value(value)?),
                     };
                     if !more {
