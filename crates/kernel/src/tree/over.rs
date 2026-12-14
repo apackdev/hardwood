@@ -16,6 +16,7 @@
 //! rows: a range cut out of it, a join, a child that comes to nothing or to more than one page.
 
 #[allow(clippy::wildcard_imports)]
+use super::cells::Past;
 use super::*;
 
 /// Why no entry of the page is refused: [`Over::of`] read each, and the page is not written while it is held.
@@ -35,6 +36,14 @@ pub(super) struct Over {
     child: Child,
     /// The children the write has read into memory, each by which entry of the page it is under, in order.
     read: Vec<(u16, Node)>,
+    /// How many bytes every separator but the first's begins with alike, past the page's prefix: the first's is
+    /// the branch's fence, which a key is not looked for against, and under a fence of no bytes it shares nothing
+    /// with the rest, so the page's prefix is of no bytes whatever the rest share.
+    shared: u16,
+    /// What a key is looked for among with the page not read (W41): those shared bytes, and then for each
+    /// separator but the first's, in their order, the first eight bytes it has past them as a number
+    /// ([`cells::head`]), eight bytes each as the machine holds a number.
+    sought: Rc<[u8]>,
 }
 
 impl Over {
@@ -48,11 +57,43 @@ impl Over {
     /// reads its entries one by one, who refuses it.
     pub(super) fn of(page: Rc<[u8]>, child: &Child) -> Option<Over> {
         let branch = Branch::open(&page).ok()?;
-        let whole_here = branch.entries().all(|entry| entry.is_ok_and(|entry| entry.key.rest.is_none()));
-        if branch.is_empty() || !whole_here {
+        let len = branch.len();
+        if len == 0 {
             return None;
         }
-        Some(Over { page, child: *child, read: Vec::new() })
+        // The separators are in order, so what the second and the last begin with alike every one between does.
+        let shared = match len {
+            1 => 0,
+            _ => {
+                let (second, last) = (branch.key(1).ok()?.here, branch.key(len - 1).ok()?.here);
+                second.iter().zip(last).take_while(|(one, other)| one == other).count()
+            }
+        };
+        let mut sought = Vec::with_capacity(shared + 8 * (len - 1));
+        for (nth, entry) in branch.entries().enumerate() {
+            let key = entry.ok()?.key;
+            if key.rest.is_some() {
+                return None;
+            }
+            match nth {
+                0 => {}
+                1 => {
+                    sought.extend_from_slice(&key.here[..shared]);
+                    sought.extend_from_slice(&cells::head(&key.here[shared..]).to_ne_bytes());
+                }
+                // A page whose separators are not in order is no page a writer lays: one of them may be shorter
+                // than what the second and the last share, and is then as one that ends there.
+                _ => sought.extend_from_slice(&cells::head(key.here.get(shared..).unwrap_or(&[])).to_ne_bytes()),
+            }
+        }
+        let shared = u16::try_from(shared).ok()?;
+        Some(Over { page, child: *child, read: Vec::new(), shared, sought: sought.into() })
+    }
+
+    /// The bytes held beside the page for a key to be looked for among: what a write that holds it has brought
+    /// into memory beyond the page.
+    pub(super) fn beside(&self) -> usize {
+        self.sought.len()
     }
 
     /// What its parent said of the page when it was read.
@@ -101,14 +142,47 @@ impl Over {
     ///
     /// `ordered` counts the prefix the key is set against, and `separators` each separator the key is ordered
     /// against where it lies in the page.
+    ///
+    /// The page is read only where the first eight bytes of a separator, past what the separators share, are the
+    /// key's too: the key is set against the page's prefix, then against what the separators share, and its next
+    /// eight bytes as a number against each separator's, every one of them and with no branch taken on any. The
+    /// separators whose number is less are before the key and those whose number is more are past it
+    /// ([`cells::head`]); those with the key's number, if there are any, are ordered against it where they lie.
     pub(super) fn under(&self, key: &[u8], ordered: &mut u64, separators: &mut u64) -> usize {
         let branch = self.branch();
+        let (begins, heads) = self.sought.split_at(usize::from(self.shared));
+        let last = heads.len() / 8;
         let past = cells::past(branch.prefix(), key, ordered);
+        let left = match past {
+            Past::Rest(left) => left,
+            // Every separator is before the key, or every one is past it.
+            Past::Every(Ordering::Less) => return last,
+            Past::Every(_) => return 0,
+        };
+        let common = begins.len().min(left.len());
+        match begins[..common].cmp(&left[..common]) {
+            // The key ends within what the separators share: every one of them goes on past it.
+            Ordering::Equal if left.len() < begins.len() => return 0,
+            Ordering::Equal => {}
+            Ordering::Less => return last,
+            Ordering::Greater => return 0,
+        }
+        let sought = cells::head(&left[begins.len()..]);
+        let (mut before, mut upto) = (0, 0);
+        for head in heads.as_chunks::<8>().0 {
+            let head = u64::from_ne_bytes(*head);
+            before += usize::from(head < sought);
+            upto += usize::from(head <= sought);
+        }
+        if before == upto {
+            return before;
+        }
+        // Those between have the key's number: ordered against it where they lie, by halving.
         let order = |nth: usize| {
             *separators += 1;
-            cells::order_past(&past, &branch.key(nth + 1)?, nowhere)
+            cells::order_past(&past, &branch.key(before + nth + 1)?, nowhere)
         };
-        cells::below(branch.len().saturating_sub(1), true, order).expect(HELD)
+        before + cells::below(upto - before, true, order).expect(HELD)
     }
 
     /// What the page says of the child under an entry.
