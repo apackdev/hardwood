@@ -980,6 +980,9 @@ pub struct Db<F: File> {
     looked: u64,
     /// How many times a key was ordered against a page's prefix ([`Db::prefixes_ordered`]).
     prefixes: u64,
+    /// How many separators a key was ordered against where they lie in a branch held as its page
+    /// ([`Db::separators_ordered`]).
+    separators: u64,
     /// Whether a get reads a leaf that is believed and not kept by parts ([`Db::read_leaves_in_parts`]).
     in_parts: bool,
     /// The bytes the parts of such a leaf are copied into, each where it lies in its page.
@@ -1493,6 +1496,7 @@ impl<F: File> Db<F> {
             gone_into: 0,
             looked: 0,
             prefixes: 0,
+            separators: 0,
             in_parts: false,
             parts: Vec::new(),
             parted: None,
@@ -1784,6 +1788,14 @@ impl<F: File> Db<F> {
     #[must_use]
     pub fn prefixes_ordered(&self) -> u64 {
         self.prefixes
+    }
+
+    /// How many separators a key has been ordered against where they lie in the page of a branch a write holds as
+    /// its page, since this database was opened: what a search of such a branch reads of its page beyond what the
+    /// first bytes of its separators, kept in order beside it, do not tell (W41).
+    #[must_use]
+    pub fn separators_ordered(&self) -> u64 {
+        self.separators
     }
 
     /// How many cells of leaves have been looked at for keys asked for together ([`Db::get_many_with`]), since it
@@ -3381,6 +3393,100 @@ mod tests {
         assert_eq!(db.get(At::Newest, b"t", &5_u32.to_be_bytes()), Ok(Some(vec![7; 1000])));
     }
 
+    /// A key is under the entry of a branch held as its page that its bytes say, whatever the separators share and
+    /// however they begin (W41): the last entry whose separator, the page's prefix and then what the entry has, is not
+    /// past the key, and the first if none. Of pages with a prefix and with none, under a fence of no bytes and under
+    /// one of some, whose separators share nothing or share bytes, are told apart within eight bytes past what they
+    /// share or only after, end where another goes on, and end with a byte that is zero. Each key looked for is a
+    /// separator, one with a byte more or a byte fewer, or begins otherwise. And the page is read only for the
+    /// separators whose first eight bytes are the key's.
+    #[test]
+    fn a_key_is_under_the_entry_its_bytes_say_whatever_the_separators_share_or_begin_with() {
+        let child = Child {
+            page: PageNumber::new(9).expect("a page"),
+            checksum: 0,
+            stamp: Seq::NONE,
+            interval: Seq::NONE,
+            count: 1,
+            hash: [0; 16],
+        };
+        // What follows what the separators share: none, one, two and three bytes of a zero, a letter and the
+        // greatest byte, in order.
+        let mut tails: Vec<Vec<u8>> = Vec::from([Vec::new()]);
+        for len in 1..=3_u32 {
+            for digits in 0..3_u32.pow(len) {
+                tails.push((0..len).map(|at| [0, b'm', 0xff][(digits / 3_u32.pow(at) % 3) as usize]).collect());
+            }
+        }
+        tails.sort();
+        assert_eq!(tails.len(), 40);
+        let (mut looked, mut read, mut told_by_number) = (0_u64, 0_u64, 0_u64);
+        for prefix in [&b""[..], b"p:"] {
+            for fence in [&b""[..], b"k"] {
+                for shared in [&b""[..], b"k", b"kept/"] {
+                    // Eight bytes every tail follows: then the first eight bytes past what is shared tell none apart.
+                    for middle in [&b""[..], b"12345678"] {
+                        for step in [1, 3, 40] {
+                            let mut heres: Vec<Vec<u8>> =
+                                tails.iter().step_by(step).map(|tail| [shared, middle, tail].concat()).collect();
+                            heres.retain(|here| here.as_slice() > fence);
+                            heres.insert(0, fence.to_vec());
+                            let mut page = vec![0; 16_384];
+                            let mut writer = branch::Writer::new(&mut page, Seq::NONE, prefix, 0).expect("it is begun");
+                            for here in &heres {
+                                let entry = branch::Entry { key: Part::whole(here), child, summary: &[] };
+                                writer.push(&entry).expect("a page holds it");
+                            }
+                            writer.finish();
+                            let over = Over::of(page.into(), &child).expect("a page of entries");
+                            assert_eq!(over.len(), heres.len());
+                            let whole: Vec<Vec<u8>> = heres.iter().map(|here| [prefix, here].concat()).collect();
+                            let mut keys: Vec<Vec<u8>> = Vec::from([Vec::new(), b"o".to_vec(), b"q:kept/".to_vec()]);
+                            keys.push(prefix.to_vec());
+                            for separator in &whole {
+                                keys.push(separator.clone());
+                                keys.push([separator.as_slice(), &[0]].concat());
+                                keys.push([separator.as_slice(), b"z"].concat());
+                                keys.push(separator[..separator.len().saturating_sub(1)].to_vec());
+                                let mut other = separator.clone();
+                                if let Some(last) = other.last_mut() {
+                                    *last = last.wrapping_add(1);
+                                }
+                                keys.push(other);
+                            }
+                            for tail in &tails {
+                                keys.push([prefix, shared, tail].concat());
+                                keys.push([prefix, shared, middle, tail, b"1"].concat());
+                            }
+                            for key in &keys {
+                                let says = whole[1..].iter().filter(|separator| separator.as_slice() <= key).count();
+                                let (mut ordered, mut separators) = (0, 0);
+                                let under = over.under(key, &mut ordered, &mut separators);
+                                assert_eq!(under, says, "{key:?} under {whole:?}");
+                                assert_eq!(ordered, 1, "the page's prefix, once");
+                                // No more of the page is read than a halving among the separators that begin as the
+                                // key does for eight bytes past what is shared.
+                                let rest = key.strip_prefix(prefix).and_then(|rest| rest.strip_prefix(shared));
+                                let begin_alike = rest.map_or(0, |rest| {
+                                    let begins = |bytes: &[u8]| bytes[..bytes.len().min(8)].to_vec();
+                                    let number = |bytes: &[u8]| [begins(bytes), vec![0; 8]].concat()[..8].to_vec();
+                                    let alike = |here: &&Vec<u8>| number(&here[shared.len()..]) == number(rest);
+                                    heres[1..].iter().filter(alike).count() as u64
+                                });
+                                let most = u64::from(u64::BITS - begin_alike.leading_zeros());
+                                assert!(separators <= most, "{separators} read for {begin_alike} alike: {key:?}");
+                                looked += 1;
+                                read += separators;
+                                told_by_number += u64::from(separators == 0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(looked > 10_000 && told_by_number > looked / 2 && read > 5_000, "{looked} {told_by_number} {read}");
+    }
+
     /// A branch page is held as its page only where it has an entry and none of its separators goes on elsewhere
     /// (W39): one of no entry, which no writer lays and a file made elsewhere could hold, has no entry for a key to
     /// be under, and a separator that goes on elsewhere is not whole where it lies.
@@ -3411,7 +3517,7 @@ mod tests {
         assert!(Over::of(laid(&[Part::whole(b""), goes_on]), &child).is_none(), "a separator that goes on elsewhere");
         let over = Over::of(laid(&[Part::whole(b""), Part::whole(b"m")]), &child).expect("a page of two entries");
         let mut ordered = 0;
-        let mut under = |key: &[u8]| over.under(key, &mut ordered);
+        let mut under = |key: &[u8]| over.under(key, &mut ordered, &mut 0);
         assert_eq!((over.len(), under(b"a"), under(b"m"), under(b"z")), (2, 0, 1, 1));
         // Nor is one with an entry that is none: a page this store laid is believed well formed with no pass over it
         // (W26), so one rewritten beneath the store comes this far, and is left to whoever reads its entries to refuse.

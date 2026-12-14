@@ -188,7 +188,7 @@ impl<F: File> Db<F> {
                 self.store.hold_structure(child.page, expected);
             }
             if let Some(over) = Over::of(Rc::clone(&bytes), child) {
-                self.brought += bytes.len();
+                self.brought += bytes.len() + over.beside();
                 return Ok(Node::Over(Rc::new(over), Read::of(child)));
             }
         }
@@ -406,7 +406,7 @@ impl<F: File> Db<F> {
             Node::Branch(entries, _) => self.get_in_with(&entries[Self::under(entries, key)].1, level - 1, key, with),
             // The entry found where the page has it, and under it the child read or the page the entry names.
             Node::Over(over, _) => {
-                let at = over.under(key, &mut self.prefixes);
+                let at = over.under(key, &mut self.prefixes, &mut self.separators);
                 match over.at(at) {
                     Some(child) => self.get_in_with(child, level - 1, key, with),
                     None => self.get_on_page_with(&over.says(at).child, level - 1, key, with),
@@ -963,13 +963,15 @@ impl<F: File> Db<F> {
             // its end is under, each found where the page has it: no other entry is looked at (W39).
             Node::Over(over, _) => {
                 let first = match &range.0 {
-                    Bound::Included(start) | Bound::Excluded(start) => over.under(start, &mut self.prefixes),
+                    Bound::Included(start) | Bound::Excluded(start) => {
+                        over.under(start, &mut self.prefixes, &mut self.separators)
+                    }
                     Bound::Unbounded => 0,
                 };
                 let past = match &range.1 {
-                    Bound::Included(end) => over.under(end, &mut self.prefixes) + 1,
+                    Bound::Included(end) => over.under(end, &mut self.prefixes, &mut self.separators) + 1,
                     // An entry that begins at the end has no key before it.
-                    Bound::Excluded(end) => match over.under(end, &mut self.prefixes) {
+                    Bound::Excluded(end) => match over.under(end, &mut self.prefixes, &mut self.separators) {
                         last if last > 0 && over.begins_at(last, end) => last,
                         last => last + 1,
                     },

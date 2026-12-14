@@ -918,14 +918,17 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     // asked than was, each such branch being laid by the writer as well and made entries to be weighed: 2,244 to
     // 2,927 asks for 925,000 to 1,043,834 bytes, and 6,122 to 6,152 for 1,888,846 to 1,922,406 where it folds.
     // Read, not written before.
+    // W41: a branch held as its page asks once more, for the first eight bytes of each of its separators kept in
+    // order beside it, which was written before it: five asks a flush and some 1,560 bytes, 167 to 191 asks for
+    // 153,026 to 195,098 bytes; where it folds seven and some 2,220, 1,354 to 1,363 for 523,307 to 552,003.
     let (often, bytes) = match (folds, checked, checkpointed) {
-        (false, false, false) => (160..=192, 147_000..=187_000),
-        (false, false, true) => (155..=195, 146_000..=199_000),
+        (false, false, false) => (165..=197, 148_500..=189_000),
+        (false, false, true) => (160..=200, 147_500..=201_000),
         (false, true, false) => (2_200..=2_980, 915_000..=1_050_000),
         (false, true, true) => (2_200..=2_980, 915_000..=1_055_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_340..=1_365, 515_000..=549_000),
-        (true, false, true) => (1_340..=1_365, 516_000..=556_000),
+        (true, false, false) => (1_347..=1_372, 517_000..=552_000),
+        (true, false, true) => (1_347..=1_372, 518_000..=559_000),
         (true, true, false) => (6_100..=6_150, 1_875_000..=1_925_000),
         (true, true, true) => (6_100..=6_175, 1_880_000..=1_935_000),
     };
