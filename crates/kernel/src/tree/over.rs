@@ -42,8 +42,8 @@ pub(super) struct Over {
     shared: u16,
     /// What a key is looked for among with the page not read (W41): those shared bytes, and then for each
     /// separator but the first's, in their order, the first eight bytes it has past them as a number
-    /// ([`cells::head`]), eight bytes each as the machine holds a number.
-    sought: Rc<[u8]>,
+    /// ([`cells::head`]), eight bytes each as the machine holds a number. One run of bytes, asked for once.
+    sought: Vec<u8>,
 }
 
 impl Over {
@@ -87,7 +87,7 @@ impl Over {
             }
         }
         let shared = u16::try_from(shared).ok()?;
-        Some(Over { page, child: *child, read: Vec::new(), shared, sought: sought.into() })
+        Some(Over { page, child: *child, read: Vec::new(), shared, sought })
     }
 
     /// The bytes held beside the page for a key to be looked for among: what a write that holds it has brought
