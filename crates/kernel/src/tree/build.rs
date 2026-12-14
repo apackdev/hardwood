@@ -891,11 +891,11 @@ impl<F: File> Db<F> {
     /// hundred children one of which changed, laying it again entry by entry was a ninth of a large write's time.
     /// Nothing, where it is not such a branch, and [`Db::write_branches`] writes it.
     ///
-    /// It is such a branch where its page was kept as it was read ([`Read::was`]: no separator of it goes on
-    /// elsewhere), every entry is under a separator read from that page, they are all of the page's and in its
-    /// order, the first is the fence the branch is written under, each came to one page, and the summary is as wide
-    /// as the page has it. The page a writer lays for those separators is then the page read, but for the children:
-    /// a build with checks lays it as well, and holds the two equal.
+    /// It is such a branch where it has the page it was read from still ([`Read::was`]: its entries are the page's,
+    /// and none of its separators goes on elsewhere) and is written under the fence it had, its first separator.
+    /// `below` is what its entries came to, one page each, which whoever calls this has seen to. The page a writer
+    /// lays for those separators is then the page read, but for the children: a build with checks lays it as well,
+    /// and holds the two equal.
     fn written_over(
         &mut self,
         entries: &[(Sep, Node)],
@@ -905,28 +905,11 @@ impl<F: File> Db<F> {
         seq: Seq,
         layout: Layout,
     ) -> Result<Option<Under>, Error> {
-        let Some(Was { page: was, keys }) = &read.was else { return Ok(None) };
-        let wide = layout.summary();
-        let stands = below.len() == entries.len()
-            && was.len() == self.store.page_size()
-            && Branch::open(was).is_ok_and(|branch| branch.len() == entries.len() && branch.summary() == wide)
-            && entries.first().is_some_and(|(first, _)| first.as_slice() == fence)
-            && entries
-                .iter()
-                .try_fold(0, |from, (separator, _)| match separator {
-                    Sep::Read(buffer, begins, ends) if Rc::ptr_eq(buffer, keys) && *begins == from => Some(*ends),
-                    _ => None,
-                })
-                .is_some_and(|ends| ends as usize == keys.len())
-            // What each child was written under is the separator its entry has, and the first the fence: the very
-            // bytes, where a page not changed or a leaf held as its page was written under what it was given.
-            && entries.iter().zip(below).enumerate().all(|(at, ((separator, _), (under, _)))| {
-                let (separator, under): (&[u8], &[u8]) = (if at == 0 { fence } else { separator }, under);
-                core::ptr::eq(separator, under) || separator == under
-            });
-        if !stands {
+        let Some(was) = &read.was else { return Ok(None) };
+        if entries.first().is_none_or(|(first, _)| first.as_slice() != fence) {
             return Ok(None);
         }
+        let wide = layout.summary();
         if self.plan.counting && !self.plan.whole {
             #[cfg(debug_assertions)]
             {
@@ -950,9 +933,12 @@ impl<F: File> Db<F> {
             branch::write_over(&mut page, seq, under, |before, input| file.crc32c(before, input))
         }
         .map_err(Error::NotTheTree)?;
+        // Each child was written under the separator its entry has, the first under the fence: a node written as one
+        // page is under the fence it was given. So the writer, given what was written, lays this page.
         #[cfg(debug_assertions)]
         {
             let size = self.store.page_size();
+            assert_eq!(below.len(), entries.len(), "each entry of a branch written over came to one page");
             let cuts = branch_cuts(below.len(), |at| below[at].0.as_ref(), wide, size, false);
             assert_eq!(cuts.len(), 1, "a branch written over its separators is one page as a writer cuts it");
             let (from, to, prefix) = cuts[0];
@@ -1145,7 +1131,7 @@ impl<F: File> Db<F> {
     /// What is joined is one node, read from the pages of both. Nothing a read can see is changed: the rows
     /// are the same rows under the same branch, and the separator that was between them is gone with the entry.
     fn settle(&mut self, node: &mut Node, level: u8, wide: usize, last: bool) -> Result<(), Error> {
-        let Node::Branch(entries, _) = node else { return Ok(()) };
+        let Node::Branch(entries, read) = node else { return Ok(()) };
         let size = self.store.page_size();
         let is_small = |child: &Node| (1..size / 2).contains(&weight(child, size, wide));
         // Only what is in memory is joined: a branch all of whose children are pages has nothing small in it
@@ -1223,6 +1209,8 @@ impl<F: File> Db<F> {
             let [one, other] = both;
             (entries[into].1, entries[from].1) = (one, other);
             let (separator, joined) = entries.remove(from);
+            // The branch has an entry fewer than its page, and is not that page written over (W38).
+            read.was = None;
             let begins = entries[into].0.clone();
             // Kept in every build: whether the next join gives back the pages read is weighed by it.
             let met_now;
@@ -1286,6 +1274,8 @@ impl<F: File> Db<F> {
                         first.0 = separator;
                     }
                     Rc::make_mut(under).append(more);
+                    // It has the other's entries with its own, and is no page written over (W38).
+                    read.was = None;
                     // Where the two met is recorded by a key the joined branch has before anything settles: its first
                     // written entry's, which the separator is where that entry was the first. A branch's first entry
                     // keeps the key it was written with, which may be below the separator its parent holds for it.

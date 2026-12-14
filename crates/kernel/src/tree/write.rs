@@ -86,10 +86,12 @@ impl<F: File> Db<F> {
                 }
                 Ok(found.is_ok())
             }
-            Node::Branch(entries, _) => {
+            Node::Branch(entries, read) => {
                 let entries = Rc::make_mut(entries);
                 if entries.is_empty() {
-                    // Everything under it was cut out. What is put goes into a way down made for it.
+                    // Everything under it was cut out. What is put goes into a way down made for it. What took the
+                    // branch's entries let go of its page (W38), so this entry is given to no page written over.
+                    debug_assert!(read.was.is_none(), "a branch left with nothing has not the page it was read from");
                     entries.push((Sep::Own(Vec::new()), self.nothing(level - 1)));
                 }
                 let at = Self::under(entries, key);
@@ -211,7 +213,7 @@ impl<F: File> Db<F> {
                 rows.retain(|(key, _)| !(after_start(range, key) && before_end(range, key)));
                 Ok((before - rows.len()) as u64)
             }
-            Node::Branch(entries, _) => {
+            Node::Branch(entries, read) => {
                 let entries = Rc::make_mut(entries);
                 let (mut gone, mut at) = (0, 0);
                 while at < entries.len() {
@@ -225,6 +227,8 @@ impl<F: File> Db<F> {
                         Node::Page(child) if all => {
                             gone += child.count;
                             entries.remove(at);
+                            // The branch has an entry fewer than its page, and is not that page written over.
+                            read.was = None;
                             // The keys it covered are its neighbour's now, the one before or, if it was the first,
                             // the one after: that entry's interval moves, though its page is not written.
                             let neighbour = if at > 0 { at - 1 } else { 0 };

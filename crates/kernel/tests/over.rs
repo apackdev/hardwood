@@ -1,6 +1,8 @@
 //! A branch written again over the separators it was read with is its page with what it says of its children written
 //! over, and no entry of it is laid (W38).
 
+use std::ops::Bound;
+
 use hardwood_format::seq::Seq;
 use hardwood_kernel::tree::{At, Db};
 use hardwood_sim::Sim;
@@ -140,4 +142,36 @@ fn a_branch_with_a_separator_that_goes_on_elsewhere_is_laid() {
         let value = if n % 7 == 0 { vec![5; 300] } else { vec![n as u8; 300] };
         assert_eq!(db.get(At::Newest, b"t", &long(n)).expect("it is read"), Some(value), "row {n}");
     }
+}
+
+/// Whatever row a range cut out of the tree begins at, and whatever row one cut from its start ends at, what is left
+/// is whole and is the rows outside the range. Among the rows are those a leaf begins at: there the cut takes whole
+/// leaves from a branch and reads none of them, and the branch is left fewer entries than its page, each a page
+/// still, and is laid. And among them is the row a branch begins at: there the branch after the cut comes first
+/// under the root, each of its entries a page still and all its page's, and it is laid under the root's fence and
+/// not written over the separator it had, which a build with checks holds to what a writer lays.
+#[test]
+fn a_branch_a_range_is_cut_from_or_cut_up_to_is_laid() {
+    const ROWS: u64 = 420;
+    let value = |n: u64| vec![n as u8; 700];
+    let mut laid = 0;
+    for at in (0..=ROWS).step_by(1) {
+        for (low, high) in [(0, at), (at, ROWS)] {
+            // Five rows to a leaf: some eighty leaves under two branches or three, under a root.
+            let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+            db.begin().expect("no write is open");
+            for n in 0..ROWS {
+                db.put(b"t", &row(n), &value(n)).expect("a write is open");
+            }
+            db.commit().expect("it is committed");
+            let before = db.entries_laid();
+            db.begin().expect("no write is open");
+            let range = (Bound::Included(row(low)), Bound::Excluded(row(high)));
+            assert_eq!(db.delete_range(b"t", &range), Ok(high - low), "{low} to {high}");
+            db.commit().expect("it is committed");
+            laid += db.entries_laid() - before;
+            holds(&mut db, ROWS, |n| (!(low..high).contains(&n)).then(|| value(n)));
+        }
+    }
+    assert!(laid > 0, "no cut left a branch to be laid");
 }

@@ -569,24 +569,12 @@ struct Read {
     /// Of a node others were joined to, each in order: where it began, as its parent's separator had it, and its
     /// entry's interval, none if it came to cover keys another covered. The node's own interval is then none.
     parts: Vec<(Bytes, Option<Seq>)>,
-    /// Of a branch: the page it was read from, where none of its separators goes on elsewhere. Written again over
-    /// those separators, each leading to one page still, the branch is that page with what it says of its children
-    /// written over (W38): [`Db::written_over`].
-    was: Option<Was>,
-}
-
-/// A branch's page as it was read, and the buffer its separators were read into, each whole and one after another:
-/// an entry under a separator that lies in this buffer is an entry of this page.
-#[derive(Clone)]
-struct Was {
-    page: Rc<[u8]>,
-    keys: Rc<Vec<u8>>,
-}
-
-impl core::fmt::Debug for Was {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "a page of {} bytes", self.page.len())
-    }
+    /// Of a branch: the page it was read from, while its entries are that page's, each in its place, and none of its
+    /// separators goes on elsewhere. Written again with each entry leading to one page still, the branch is this
+    /// page with what it says of its children written over (W38): [`Db::written_over`]. Whatever takes an entry
+    /// from a branch in memory or gives it one lets go of the page: a range cut out of it, and a join, of the branch
+    /// an entry is taken from and of the branch that is given another's entries.
+    was: Option<Rc<[u8]>>,
 }
 
 /// Whether two runs of keys, each from its separator to where the next begins, none for the last, have a key in
