@@ -1453,6 +1453,28 @@ sixth, the held values looked for without first asking whether any is held, no c
 removed. **In time: not read.** It is one hash and two asks of each replacing put; the reading is the next run of
 the rows on CI.
 
+**W28. A put's tree and key are held once and shared (2026-12-13, by the measurer).** Found in the sample of the
+reply appended to, `did` at 3.0 to 4.5% of a flush: every put and delete cloned the tree's name and the key for what
+was done, cloned both again to look in the keys done since the mark (a map of pairs), and the commit cloned both
+again with the list. Six asks, of which one is needed. `Done::Put` and `Done::Delete` now hold the two as `Shared`,
+and the keys done since the mark are kept by tree and then by key, each looked for by the bytes the caller passed: a
+key done again asks for nothing, a new key for its bytes once, a tree's name once a write. **Written before it**
+(`6f85365`, three count cases changed first and failing in both builds; puts counted by a plant read at each
+section's ends): five asks fewer a put, two more a write. **Read:** the every-leaf commit of 200 puts 1,826 to 1,836
+in release and 23,938 to 23,974 with checks, both as written; a flush that folds, 101 puts, 1,557 to 1,576 where
+1,550 to 1,575 was written, and 5,153 to 5,197 where 5,150 to 5,195; a reply flush 11 fewer, 253 to 256, and the
+large put 3 fewer, 122 to 139, as written. **What `6f85365` wrote as today's for those two was wrong:** it was
+theirs before W27, whose record said W27 left them unmoved; W27's record is corrected above. **A reading taken
+wrongly and caught:** a new case's first figures came from stale objects, a worktree of the earlier commit having
+built into the same target directory after this tree's sources were last written; sources touched, it read
+otherwise. **A case of its own, written after the change:** a key put 81 times in a write against 41, some five asks
+a put more (187 to 198 for forty) where nine (347 to 362 against `6f85365`, failing). **Mutants, eight by hand, all
+failing a case:** the key copied anew when done again (the new case); the tree's name copied anew for each, and a
+new key copied twice (three and four count cases); a key done again said again, or taking the place of the first
+thing done, and something else done leaving the keys done before it (the kernel's `replay` cases); a put bringing
+nothing toward the bound, and the bound not held after a put (its `spill` cases). **In time: not read**; the reading
+is the next run of the rows on CI.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system

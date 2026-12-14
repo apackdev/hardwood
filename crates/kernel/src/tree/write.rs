@@ -329,28 +329,51 @@ impl<F: File> Db<F> {
     /// Say what the write that is open did.
     fn did(&mut self, done: Done) {
         let Some(write) = self.write.as_mut() else { return };
-        match &done {
-            Done::Put { key, value, .. } => self.brought += key.len() + value.len(),
-            Done::Append { key, bytes, .. } => self.brought += key.len() + bytes.len(),
-            _ => {}
+        if let Done::Append { key, bytes, .. } = &done {
+            self.brought += key.len() + bytes.len();
         }
-        match &done {
-            // Puts and deletes of keys apart, with nothing else between, come to the same whatever their order: one of
-            // a key put or deleted before takes the place of that one, and the record says the key once.
-            Done::Put { tree, key, .. } | Done::Delete { tree, key } => {
-                match write.latest.entry((tree.clone(), key.clone())) {
-                    Entry::Occupied(at) => write.done[*at.get()] = done,
-                    Entry::Vacant(at) => {
-                        at.insert(write.done.len());
-                        write.done.push(done);
-                    }
-                }
+        debug_assert!(!matches!(done, Done::Put { .. } | Done::Delete { .. }), "a put or a delete is said by `did_to`");
+        write.latest.clear();
+        write.done.push(done);
+        self.hold_to_bound();
+    }
+
+    /// Say that the write that is open put or deleted `key` in `tree`: `done` makes what it did of the two, shared.
+    ///
+    /// Puts and deletes of keys apart, with nothing else between, come to the same whatever their order: one of a key
+    /// put or deleted before takes the place of that one, and the record says the key once.
+    fn did_to(&mut self, tree: &[u8], key: &[u8], done: impl FnOnce(Shared, Shared) -> Done) {
+        let Some(write) = self.write.as_mut() else { return };
+        let name = match write.latest.get_key_value(tree) {
+            Some((name, _)) => name.clone(),
+            None => {
+                let name = Shared::from(tree);
+                write.latest.insert(name.clone(), BTreeMap::new());
+                name
             }
-            _ => {
-                write.latest.clear();
-                write.done.push(done);
+        };
+        let keys = write.latest.get_mut(tree).expect("it is there or was put there");
+        let done = match keys.get_key_value(key) {
+            Some((key, &at)) => {
+                let done = done(name, key.clone());
+                write.done[at] = done;
+                &write.done[at]
             }
+            None => {
+                let key = Shared::from(key);
+                keys.insert(key.clone(), write.done.len());
+                write.done.push(done(name, key));
+                write.done.last().expect("it was pushed")
+            }
+        };
+        if let Done::Put { key, value, .. } = done {
+            self.brought += key.len() + value.len();
         }
+        self.hold_to_bound();
+    }
+
+    /// Hold the write that is open to its bound, once enough has been brought in to be worth the count.
+    fn hold_to_bound(&mut self) {
         // Counting is a walk of every row the write has, so it waits for an eighth of the bound to be brought in, or
         // a page: it is then a few steps for each row brought, and what the write has passes the bound by that and
         // by what one operation brings, and no more.
@@ -609,7 +632,7 @@ impl<F: File> Db<F> {
             (held.root, held.height) = (Some(root), height);
             was
         })?;
-        self.did(Done::Put { tree: tree.to_vec(), key: key.to_vec(), value });
+        self.did_to(tree, key, |tree, key| Done::Put { tree, key, value });
         Ok(was.unwrap_or(false))
     }
 
@@ -706,7 +729,7 @@ impl<F: File> Db<F> {
         })?;
         let was = was.unwrap_or(false);
         if was {
-            self.did(Done::Delete { tree: tree.to_vec(), key: key.to_vec() });
+            self.did_to(tree, key, |tree, key| Done::Delete { tree, key });
         }
         Ok(was)
     }
