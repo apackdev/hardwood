@@ -1475,6 +1475,63 @@ thing done, and something else done leaving the keys done before it (the kernel'
 nothing toward the bound, and the bound not held after a put (its `spill` cases). **In time: not read**; the reading
 is the next run of the rows on CI.
 
+**W30. What was under a key is copied out only for what reads it (2026-12-13, by the measurer).** Found reading
+`change_with` for the put's share of a flush: its laid arm copied the row's value out of its cell (`laid.get`) for
+every put and delete and gave it to a closure that, for those two, reads nothing; only an append reads what was
+there. `change_with` is now told whether its closure reads, by a word a branch passes down. **Written before it**
+(`e48328c`, four count cases failing in release and three with checks; counted by a plant read at each section's
+ends at W28's head, the figures re-read there with sources touched): 202 asks fewer a commit of the every-leaf case,
+its 200 puts and two of the catalog's; 4 a reply flush; 39 a flush that folds; 2 the large put; 40 for forty more
+puts of one key. **Read, release:** 1,624 to 1,634, 249 to 252, 1,518 to 1,537 and 153 to 158, each as written. With
+checks 23,735 to 23,771 and 5,111 to 5,155, one and three fewer than written. The large put 119 to 137 where 120 to
+137 was written: its first round asks 3 fewer, which the plant showed and was written down as 2. **Mutants, five by
+hand, all failing a case:** a put reading what was there, the copy made only when not read, and a branch passing
+down that it reads (four count cases); an append given nothing (eleven of the kernel's `appends` cases); a branch
+passing down that it does not read (one). **In time: not read.**
+
+**W31. A tree the write has is kept under the name it had (2026-12-13, by the measurer).** Found by listing the size
+of each ask of a put done again (a plant in `counted.rs`'s allocator, reversed): beside the value's own, one ask of
+the tree's name's length. `changing`, the one way a tree is changed, takes the tree out of the write's trees and
+puts it back, and put it back under a copy of its name. It is now taken out with the name it was kept under
+(`remove_entry`) and put back under that. **Written before it** (`W30`'s head re-read, sources touched; three count
+cases failing first in both builds): 199 asks fewer a commit of the every-leaf case, 98 a flush that folds, 1 a
+reply flush, none the large put, 40 for forty more puts of a key. **Read:** 1,425 to 1,435 and 23,536 to 23,572 with
+checks; 1,420 to 1,439 and 5,013 to 5,057; 119 to 137; 113 to 118: each as written. **Mutants, four by hand:** the
+tree put back under a copy of its name fails four count cases; a tree taken away forgotten, a `replay` case; a
+failed change losing the write's tree, `a_commit_the_system_refuses_is_made_again_and_nothing_is_lost`. **One
+survived every case I had run:** a failed change to a tree not yet the write's making it the write's, a guard older
+than this piece. I took it for one no case could see, a failed change having changed no row. The kernel's writer
+gave the input that sees it: a refused change has read its leaf into memory on the way down, so a tree wrongly kept
+is written again by the commit. `a_refused_change_leaves_its_tree_out_of_the_write` holds it: two databases made
+alike, one refused an append in the write and one not, end at the same page; under the mutant, at page 12 where 10.
+**In time: not read.**
+
+**W29. A leaf says in its header whether every value of it is here (2026-12-13, by the kernel's writer; format 8).**
+Found in a plant at each commit's `reached`: the reply flushes walked 281,124 cells to find what lies elsewhere, and
+98.5% of them were in leaves with no value elsewhere, each walked to learn that. Bit 0 of a leaf's header byte 1 now
+says every value of it is here. The writer sets it where no cell it pushed has a value elsewhere, an empty leaf too;
+a change in place that lays a value elsewhere clears it, and one that takes one out leaves it clear and says so. The
+commit settles such a leaf where it writes it, reading its cells up to the first that lies elsewhere, once until the
+leaf changes again (a commit builds what it writes twice, counting and then writing). A leaf no change took a value
+elsewhere out of is never settled. `lying` reads no cell of a leaf that says it. A page that says it falsely is
+refused both ways: a cell whose value lies elsewhere under a set bit, by the format's cell readers; and a clear bit
+with no value elsewhere, by `believe_leaf` to a read and by `load_given` to a write that takes the page in as
+bytes, from what `laid_with` already gathered. A write that takes it in as rows lays it again with the bit as its
+rows say. **Written before it** (`5b9af0f` and `c377f06`, failing): no cell read of a leaf that says it, and the
+reviewer's input counted. **Read**, by `Db::cells_read` in a build with checks, master `84839ca` against W29: the
+every-leaf commit of 4,000 rows, 49 leaves reached, 3,983 cells to 0. On the reviewer's input, a leaf of 60 rows
+whose one value elsewhere is under its greatest key: 50 rows put over beside it, 61 and 61; that value put over
+short, 60 and 120, the one settle; the commit after, 60 and 0. **Defects found in review and fixed before it
+landed:** the settle's reads not counted (a mutant settling always survived; counted now around `with_placed`); a
+leaf settled at both builds of a commit, 180 where 120 (settled once until it changes); and the reviewer's input, a
+leaf forged to clear the bit with none elsewhere and met first by a write, which a build with checks panicked on and
+a release build committed as a page it then refused (refused now as the write takes it in). **Mutants by hand, all
+failing a case:** sixteen of the format, against its `changing` cases and the golden; ten of the kernel: `lying`
+ignoring the bit; settling never, and always; a take never said; the cache never kept, never reset, and its "every
+value is here" not put back on the page; `believe_leaf` not holding the bit; the write's refusal gone, failing in
+both builds; and no settle where a page is placed. Settling always survived until the settle's reads were counted. **In time: not read**; the reading is the
+paired measure's next run.
+
 ### What a reply flush as the app writes it asks for
 
 2026-12-11, master `dbb4ac6`, the kernel over the counting system

@@ -644,7 +644,7 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
         assert_eq!((as_rows, copied, held), (1, 3, 0), "put {round}: {work:?}");
         // A build with checks asks about twice as often, for its checks.
         let (asks, bytes) =
-            if cfg!(debug_assertions) { (580..=680, 320_000..=345_000) } else { (120..=155, 175_000..=195_000) };
+            if cfg!(debug_assertions) { (580..=680, 320_000..=345_000) } else { (115..=150, 175_000..=195_000) };
         assert!(asks.contains(&allocations), "put {round}: {work:?}");
         assert!(bytes.contains(&allocated), "put {round}: {work:?}");
     }
@@ -683,6 +683,22 @@ fn a_large_value_put_whole_is_written_to_the_journal_and_to_the_data_file() {
 /// Read: every-leaf 1,826 to 1,836 and 23,938 to 23,974, as written; a flush that folds 1,557 to 1,576 and 5,153 to
 /// 5,197, 498 fewer; a reply flush 11 fewer, 253 to 256, and the large put 3 fewer, 122 to 139, as written. What was
 /// written as today's for those two was not: it was theirs before W27 (see the correction above).
+///
+/// With W30, what was under a key copied out only for what reads it: a put and a delete read nothing of it, and each
+/// that found a value in a cell copied it into memory first. Written before, counted at each section's ends at
+/// W28's head with the figures re-read there: 202 a commit here (its 200 puts and two of the catalog's), 1,624 to
+/// 1,634, and 23,736 to 23,772 with checks; 4 a reply flush, 249 to 252; 39 a flush that folds, 1,518 to 1,537, and
+/// 5,114 to 5,158 with checks; 2 the large put, 120 to 137; and forty puts of one key 40 fewer, 147 to 158.
+/// Read: 1,624 to 1,634, 249 to 252, 1,518 to 1,537 and 153 to 158, as written. With checks 23,735 to 23,771 and 5,111
+/// to 5,155, one and three fewer than written. The large put 119 to 137: its first asks 3 fewer, which the plant
+/// had shown and was written as 2.
+///
+/// With W31, a tree the write has kept under the name it had: every change takes the tree out of the write's trees
+/// and puts it back, and put it back under a copy of its name. Written before, counted at each section's ends at
+/// W30's head: 199 fewer a commit here, 1,425 to 1,435, and 23,536 to 23,572 with checks; 98 a flush that folds,
+/// 1,420 to 1,439, and 5,013 to 5,057 with checks; 1 a reply flush, 248 to 251; none the large put, 119 to 137;
+/// and forty more puts of one key 40 fewer, 113 to 118.
+/// Read: each as written, in both builds.
 #[test]
 fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_separator() {
     let dir = fresh("counted-every-leaf");
@@ -699,7 +715,7 @@ fn a_commit_that_writes_every_leaf_asks_the_allocator_for_no_copy_of_a_leaf_s_se
         each.push(asks().0 - was.0);
     }
     // A build with checks asks seven times as often, for its checks, the pass over each page laid among them (W26).
-    let often = if cfg!(debug_assertions) { 23_920..=23_990 } else { 1_815..=1_845 };
+    let often = if cfg!(debug_assertions) { 23_525..=23_585 } else { 1_415..=1_445 };
     assert!(each.iter().all(|asks| often.contains(asks)), "{each:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -725,7 +741,7 @@ fn a_key_put_again_in_one_write_asks_for_no_copy_of_it() {
     // Forty puts more of the key are some five asks each, for the value and the change to the leaf, in either build:
     // 187 to 198 were read. With the tree's name and the key cloned for each, as they were, nine each: 347 to 362.
     for fewer in [each[1], each[3]] {
-        assert!((180..=205).contains(&(each[4] - fewer)), "{each:?}");
+        assert!((105..=125).contains(&(each[4] - fewer)), "{each:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -879,15 +895,15 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
     // A build with checks asks more than twice as often, for its checks.
     let checked = cfg!(debug_assertions);
     let (often, bytes) = match (folds, checked, checkpointed) {
-        (false, false, false) => (245..=270, 290_000..=365_000),
+        (false, false, false) => (240..=266, 290_000..=365_000),
         (false, false, true) => (240..=300, 290_000..=380_000),
         (false, true, false) => (1_850..=2_650, 760_000..=890_000),
         (false, true, true) => (1_850..=2_650, 760_000..=915_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_540..=1_590, 680_000..=770_000),
-        (true, false, true) => (1_540..=1_590, 680_000..=800_000),
-        (true, true, false) => (5_130..=5_215, 1_500_000..=1_610_000),
-        (true, true, true) => (5_130..=5_215, 1_500_000..=1_665_000),
+        (true, false, false) => (1_410..=1_450, 680_000..=770_000),
+        (true, false, true) => (1_410..=1_450, 680_000..=800_000),
+        (true, true, false) => (5_000..=5_070, 1_500_000..=1_610_000),
+        (true, true, true) => (5_000..=5_070, 1_500_000..=1_665_000),
     };
     if folds {
         assert!((15..=16).contains(&pages), "flush {flush}: {pages} pages");
