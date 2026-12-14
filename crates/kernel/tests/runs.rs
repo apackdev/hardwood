@@ -115,7 +115,13 @@ fn a_commit_with_values_in_pages_of_their_own_asks_the_file_a_call_for_each_run_
 /// nothing is free, none is. What a step asks the system fell: 5,102 calls over the thousand commits, its chain's
 /// with its own, to 4,919, nine in ten in eleven or fewer to ten, the most twelve either way. The bound on a commit's
 /// own runs stays four, and its calls are held to the twelve read before W3b.
-const STEP_RUNS_AT_MOST: u64 = 4;
+///
+/// Read again over eight draws (2026-12-13, draws 11 to 18, on master `dc948ec` and with what a commit stops using
+/// waiting in runs): four was the one draw's, not the case's. On master two draws of the eight have a commit in five
+/// runs, 16 and 18, and with the runs three, 11, 12 and 17; every draw's nine in ten are in four or fewer on both. The
+/// runs a commit, over the eight, 3.37 on master and 3.38 with the runs: 18 more of 8,000 commits' 26,927, 1.8 errors
+/// of the eight draws' differences, which is not told from none. So the most is five on either.
+const STEP_RUNS_AT_MOST: u64 = 5;
 const STEP_CALLS_AT_MOST: u64 = 12;
 
 #[test]

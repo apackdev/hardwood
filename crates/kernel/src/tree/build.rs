@@ -1476,12 +1476,10 @@ impl<F: File> Db<F> {
         };
         let number = key(write.seq);
         plan.runs.into_iter().chain(plan.kept).chain(plan.unused).for_each(|run| self.space.give(run));
-        freed
-            .into_iter()
-            .chain(plan.passed)
-            .chain(write.passed.iter().copied())
-            .for_each(|run| self.space.queue(number, run));
-        young.into_iter().for_each(|run| self.space.queue_young(number, run));
+        // What it stops using waits in the runs it lies in, each said and given back once.
+        let freed = freed.into_iter().chain(plan.passed).chain(write.passed.iter().copied());
+        crate::space::joined(freed.collect()).into_iter().for_each(|run| self.space.queue(number, run));
+        crate::space::joined(young).into_iter().for_each(|run| self.space.queue_young(number, run));
         // What the write spilled and no longer reaches was never known to anyone else: it is free now. So is what it
         // took of its own and names in no plant or link; what a plant names is had as a tree of the commit before is,
         // and what a link names and no longer reaches was given back above.
