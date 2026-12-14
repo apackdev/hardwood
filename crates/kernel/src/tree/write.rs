@@ -21,15 +21,19 @@ impl<F: File> Db<F> {
         key: &[u8],
         value: Option<Value>,
     ) -> Result<bool, Error> {
-        self.change_with(node, level, key, |_, _| Ok(value))
+        self.change_with(node, level, key, false, |_, _| Ok(value))
     }
 
     /// [`Db::change`], to what `with` makes of what is under the key: nothing in the leaf is changed until it has.
+    ///
+    /// `with` is given what is under the key only if it `reads` it: a put and a delete read nothing of it, and a
+    /// value in a cell of a leaf held laid is a copy to give (W30).
     fn change_with(
         &mut self,
         node: &mut Node,
         level: u8,
         key: &[u8],
+        reads: bool,
         with: impl FnOnce(&mut Self, Option<&Value>) -> Result<Option<Value>, Error>,
     ) -> Result<bool, Error> {
         if let Node::Page(child) = node {
@@ -39,7 +43,7 @@ impl<F: File> Db<F> {
             Node::Page(_) => unreachable!("it was read into memory"),
             Node::Laid(laid, read) => {
                 let place = laid.find(key);
-                let was = laid.get(place);
+                let was = if reads { laid.get(place) } else { None };
                 let value = with(self, was.as_ref())?;
                 // What is shared with a mark is copied where it is changed: a page, by its count of references. A
                 // buffer cut in two is a page more in memory, which is brought as what is read is, so that what the
@@ -89,7 +93,7 @@ impl<F: File> Db<F> {
                     entries.push((Sep::Own(Vec::new()), self.nothing(level - 1)));
                 }
                 let at = Self::under(entries, key);
-                self.change_with(&mut entries[at].1, level - 1, key, with)
+                self.change_with(&mut entries[at].1, level - 1, key, reads, with)
             }
         }
     }
@@ -671,7 +675,7 @@ impl<F: File> Db<F> {
                 Some(root) => root,
                 None => db.empty_leaf(),
             };
-            let was = db.change_with(&mut root, height, key, |db, was| {
+            let was = db.change_with(&mut root, height, key, true, |db, was| {
                 let value = db.grown(was, bytes)?;
                 if takes(layout, value.len()) { Ok(Some(value)) } else { Err(Error::ValueLacksField) }
             });
