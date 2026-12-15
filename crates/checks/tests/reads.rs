@@ -161,7 +161,7 @@ impl Made {
     }
 
     /// The bytes of the page at `number`, as the data file has them in `data`.
-    fn page<'d>(data: &'d [u8], number: u64) -> &'d [u8] {
+    fn page(data: &[u8], number: u64) -> &[u8] {
         &data[number as usize * PAGE as usize..][..PAGE as usize]
     }
 
