@@ -6,7 +6,7 @@ Kept on a branch so the work can be picked up; nothing here is held by a check.
 - `ab-sides4.py <out.json> <binary>... -- <row:blocks:per-block>...`: any number of builds of
   `hardwood-measure paired-side`, loaded at once and timed by turns, with instructions and cycles a side
   (`rusage.py`). The rows used: `step:240:64 app:50:240 appended:20:240`. `AB_DIR` is where the sides' files go.
-  A side that is LMDB alone is the program built with the door's side taken out (`x-lmdb` in the track).
+  A side that is LMDB alone (`x-lmdb` in the track) is the program built from `origin/scratch/lmdb-alone`.
 - `read-ab2.py <out.json>`: each side against the one before it, by pair, by block and by whole blocks.
 - `counted-read.py <log>`: write calls of the data file a commit, by side and by row, from the lines a counting
   side prints (`origin/scratch/trial-calls-counted-16k` has the door's counter; `count.c` is LMDB's, a library
