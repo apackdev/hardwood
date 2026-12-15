@@ -2035,7 +2035,7 @@ and a quarter is 2.4. A bound of twice, which I wrote first, would pass or fail 
 
 **Set down: BLAKE3's chunks four at once.** The side's load is 962 to 1,164 s against LMDB's 122 to 160, and 45
 parts in 100 of it are the hash of long values. The function written over N words at a place
-(`format/chunks-four-at-a-time`, local, with its count case: 16 runs of the function for four whole chunks where
+(`scratch/trial-chunks-four-at-a-time`, with its count case: 16 runs of the function for four whole chunks where
 64, the blocks compressed as before) counts as written and is no faster: 6.8 us for 4,097 bytes, which go four
 at once, where 4,096, which do not, take 6.3. It was set down before it was taken through the official vectors.
 The compiler makes no vectors of it at four lanes or eight on this processor; at sixteen it does here (1,387 MiB

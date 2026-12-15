@@ -868,4 +868,72 @@ mod unix {
         let held_too: Vec<Held> = figures.iter().map(Held::from).chain(sizes).collect();
         held_all(about(record, Some(page), repository), &held_too)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn timing(micros: u64) -> Timing {
+            Timing::of(vec![Duration::from_micros(micros); 3])
+        }
+
+        fn record() -> Record {
+            let conditions = Conditions {
+                machine: String::new(),
+                system: String::new(),
+                cores: 1,
+                load: None,
+                commit: String::new(),
+                changed: false,
+                day: String::new(),
+            };
+            Record::new(
+                "a.claim",
+                "It says.",
+                "A reading.",
+                "What was timed.",
+                "a command",
+                &conditions,
+                "What it shows.",
+            )
+        }
+
+        /// The durable record's unsynced step, at 1.7 of LMDB's: in the record, never said to hold, and no reason
+        /// to refuse it.
+        #[test]
+        fn a_row_apart_from_the_claim_is_not_said_to_hold_and_refuses_nothing() {
+            let apart = Beside::apart("A step, nothing synced", timing(391), timing(671));
+            assert!(apart.row().ends_with("Not held to this claim."), "{}", apart.row());
+            assert!(!apart.row().contains("It holds"), "{}", apart.row());
+            let written = held(record(), &[Beside::faster("A step, made durable", timing(10), timing(6)), apart])
+                .unwrap_or_else(|refused| panic!("refused: {refused}"))
+                .markdown();
+            assert!(written.contains("Not held to this claim."), "{written}");
+            assert_eq!(written.matches("It holds.").count(), 1, "{written}");
+        }
+
+        /// A row of the claim that does not hold refuses the record and is named, whatever stands apart.
+        #[test]
+        fn a_row_of_the_claim_that_fails_refuses_the_record() {
+            let refused = held(
+                record(),
+                &[
+                    Beside::faster("A step, made durable", timing(10), timing(10)),
+                    Beside::apart("A step, nothing synced", timing(10), timing(6)),
+                ],
+            )
+            .map(|record| record.markdown())
+            .expect_err("a durable step no faster than LMDB's holds nothing");
+            assert!(refused.contains("Not held: A step, made durable."), "{refused}");
+        }
+
+        /// The bound is two and a half times, and is met at it and not a part past it.
+        #[test]
+        fn nothing_synced_is_held_to_two_and_a_half_times() {
+            let stands = |door| Beside::within(UNSYNCED_WITHIN, "A reply", timing(1_000), timing(door)).stands;
+            assert!(stands(2_500) == Stands::Holds);
+            assert!(stands(1_930) == Stands::Holds);
+            assert!(stands(2_501) == Stands::Fails);
+        }
+    }
 }
