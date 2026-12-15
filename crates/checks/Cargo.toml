@@ -29,3 +29,8 @@ path = "tests/all.rs"
 [[test]]
 name = "load_held"
 path = "tests/load_held.rs"
+
+# A binary of its own, since it installs an allocator that counts.
+[[test]]
+name = "reads"
+path = "tests/reads.rs"
