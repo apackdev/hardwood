@@ -20,15 +20,18 @@ mod not_here {
     pub fn durable_commit(_: &Path, _: &str, _: &Conditions) -> Result<Record, String> {
         no()
     }
-    pub fn step_and_reply(_: &Path, _: &str, _: &Conditions) -> Result<Record, String> {
+    pub fn step_and_reply_durable(_: &Path, _: &str, _: &Conditions) -> Result<Record, String> {
+        no()
+    }
+    pub fn step_and_reply_unsynced(_: &Path, _: &str, _: &Conditions) -> Result<Record, String> {
         no()
     }
 }
 #[cfg(not(unix))]
-pub use not_here::{durable_commit, reads, step_and_reply};
+pub use not_here::{durable_commit, reads, step_and_reply_durable, step_and_reply_unsynced};
 
 #[cfg(unix)]
-pub use unix::{durable_commit, reads, step_and_reply};
+pub use unix::{durable_commit, reads, step_and_reply_durable, step_and_reply_unsynced};
 
 #[cfg(unix)]
 mod unix {
@@ -86,25 +89,63 @@ mod unix {
         Ok((lmdb, door))
     }
 
-    /// One figure read of both: LMDB's and the door's, and whether the door's holds the claim.
+    /// How a figure stands to the claim a record is of.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stands {
+        /// It is the claim's, and the door's holds it.
+        Holds,
+        /// It is the claim's, and the door's does not hold it: no record is written.
+        Fails,
+        /// It is not the claim's: read by the same run and set beside it, and neither held nor failed.
+        Apart,
+    }
+
+    impl Stands {
+        /// Of a figure that is the claim's.
+        fn of(holds: bool) -> Stands {
+            if holds { Stands::Holds } else { Stands::Fails }
+        }
+
+        /// What a row of the record ends with.
+        fn said(self) -> &'static str {
+            match self {
+                Stands::Holds => "It holds.",
+                Stands::Fails => "It does not hold.",
+                Stands::Apart => "Not held to this claim.",
+            }
+        }
+    }
+
+    /// One figure read of both: LMDB's and the door's, and how the door's stands to the claim.
     struct Beside {
         what: String,
         lmdb: Timing,
         door: Timing,
-        holds: bool,
+        stands: Stands,
     }
 
     impl Beside {
         /// The door's holds if its median is no more than LMDB's.
         fn no_slower(what: &str, lmdb: Timing, door: Timing) -> Beside {
-            let holds = door.median() <= lmdb.median();
-            Beside { what: what.to_string(), lmdb, door, holds }
+            let stands = Stands::of(door.median() <= lmdb.median());
+            Beside { what: what.to_string(), lmdb, door, stands }
         }
 
         /// The door's holds if its median is less than LMDB's.
         fn faster(what: &str, lmdb: Timing, door: Timing) -> Beside {
-            let holds = door.median() < lmdb.median();
-            Beside { what: what.to_string(), lmdb, door, holds }
+            let stands = Stands::of(door.median() < lmdb.median());
+            Beside { what: what.to_string(), lmdb, door, stands }
+        }
+
+        /// The door's holds if its median is no more than `over` parts in `under` of LMDB's.
+        fn within((over, under): (u32, u32), what: &str, lmdb: Timing, door: Timing) -> Beside {
+            let stands = Stands::of(door.median() * under <= lmdb.median() * over);
+            Beside { what: what.to_string(), lmdb, door, stands }
+        }
+
+        /// A figure the record's claim is not of: read by the same run and set beside it.
+        fn apart(what: &str, lmdb: Timing, door: Timing) -> Beside {
+            Beside { what: what.to_string(), lmdb, door, stands: Stands::Apart }
         }
 
         /// The two medians and the door's as a share of LMDB's, in a phrase.
@@ -118,31 +159,27 @@ mod unix {
             )
         }
 
-        /// A row of the record: both, each with its spread, and whether the door's holds.
+        /// A row of the record: both, each with its spread, and how the door's stands to the claim.
         fn row(&self) -> String {
-            format!(
-                "The door: {}. LMDB: {}. {}",
-                self.door.phrase(),
-                self.lmdb.phrase(),
-                if self.holds { "It holds." } else { "It does not hold." }
-            )
+            format!("The door: {}. LMDB: {}. {}", self.door.phrase(), self.lmdb.phrase(), self.stands.said())
         }
     }
 
-    /// One figure as a record holds it: what it is, its row, and whether the door's holds.
+    /// One figure as a record holds it: what it is, its row, and how the door's stands to the claim.
     struct Held {
         what: String,
         row: String,
-        holds: bool,
+        stands: Stands,
     }
 
     impl From<&Beside> for Held {
         fn from(figure: &Beside) -> Held {
-            Held { what: figure.what.clone(), row: figure.row(), holds: figure.holds }
+            Held { what: figure.what.clone(), row: figure.row(), stands: figure.stands }
         }
     }
 
-    /// The record, if every figure holds; if one does not, the record printed and refused, and nothing written.
+    /// The record, if every figure of its claim holds; if one does not, the record printed and refused, and nothing
+    /// written. A figure apart from the claim is in the record and decides nothing.
     fn held(record: Record, figures: &[Beside]) -> Result<Record, String> {
         held_all(record, &figures.iter().map(Held::from).collect::<Vec<_>>())
     }
@@ -151,7 +188,7 @@ mod unix {
     fn held_all(record: Record, figures: &[Held]) -> Result<Record, String> {
         let record = figures.iter().fold(record, |record, figure| record.with("", &figure.what, &figure.row));
         let short: Vec<&str> =
-            figures.iter().filter(|figure| !figure.holds).map(|figure| figure.what.as_str()).collect();
+            figures.iter().filter(|figure| figure.stands == Stands::Fails).map(|figure| figure.what.as_str()).collect();
         if short.is_empty() {
             Ok(record)
         } else {
@@ -593,7 +630,7 @@ mod unix {
         /// The door's no longer than LMDB's and a quarter of it.
         fn held(self, what: &str) -> Held {
             let holds = self.door <= self.lmdb + self.lmdb / SIZE_SHARE;
-            Held { what: what.to_string(), row: self.row(holds), holds }
+            Held { what: what.to_string(), row: self.row(holds), stands: Stands::of(holds) }
         }
 
         /// What the steps grew the door's by, from `before`, no more than they grew LMDB's, a quarter of LMDB's
@@ -601,16 +638,11 @@ mod unix {
         fn grown(self, before: Sizes, what: &str) -> Held {
             let (lmdb, door) = (self.lmdb.saturating_sub(before.lmdb), self.door.saturating_sub(before.door));
             let holds = door <= lmdb + self.lmdb / SIZE_SHARE + SIZE_SLACK;
-            Held { what: what.to_string(), row: Sizes { lmdb, door }.row(holds), holds }
+            Held { what: what.to_string(), row: Sizes { lmdb, door }.row(holds), stands: Stands::of(holds) }
         }
 
         fn row(self, holds: bool) -> String {
-            format!(
-                "The door: {} bytes. LMDB: {} bytes. {}",
-                self.door,
-                self.lmdb,
-                if holds { "It holds." } else { "It does not hold." }
-            )
+            format!("The door: {} bytes. LMDB: {} bytes. {}", self.door, self.lmdb, Stands::of(holds).said())
         }
     }
 
@@ -620,7 +652,36 @@ mod unix {
         (0..len).map(|at| b"abcdefghijklmnopqrstuvwxyz ,."[((n * 13 + at) % 29) as usize]).collect()
     }
 
-    pub fn step_and_reply(repository: &Path, command: &str, conditions: &Conditions) -> Result<Record, String> {
+    /// What of LMDB's time the step and the reply may take with nothing synced (`speed.step-and-reply-unsynced`):
+    /// five parts in two, two and a half times. It is the measurer's figure (2026-12-14): the most any of the three
+    /// rows has read on master since W48, 1.93 of LMDB's (a reply as the app writes one, by this program at
+    /// `deb90a4c`), with room for what a row has been seen to move by from one run to the next with nothing
+    /// changed, a quarter (a step, 1.41 to 1.75 by turns).
+    const UNSYNCED_WITHIN: (u32, u32) = (5, 2);
+
+    /// Which of the two claims of the step and the reply a reading is held to. Both are read by the one run, and a
+    /// record holds the rows of the other beside its own.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Of {
+        Durable,
+        Unsynced,
+    }
+
+    /// The step and the reply, each made durable, beside LMDB: the record of `speed.step-and-reply-durable`.
+    pub fn step_and_reply_durable(repository: &Path, command: &str, conditions: &Conditions) -> Result<Record, String> {
+        step_and_reply(Of::Durable, repository, command, conditions)
+    }
+
+    /// The step and the reply with nothing synced, beside LMDB: the record of `speed.step-and-reply-unsynced`.
+    pub fn step_and_reply_unsynced(
+        repository: &Path,
+        command: &str,
+        conditions: &Conditions,
+    ) -> Result<Record, String> {
+        step_and_reply(Of::Unsynced, repository, command, conditions)
+    }
+
+    fn step_and_reply(of: Of, repository: &Path, command: &str, conditions: &Conditions) -> Result<Record, String> {
         let (lmdb_dir, door_dir) = places(repository, "speed-step-and-reply").map_err(failed)?;
         let shape = Shape::APACK;
         let env = Env::open(&lmdb_dir).map_err(failed)?;
@@ -713,18 +774,40 @@ mod unix {
         let _ = fs::remove_dir_all(lmdb_dir.parent().expect("it is in a directory of its own"));
 
         let handlers = shape.step_handlers;
+        // Each row read both ways; a record holds its claim's three and has the other three beside them.
+        let unsynced = |what: &str, lmdb: Timing, door: Timing| match of {
+            Of::Unsynced => Beside::within(UNSYNCED_WITHIN, what, lmdb, door),
+            Of::Durable => Beside::apart(what, lmdb, door),
+        };
+        let durable = |what: &str, lmdb: Timing, door: Timing| match of {
+            Of::Durable => Beside::faster(what, lmdb, door),
+            Of::Unsynced => Beside::apart(what, lmdb, door),
+        };
         let figures = [
-            Beside::faster(&format!("A step of {handlers} handlers, nothing synced"), step_lmdb, step_door),
-            Beside::faster(&format!("A step of {handlers} handlers, made durable"), step_lmdb_sealed, step_door_sealed),
-            Beside::faster("A reply as the app writes one, nothing synced", app_lmdb, app_door),
-            Beside::faster(
-                "A reply as the app writes one, made durable at every flush",
-                app_lmdb_sealed,
-                app_door_sealed,
-            ),
-            Beside::faster("A reply appended to, nothing synced", plain_lmdb, plain_door),
-            Beside::faster("A reply appended to, made durable at every flush", plain_lmdb_sealed, plain_door_sealed),
+            unsynced(&format!("A step of {handlers} handlers, nothing synced"), step_lmdb, step_door),
+            durable(&format!("A step of {handlers} handlers, made durable"), step_lmdb_sealed, step_door_sealed),
+            unsynced("A reply as the app writes one, nothing synced", app_lmdb, app_door),
+            durable("A reply as the app writes one, made durable at every flush", app_lmdb_sealed, app_door_sealed),
+            unsynced("A reply appended to, nothing synced", plain_lmdb, plain_door),
+            durable("A reply appended to, made durable at every flush", plain_lmdb_sealed, plain_door_sealed),
         ];
+        let (id, says, held_by) = match of {
+            Of::Durable => (
+                "speed.step-and-reply-durable",
+                "The step and the streamed reply, as their exemplars and each made durable, are faster than LMDB's \
+                 baselines for them.",
+                "the door's less than LMDB's".to_string(),
+            ),
+            Of::Unsynced => (
+                "speed.step-and-reply-unsynced",
+                "The step and the streamed reply, as their exemplars and with nothing synced, take no more than two \
+                 and a half times LMDB's baselines for them.",
+                format!(
+                    "the door's no more than {:.1} times LMDB's",
+                    f64::from(UNSYNCED_WITHIN.0) / f64::from(UNSYNCED_WITHIN.1)
+                ),
+            ),
+        };
         let reading = figures.iter().map(Beside::said).collect::<Vec<_>>().join("; ");
         // The row not kept, and the two that are.
         let steps = 3 * PASSES * (STEP_SETTLING + STEP_ROUNDS / PASSES);
@@ -734,8 +817,8 @@ mod unix {
             stepped.grown(loaded, &format!("What {steps} steps grew the data file by")),
         ];
         let record = Record::new(
-            "speed.step-and-reply",
-            "The step and the streamed reply, as their exemplars, are faster than LMDB's baselines for them.",
+            id,
+            says,
             &format!(
                 "{reading}. A reply of {flushes} flushes as the exemplar writes one, each an append and nothing \
                  else, took {} on the door, and {} made durable at every flush.",
@@ -762,12 +845,15 @@ mod unix {
             ),
             command,
             conditions,
-            "This is the same calls on both, under the same clock: what elmdb v2 asks of LMDB, asked of the door. \
-             It is the store against the store, and elmdb's own work above it is on neither. Each figure is held \
-             to the claim by its median, the door's less than LMDB's; the spread is in its row. The exemplar's \
-             reply writes less than either lowering, since it keeps no index on the text and sets nothing whole, \
-             so it is not held to the claim here: it is the reply as a caller on the door would write one, beside \
-             what the same work costs on both.",
+            &format!(
+                "This is the same calls on both, under the same clock: what elmdb v2 asks of LMDB, asked of the \
+                 door. It is the store against the store, and elmdb's own work above it is on neither. Each figure \
+                 of the claim is held to it by its median, {held_by}; the spread is in its row. The rows the claim \
+                 is not of are read by the same run and are another record's to hold. The exemplar's reply writes \
+                 less than either lowering, since it keeps no index on the text and sets nothing whole, so it is \
+                 not held to the claim here: it is the reply as a caller on the door would write one, beside what \
+                 the same work costs on both."
+            ),
         )
         .with("What was timed", "Asked", &format!("elmdb at `{ELMDB}`, as `baseline.step` and `baseline.streamed-reply` follow it; `Shape::APACK`, seed {:#x}", shape.seed))
         .with("Asked", "The exemplar's reply", &format!("Appended to, nothing synced: {}. Made durable at every flush: {}", exemplar.phrase(), exemplar_sealed.phrase()))
@@ -781,5 +867,73 @@ mod unix {
         );
         let held_too: Vec<Held> = figures.iter().map(Held::from).chain(sizes).collect();
         held_all(about(record, Some(page), repository), &held_too)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn timing(micros: u64) -> Timing {
+            Timing::of(vec![Duration::from_micros(micros); 3])
+        }
+
+        fn record() -> Record {
+            let conditions = Conditions {
+                machine: String::new(),
+                system: String::new(),
+                cores: 1,
+                load: None,
+                commit: String::new(),
+                changed: false,
+                day: String::new(),
+            };
+            Record::new(
+                "a.claim",
+                "It says.",
+                "A reading.",
+                "What was timed.",
+                "a command",
+                &conditions,
+                "What it shows.",
+            )
+        }
+
+        /// The durable record's unsynced step, at 1.7 of LMDB's: in the record, never said to hold, and no reason
+        /// to refuse it.
+        #[test]
+        fn a_row_apart_from_the_claim_is_not_said_to_hold_and_refuses_nothing() {
+            let apart = Beside::apart("A step, nothing synced", timing(391), timing(671));
+            assert!(apart.row().ends_with("Not held to this claim."), "{}", apart.row());
+            assert!(!apart.row().contains("It holds"), "{}", apart.row());
+            let written = held(record(), &[Beside::faster("A step, made durable", timing(10), timing(6)), apart])
+                .unwrap_or_else(|refused| panic!("refused: {refused}"))
+                .markdown();
+            assert!(written.contains("Not held to this claim."), "{written}");
+            assert_eq!(written.matches("It holds.").count(), 1, "{written}");
+        }
+
+        /// A row of the claim that does not hold refuses the record and is named, whatever stands apart.
+        #[test]
+        fn a_row_of_the_claim_that_fails_refuses_the_record() {
+            let refused = held(
+                record(),
+                &[
+                    Beside::faster("A step, made durable", timing(10), timing(10)),
+                    Beside::apart("A step, nothing synced", timing(10), timing(6)),
+                ],
+            )
+            .map(|record| record.markdown())
+            .expect_err("a durable step no faster than LMDB's holds nothing");
+            assert!(refused.contains("Not held: A step, made durable."), "{refused}");
+        }
+
+        /// The bound is two and a half times, and is met at it and not a part past it.
+        #[test]
+        fn nothing_synced_is_held_to_two_and_a_half_times() {
+            let stands = |door| Beside::within(UNSYNCED_WITHIN, "A reply", timing(1_000), timing(door)).stands;
+            assert!(stands(2_500) == Stands::Holds);
+            assert!(stands(1_930) == Stands::Holds);
+            assert!(stands(2_501) == Stands::Fails);
+        }
     }
 }

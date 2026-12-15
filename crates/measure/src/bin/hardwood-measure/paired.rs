@@ -1,4 +1,4 @@
-//! Two builds of the door timed pair by pair on the rows of `speed-step-and-reply` (`hardwood_measure::paired`).
+//! Two builds of the door timed pair by pair on the rows of `speed-step-and-reply-unsynced` (`hardwood_measure::paired`).
 //!
 //! `hardwood-measure paired <a> <b> <rows> <pairs>` starts four sides, each a `hardwood-measure` with a database
 //! of its own: two of the program at `<a>` and two of the program at `<b>`. For each row of `<rows>` (`step`,
@@ -177,7 +177,7 @@ mod unix {
     use super::{ROWS, SIDE, SMALL, judged};
 
     /// How many things of a row all four sides do in turn before any pair of it is kept: the steps
-    /// `speed-step-and-reply` runs unkept, each store coming slow from the load, and a whole reply.
+    /// `speed-step-and-reply-unsynced` runs unkept, each store coming slow from the load, and a whole reply.
     const ROUND: usize = 240;
     /// The word a side does nothing for but sync everything it has written.
     const REST: &str = "rest";
