@@ -18,17 +18,23 @@
 //! file is. A cut sets it shorter than what its taker knows. Where nobody lives the lock file may be laid out again,
 //! its words zero.
 //!
+//! A grow or a cut may be refused, the file left as it was, or longer or shorter, since a refusal does not say how far
+//! the system went. Its taker forgets the length before it asks for the change and knows one again only once it is
+//! made, so a refusal leaves it knowing none: it asks before it changes the length again, in the same take or the
+//! next. A take may unwind, or be abandoned, its holder living on: the lock is let go and what the take left in the
+//! count is forgotten, so the next take asks.
+//!
 //! What it leaves out: what is written within the length, which no length change reaches but these; where a cut
 //! cuts, which is the space's to say and not the length's, so a cut here is only something that changes the length;
-//! the store's own room, which is the length in pages; the journal (W10, which asks only where a record does not
-//! fit); and a grow or cut the system refuses, which changes nothing.
+//! the store's own room, which is the length in pages; and the journal (W10, which asks only where a record does not
+//! fit).
 //!
 //! The mark is two steps where its rule is off: a look at the count, which trusts the length or asks, and a store
 //! of the take in it, made before the lock is let go. Its rule is that the two are one, before any change.
 
 use crate::explore::{Parted, Whole};
 
-/// The rules, one field each. [`Protocol::DESIGN`] is all three.
+/// The rules, one field each. [`Protocol::DESIGN`] is all five.
 #[derive(Clone, Copy, Debug)]
 pub struct Protocol {
     /// A taker that finds the count of takes moved since its own asks the system the length.
@@ -39,14 +45,21 @@ pub struct Protocol {
     /// The lock file is laid out again, its words zero, only where nobody lives (design.md, Group sync; #400). Without
     /// it, it may be laid out where any process is dead.
     pub laid_out_only_where_nobody_lives: bool,
+    /// A taker knows no length from before it asks for a change until the change is made. Without it, it goes on
+    /// knowing the length it had where the change is refused.
+    pub forgets_the_length_while_it_changes: bool,
+    /// A take that unwinds leaves its taker with no count to find. Without it, the count is as that take left it.
+    pub forgets_a_take_that_unwound: bool,
 }
 
 impl Protocol {
-    /// All three.
+    /// All five.
     pub const DESIGN: Protocol = Protocol {
         asks_where_another_took_the_lock: true,
         marks_before_it_changes_the_length: true,
         laid_out_only_where_nobody_lives: true,
+        forgets_the_length_while_it_changes: true,
+        forgets_a_take_that_unwound: true,
     };
 }
 
@@ -65,6 +78,21 @@ pub struct Room {
     pub takes: u8,
     /// Processes that die.
     pub deaths: u8,
+    /// Grows and cuts the system refuses.
+    pub refusals: u8,
+    /// Takes that unwind or are abandoned.
+    pub unwinds: u8,
+}
+
+/// What a grow or a cut that was refused left of the file.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Left {
+    /// As it was.
+    AsItWas,
+    /// One longer.
+    Longer,
+    /// One shorter.
+    Shorter,
 }
 
 /// Where a process is with the writer lock.
@@ -117,6 +145,10 @@ pub struct Ghost {
     asked_after_another: bool,
     /// A grow made the file shorter.
     shortened: bool,
+    /// A take asked, its taker's last having unwound and nobody having taken the lock since.
+    asked_after_an_unwound: bool,
+    /// A length was asked after a change of its was refused.
+    asked_after_a_refusal: bool,
 }
 
 /// How much of what [`Room`] allows has happened.
@@ -124,6 +156,8 @@ pub struct Ghost {
 pub struct Spent {
     takes: u8,
     deaths: u8,
+    refusals: u8,
+    unwinds: u8,
 }
 
 /// Everything that tells one moment from another.
@@ -142,6 +176,12 @@ pub enum Action {
     Grow(usize),
     /// It cuts the file one shorter than it knows.
     Cut(usize),
+    /// It asks for a grow or a cut and is refused.
+    Refuse(usize, Left),
+    /// It asks the system the length, holding the lock and knowing none.
+    Ask(usize),
+    /// Its take unwinds or is abandoned: it lets the lock go and lives.
+    Unwind(usize),
     /// It lets the lock go.
     Let(usize),
     /// It dies, letting the lock go if it held it.
@@ -199,6 +239,21 @@ impl Parted for Room {
                 if process.known.is_some_and(|known| known > 1) {
                     actions.push(Action::Cut(at));
                 }
+                if spent.refusals < self.refusals {
+                    actions.push(Action::Refuse(at, Left::AsItWas));
+                    if system.length < LONGEST {
+                        actions.push(Action::Refuse(at, Left::Longer));
+                    }
+                    if system.length > 1 {
+                        actions.push(Action::Refuse(at, Left::Shorter));
+                    }
+                }
+            }
+            if process.known.is_none() && process.with == With::Marked {
+                actions.push(Action::Ask(at));
+            }
+            if process.with != With::Not && spent.unwinds < self.unwinds {
+                actions.push(Action::Unwind(at));
             }
             if spent.deaths < self.deaths {
                 actions.push(Action::Die(at));
@@ -248,6 +303,24 @@ impl Parted for Room {
                 system.length = system.length.min(was - 1);
                 system.processes[at].known = Some(was - 1);
             }
+            Action::Refuse(at, left) => {
+                system.length = match left {
+                    Left::AsItWas => system.length,
+                    Left::Longer => system.length + 1,
+                    Left::Shorter => system.length - 1,
+                };
+                if self.protocol.forgets_the_length_while_it_changes {
+                    system.processes[at].known = None;
+                }
+            }
+            Action::Ask(at) => system.processes[at].known = Some(system.length),
+            Action::Unwind(at) => {
+                system.holder = None;
+                system.processes[at].with = With::Not;
+                if self.protocol.forgets_a_take_that_unwound {
+                    system.processes[at].left = None;
+                }
+            }
             Action::Let(at) => {
                 system.holder = None;
                 system.processes[at].with = With::Not;
@@ -276,10 +349,17 @@ impl Parted for Room {
                 let another = process.left != Some(before.count);
                 match (self.trusts(process, before.count), another) {
                     (true, false) => ghost.asked_nothing = true,
-                    (false, true) => ghost.asked_after_another = true,
+                    // Its own count gone and a length known: its last take unwound.
+                    (false, true) if process.known.is_some() && process.left.is_none() => {
+                        ghost.asked_after_an_unwound = true;
+                    }
+                    (false, true) if process.left.is_some() => ghost.asked_after_another = true,
+                    // Nobody took the lock since, and it knows no length: a change of its was refused.
+                    (false, false) => ghost.asked_after_a_refusal = true,
                     _ => {}
                 }
             }
+            Action::Ask(_) => ghost.asked_after_a_refusal = true,
             _ => {}
         }
         ghost
@@ -290,6 +370,8 @@ impl Parted for Room {
         match action {
             Action::Take(_) => spent.takes += 1,
             Action::Die(_) => spent.deaths += 1,
+            Action::Refuse(..) => spent.refusals += 1,
+            Action::Unwind(_) => spent.unwinds += 1,
             _ => {}
         }
         spent
@@ -319,6 +401,16 @@ pub mod holds {
     pub fn a_take_after_another_asks(state: &State) -> bool {
         state.ghost.asked_after_another
     }
+
+    /// A take asked the system, its taker's last having unwound.
+    pub fn a_take_after_one_that_unwound_asks(state: &State) -> bool {
+        state.ghost.asked_after_an_unwound
+    }
+
+    /// A length was asked again where a change of it was refused.
+    pub fn a_length_is_asked_after_a_refusal(state: &State) -> bool {
+        state.ghost.asked_after_a_refusal
+    }
 }
 
 #[cfg(test)]
@@ -326,7 +418,7 @@ mod tests {
     use super::{Protocol, Room, holds};
     use crate::explore::{Check, Finding};
 
-    const RUN: Room = Room { protocol: Protocol::DESIGN, takes: 6, deaths: 2 };
+    const RUN: Room = Room { protocol: Protocol::DESIGN, takes: 6, deaths: 2, refusals: 2, unwinds: 1 };
 
     fn safety(model: &Room) -> Check<'_, Room> {
         Check::new(model)
@@ -336,11 +428,14 @@ mod tests {
             .always("no grow shortens the file", holds::no_grow_shortens_the_file)
     }
 
+    // holds: cost.write-begins-without-a-measure
     #[test]
     fn a_take_that_finds_the_count_as_it_left_it_knows_the_length() {
         let report = safety(&RUN)
             .sometimes("a take asks nothing", holds::a_take_asks_nothing)
             .sometimes("a take after another's asks", holds::a_take_after_another_asks)
+            .sometimes("a take after one that unwound asks", holds::a_take_after_one_that_unwound_asks)
+            .sometimes("a length is asked after a refusal", holds::a_length_is_asked_after_a_refusal)
             .run();
         report.assert_holds();
         eprintln!("room: safety: {} states, depth {}", report.states, report.depth);
@@ -385,5 +480,26 @@ mod tests {
             trace.steps.len(),
             trace.steps.iter().map(|(action, _)| format!("{action:?}")).collect::<Vec<_>>().join(", ")
         );
+    }
+    /// A taker that goes on knowing the length it had where a change was refused grows from it, the system having gone
+    /// part of the way.
+    #[test]
+    fn a_length_kept_through_a_refused_change_is_not_the_files() {
+        let protocol = Protocol { forgets_the_length_while_it_changes: false, ..Protocol::DESIGN };
+        let report = safety(&Room { protocol, ..RUN }).run();
+        let Finding::Broken { property, trace } = &report.finding else { panic!("{report}") };
+        eprintln!(
+            "room: broken keeping the length through a refusal, {property}, in {} steps\n{}",
+            trace.steps.len(),
+            trace.steps.iter().map(|(action, _)| format!("{action:?}")).collect::<Vec<_>>().join(", ")
+        );
+    }
+
+    /// The count an unwound take left is forgotten for caution and not for this: with no length known while one
+    /// changes, what its taker knows after the unwind is the file's, and nothing breaks where the count is kept.
+    #[test]
+    fn a_take_that_unwound_may_be_trusted_where_no_length_is_known_while_it_changes() {
+        let protocol = Protocol { forgets_a_take_that_unwound: false, ..Protocol::DESIGN };
+        safety(&Room { protocol, ..RUN }).run().assert_holds();
     }
 }
