@@ -265,7 +265,7 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
                     (outcome, nth)
                 }
             };
-            let (len, empty, moved) = (changing.len(), changing.is_empty(), changing.moved());
+            let (len, empty, moved, room) = (changing.len(), changing.is_empty(), changing.moved(), changing.room());
             let what = format!("seed {seed}, a change of kind {kind} at {nth} of {}: {outcome:?}", rows.len());
             let after_keys: Vec<Vec<u8>> = after.iter().map(|(key, _)| key.clone()).collect();
             match outcome {
@@ -294,6 +294,8 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
                     }
                     assert_eq!(len, after.len(), "{what}");
                     assert_eq!(empty, after.is_empty(), "{what}");
+                    // The room the next change by it is let have.
+                    assert_eq!(Ok(room), Leaf::open(&expected).expect("a leaf").room(), "{what}: the room it has left");
                     // What it says it moved is the cells after its place and their slots, as the leaf had them before:
                     // neither the cell it lays nor the one it takes out.
                     let first_moved = nth + usize::from(kind != 0);
