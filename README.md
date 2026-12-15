@@ -29,11 +29,23 @@ where it stands and what closes each stage, and [docs/claims.md](docs/claims.md)
 | A custom comparator is not recorded in the file, and opening it with another one can damage it | Keys are ordered as bytes, with codecs for numbers, strings and tuples, so there is none to remember |
 | A durable commit syncs pages scattered over the data file | It syncs the journal, and a small one is [faster than LMDB's](records/speed.durable-commit-faster.md) |
 
-**What it does not steer clear of.** There is one writer at a time, as in LMDB. The checksums, the journal and the
-content hash cost time: where nothing is synced, a write is slower than LMDB's today
-([docs/track.md](docs/track.md) has the readings). A checkpoint gives long runs of free space back to the system,
-which LMDB never does, but pages are not yet moved together to free more. And LMDB has years of use behind it, where
-this has its checks and no release.
+**What to know coming from LMDB.**
+
+- **A commit is durable when you ask.** LMDB syncs every commit unless told not to. Here `Db::write` returns before
+  any sync, and `Db::wait_durable` syncs: without it a loss of power can take the newest commits, and leaves the
+  database whole.
+- **A long read can be refused.** A read that outlives its lease can fail with `Error::Expired`, to be begun again,
+  where LMDB's goes on and the file grows.
+- **Some writes are slower.** Where nothing is synced a write takes longer than LMDB's
+  ([docs/track.md](docs/track.md) has the readings), and so does a bulk load, by more
+  ([#464](https://github.com/spankyed/hardwood/issues/464)). The checksums, the journal and the content hash are
+  much of it.
+- **The first open after a crash recovers.** It checks the newest checkpoint and replays the journal after it, where
+  LMDB has nothing to do.
+
+There is one writer at a time, as in LMDB. A checkpoint gives long runs of free space back to the system, which LMDB
+never does, but pages are not yet moved together to free more. And LMDB has years of use behind it, where this has
+its checks and no release.
 
 What is here:
 
