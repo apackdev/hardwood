@@ -468,6 +468,9 @@ crates/kernel/src/tree/over.rs: replace / with % in Over::under (x2)
 crates/kernel/src/tree/over.rs: replace > with == in Over::under
     why: Timeout: with one separator left to look among, a half of it is none, and the loop never ends.
 
+crates/kernel/src/tree/over.rs: replace > with >= in Over::under (x2)
+    why: Timeout, both: with one left to look among a half of it is none, and the loop never ends.
+
 crates/kernel/src/tree/over.rs: replace nowhere -> Result<Bytes, Malformed> with Ok(Default::default())
     why: Equivalent. It is never asked: a branch one of whose separators goes on elsewhere is not held as its page
     (`Over::of`).
@@ -495,11 +498,15 @@ crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_in
 crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_on_page (x2)
     why: Timeout: a run of one key is then none, so the place does not move on and the loop never ends.
 
-crates/kernel/src/tree/read.rs: replace + with * in Db<F>::under_by
-    why: Timeout: the first place it may be does not move past the one looked at, so the loop never ends.
+crates/kernel/src/tree/read.rs: replace + with * in Db<F>::under_by (x2)
+    why: Timeout, both: the place looked at comes to be before the first it may be, or that first does not move past
+    it, so the loop never ends.
 
 crates/kernel/src/tree/read.rs: replace + with - in Db<F>::many_on_page
     why: Not reached: a branch of no entries is refused where it is held to its structure.
+
+crates/kernel/src/tree/read.rs: replace + with - in Db<F>::under_by
+    why: Timeout: the first place it may be goes back from the one looked at, so the loop never ends.
 
 crates/kernel/src/tree/read.rs: replace += with *= in Db<F>::load_given (x3)
     why: A count for checks: how many pages were held in memory as rows.
@@ -539,9 +546,6 @@ crates/kernel/src/tree/read.rs: replace match guard nth > within.start with fals
 crates/kernel/src/tree/read.rs: replace match guard write.seq != child.stamp with true in Db<F>::note
     why: A cost: what a page of the write's own names is noted too, and never asked for, since what a commit stops
     using is asked of the pages of the commit before.
-
-crates/kernel/src/tree/write.rs: replace * with + in Db<F>::change_with
-    why: A count of a build with checks: how many bytes the turn of a leaf into rows moved.
 
 crates/kernel/src/tree/write.rs: replace + with * in Db<F>::did
     why: A cost: what the write brings is said to be more, and it is weighed sooner.

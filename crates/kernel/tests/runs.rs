@@ -344,10 +344,11 @@ fn chained(db: &mut Db<Sim>, draw: &mut Draw) -> (u64, u64, u64, bool) {
 /// Read (2026-12-10): on the broken-up space, 183 commits of the thousand, their 1,777 chain pages adding 1,548 calls
 /// where each was a call of its own before; on the fresh database, 328, its 1,000 adding 672. Fewer than expected on
 /// the first and more on the second; why is not read here. (Read first with the end of the file taken for the page
-/// past as well: 191 and 1,552, 342 and 658; that grew the file while pages were free elsewhere, and was undone.) On the
-/// broken-up space a hundred is asserted, since with the page past never asked for it reads none (2026-12-15); on the
-/// fresh one nothing is, since there the smallest free extent is the page past as often. What else is asserted is that wherever it is, the chain costs no call, and that the chain's pages cost fewer
-/// calls than they are, counted as the file is asked them.
+/// past as well: 191 and 1,552, 342 and 658; that grew the file while pages were free elsewhere, and was undone.) On
+/// the broken-up space a hundred is asserted, since with the page past never asked for it reads none (2026-12-15); on
+/// the fresh one nothing is, since there the smallest free extent is the page past as often. What else is asserted is
+/// that wherever it is, the chain costs no call, and that the chain's pages cost fewer calls than they are, counted
+/// as the file is asked them.
 #[test]
 fn a_commit_s_chain_goes_out_with_its_last_run_wherever_the_page_past_it_is_free() {
     let row = |n: u64| format!("row/{n:08}").into_bytes();
