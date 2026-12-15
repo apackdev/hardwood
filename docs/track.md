@@ -1831,8 +1831,9 @@ is free and what is held out, joined, and to nothing where it is not. With it, i
 write's changes of the space is kept in room the space has from the write before, up to 4,096 changes, and a
 change is forty bytes where it was 104 (what was said, four ordered sets, is kept elsewhere).
 
-**Counted.** `space.rs`, `what_a_commit_says_is_free_is_looked_at_apart_only_while_something_is_leased`: a give
-looks at 2 extents where 4, a take at 1 where 2, the largest taken at 2 where 3; with a lease, as they were.
+**Counted.** `space.rs`, `what_a_commit_says_is_free_is_not_looked_at_apart_from_what_is_free`: a give looks at
+2 extents where 4, a take at 1 where 2, the largest taken at 2 where 3; with a lease that holds nothing out, the
+same (as first written they were as they had been while anything was leased; see the review, below).
 `counted.rs`, `what_undoes_a_write_s_changes_of_the_space_is_kept_in_room_the_space_has`: a mark of eight hundred
 changes asked for 106,496 bytes at once, every mark; after the first it asks for under 1,024, kept or gone back
 from, and the mark after one of more than 4,096 changes asks again. A reply flush asks for three or four
@@ -1865,6 +1866,31 @@ kept with no lease, is the kernel as it was, and only a count tells it. Two live
   is, which is no change. The guard was a line no case could tell from its absence, and is gone.
 - *Room for any number of changes is kept*: no case had a write longer than the bound. The count case now has
   one, and the mark after it asks for room again.
+
+**After its review (#459): no map of what a commit says is kept, leased or not.** The piece as first written
+made `told` of every free extent when a lease began, and the review found it: a value too long for a cell is
+staged under a lease of its own, so each such value walked what is free. Counted, a hundred leases of two free
+pages begun, claimed and ended over 44,000 free extents looked at 13,185,250 extents. Master looked at 8.8
+million of them: holding out again what is leased walked every free extent for each lease, at a lease's
+beginning and at every claim, and the piece had added a copy to that.
+
+What a commit says is free is the pages free or held out, in runs. No map of it is kept now. A run is found
+from an extent of either kind, through the few held out against it and what is free against those
+(`Space::said_of`): a give says the run it joined, a take and a claim the run they cut, and `is_told`,
+`told_before` and `told_from` read what is free and then what is held out beside the place. With nothing held
+out a free extent is a run and nothing more is looked at, so the rows' counts are the ones above. And what is
+free under a lease is found by where it lies. Written before (`295f7f50`): under 1,500 extents for the hundred
+leases. Read: under 1,500. One count of the kernel's own moved: where a followed commit says a page held out
+stopped being free, six looks where three, the one held out and the free extent on either side of it.
+
+A take of no pages says nothing. Beside something held out it would have said one run in two, and the guard the
+first round took out as a line no case could tell from its absence has a case now.
+
+Mutants by hand of this, with checks, thirty-three: of how a run is found, each way it goes on and each kind it
+goes on through; of what a give, a take and a claim say; of what is held out under a lease and what is not; of
+each reader of what a commit says, before a page and from it. Thirty-one failed a case as first written. Two
+lived: the take of no pages, whose case had no free extent against what was held out and now has; and a line
+that put what is held out under a lease in the order it lies in, which nothing reads it by, and which is gone.
 
 **W47, tried and not kept: a leaf written from where it lies, under a header beside it.** A commit copies each
 leaf it writes, the page whole into room asked for, to write sixteen bytes of header into the copy. By the profile
