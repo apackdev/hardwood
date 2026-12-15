@@ -1869,6 +1869,24 @@ extents that hold them. LMDB's page here is 16 KiB (its file's header says so), 
 place for the same keys. Writing through a map makes no calls, which is most of what that trial's 8.0, 11.2
 and 10.3 in 100 by the clock were. It is the owner's (the fifth principle).
 
+**Beside LMDB, read twice more, and a step is not at 1.41.** The run at W46 (`ab-xzn`, below) read a step at
+1.41 of LMDB's. Two runs since, each of three sides by turns on this Mac, do not:
+
+| Door over LMDB, by the clock | `ab-xzn`, W46 | `ab-xov`, W48 | `ab-xzo`, W46 | `ab-xzo`, W48 |
+| --- | --- | --- | --- | --- |
+| A step, by medians; pair by pair; by whole blocks | 1.41; 1.41; 1.43 | 1.71; 1.72; 1.93 | 1.70; 1.75; 1.78 | 1.68; 1.72; 1.76 |
+| A reply as the app writes one | 1.43; 1.66; 1.91 | by whole blocks 1.71 | 1.71; 1.89; 1.81 | 1.71; 1.90; 1.81 |
+| A reply appended to | 1.69; 1.72; 1.74 | by whole blocks 1.76 | 1.67; 1.72; 1.78 | 1.68; 1.71; 1.78 |
+| Instructions, the three rows | 1.87, 2.42, 2.20 | 1.95, 2.43, 2.23 | 1.98, 2.45, 2.23 | 1.96, 2.44, 2.21 |
+| Cycles | 1.45, 1.76, 1.59 | 1.61, 1.73, 1.59 | 1.62, 1.78, 1.59 | 1.60, 1.79, 1.59 |
+
+The two replies and every count of instructions agree across the three runs. A step's clock and cycles do not:
+1.41 and 1.45 in the first, 1.7 and 1.6 in the two after. The two after agree with each other and with the
+instructions, so **a step stands at 1.7 of LMDB's**, and the first run's 1.41 was that run's and not the
+door's. What W48's entry says a step would be without what LMDB has no counterpart of (1.03) was reckoned from
+1.41: from 1.7 it is about 1.25. In `ab-xzo` W48 against W46 reads a step 1.4 in 100 faster, give or take 0.8,
+and the two replies not told apart.
+
 **Seen in the same runs and not a row of the table.** The side's load, the trace's file made in one write: LMDB
 135 s, the door 1,006 s, at 12.4 times the instructions (8,970 G against 721 G). Two seconds of it sampled ten
 minutes in: 45 parts in 100 are the hash of a long value, at the get that reads one and at the put that brings
