@@ -7,6 +7,8 @@
 //! one only to even out what was left small, once. And the tree is no higher, and hardly larger, than by the old
 //! rule.
 
+use std::ops::Bound;
+
 use hardwood_format::branch::Branch;
 use hardwood_format::leaf::Leaf;
 use hardwood_format::page::{self, Kind};
@@ -239,6 +241,30 @@ fn a_small_leaf_of_two_is_joined_to_the_other_and_the_tree_is_one_leaf() {
         (first + 2..count).for_each(|n| _ = db.delete(TREE, &n.to_be_bytes()).expect("it is taken out"));
     });
     assert_eq!(shape(&db).len(), 1, "what two leaves under half full hold is one leaf: {:?}", shape(&db));
+    db.verify(hardwood_format::seq::Seq::NONE).expect("the tree is whole");
+}
+
+/// A tree of three levels of which one write takes whole branches out from under the root, and most rows of leaves
+/// under a branch that stays: the root has entries fewer than its page, and what is small two levels under it is
+/// joined all the same.
+#[test]
+fn what_a_write_leaves_small_is_joined_under_a_root_that_lost_branches_in_it() {
+    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+    db.begin().expect("no write is open");
+    (0..20_000u64).for_each(|n| _ = db.put(TREE, &n.to_be_bytes(), &value(n, 100)).expect("it is put"));
+    db.commit().expect("it is committed");
+    let (before, small) = (shape(&db), small_pages(&db));
+    assert_eq!(before.len(), 3, "a root over branches over leaves");
+    db.begin().expect("no write is open");
+    let key = |n: u64| n.to_be_bytes().to_vec();
+    let gone = (Bound::Included(key(3_000)), Bound::Excluded(key(12_000)));
+    assert_eq!(db.delete_range(TREE, &gone), Ok(9_000));
+    (16_000..16_800u64).filter(|n| n % 10 != 0).for_each(|n| _ = db.delete(TREE, &key(n)).expect("it is taken out"));
+    db.commit().expect("it is committed");
+    let after = shape(&db);
+    assert!(after.len() == 3 && after[1].len() < before[1].len(), "{before:?}, and then {after:?}");
+    // Two where the range was cut at the most, each beside what is not small, and not the twenty leaves of few rows.
+    assert!(small_pages(&db) <= small + 2, "{} small pages of {after:?}", small_pages(&db));
     db.verify(hardwood_format::seq::Seq::NONE).expect("the tree is whole");
 }
 

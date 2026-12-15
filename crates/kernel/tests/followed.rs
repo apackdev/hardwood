@@ -818,3 +818,18 @@ fn a_follower_a_commit_behind_looks_at_what_the_commit_changed_however_many_are_
     );
     assert!(few < 64 && many < 64, "{few} and {many}");
 }
+
+/// A reader that follows a root has of it all that a parent would say: how many trees are under it and their hash.
+#[test]
+fn a_root_followed_is_said_as_the_commit_that_wrote_it_says_it() {
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    db.begin().expect("no write is open");
+    (0..300u32).for_each(|n| _ = db.put(&n.to_be_bytes(), b"key", b"value").expect("a write is open"));
+    db.commit().expect("it is committed");
+    let root = db.root(At::Newest).expect("it is read").expect("there is a catalog");
+    assert!(root.child.count > 0 && root.child.hash != [0; 16]);
+    let mut reader = Db::open(file_of(&db.store().file().bytes())).expect("it opens");
+    reader.follow_root(Seq::NONE, Some((root.child.page, root.height))).expect("the root is there");
+    let followed = reader.root(At::Newest).expect("it is read").expect("there is a root");
+    assert_eq!((followed.child.count, followed.child.hash), (root.child.count, root.child.hash));
+}

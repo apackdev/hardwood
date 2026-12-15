@@ -288,6 +288,51 @@ fn a_page_written_wrong_under_a_checkpoint_still_the_newest_is_damage_and_not_ex
     drop(hold);
 }
 
+/// An open that cannot stand on the newest checkpoint holds the one before to the file whole, as a recovery does: a
+/// page wrong under it, which the newest's own walk would have passed by, is found by the open and not by a read.
+#[test]
+fn an_open_stands_on_no_older_checkpoint_with_a_page_written_wrong_under_it() {
+    for wrong_below in [false, true] {
+        let machine = Machine::new();
+        let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+        hold.transact(|db| (0..400u32).try_for_each(|n| db.put(b"t", &key(n), &[7; 100]).map(drop)))
+            .expect("it is committed");
+        let before = hold.checkpoint().expect("it is taken").expect("of a commit");
+        let root = hold.lock_file().root().expect("it has a root").0.get();
+        let then = pages_of(&machine);
+        hold.transact(|db| db.put(b"t", &key(0), &[8; 100])).expect("it is committed");
+        assert!(hold.checkpoint().expect("it is taken").is_some());
+        hold.sync().expect("it syncs");
+        let now = pages_of(&machine);
+        written_wrong(&machine, (0..now.len()).filter(|at| then.get(*at) != Some(&now[*at])).map(|at| at as u64));
+        if wrong_below {
+            written_wrong(&machine, (1..then.len() as u64).filter(|page| *page != root));
+        }
+        let (mounted, _) = Mounted::new(&machine);
+        match Unlocked::open(mounted, WHICH, LEAST) {
+            Ok(unlocked) => assert!(!wrong_below && unlocked.on() == before, "it stands on {:?}", unlocked.on()),
+            Err(refused) => assert!(wrong_below && refused == Error::NoCheckpoint, "{refused:?}"),
+        }
+    }
+}
+
+/// A transaction too long for a record is several, and where they go past a segment there is a seal between two of
+/// them: an open replays it whole.
+#[test]
+fn an_open_replays_a_transaction_of_several_records_across_segments() {
+    let machine = Machine::new();
+    let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    let began = hold.journal().tail().segment;
+    hold.transact(|db| (0..3_000u32).try_for_each(|n| db.put(b"t", &key(n), &[n as u8; 900]).map(drop)))
+        .expect("it is committed");
+    assert!(hold.journal().tail().segment > began, "it is in more than one segment");
+    hold.sync().expect("it syncs");
+    let (mounted, asked) = Mounted::new(&machine);
+    let mut unlocked = Unlocked::open(mounted, WHICH, LEAST).expect("it opens");
+    assert_eq!(read_all(&mut unlocked), Ok((0..3_000u32).map(|n| (key(n), vec![n as u8; 900])).collect()));
+    assert_eq!(*asked.borrow(), BTreeMap::new());
+}
+
 /// Crafted: an open that stands on a checkpoint, and reads on past a newer one, which a writer that recovers then
 /// finds does not verify and passes over, standing on the open's: the open's is the newest again, and it reads on. Two
 /// checkpoints after, it expires.

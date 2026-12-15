@@ -111,3 +111,22 @@ fn rows_put_in_descending_order_leave_the_run_half_full() {
         assert!(by_bytes == by_rows, "{count} rows: the files differ");
     }
 }
+
+/// Of a leaf held as rows, a row taken out moves the rows after it and no other.
+#[test]
+fn a_row_taken_out_moves_the_rows_after_it() {
+    let mut db = Db::create(Sim::new(), 4096, WHICH).expect("an empty file takes a database");
+    db.write_by_rows(true);
+    db.begin().expect("no write is open");
+    for n in 0..5u8 {
+        db.put(b"t", &[n], b"value").expect("it is put");
+    }
+    let mut moved_by = |n: u8| {
+        let before = db.bytes_moved().0;
+        assert_eq!(db.delete(b"t", &[n]), Ok(true));
+        db.bytes_moved().0 - before
+    };
+    assert_eq!(moved_by(4), 0, "the last has none after it");
+    let (three, two) = (moved_by(0), moved_by(1));
+    assert!(two > 0 && three * 2 == two * 3, "{three} bytes for three rows after it, {two} for two");
+}
