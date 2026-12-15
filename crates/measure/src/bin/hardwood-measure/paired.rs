@@ -251,7 +251,7 @@ mod unix {
         fs::create_dir_all(&door_dir).map_err(failed)?;
         let shape = if small { Shape::SMALL } else { Shape::APACK };
         let env = Env::open(&lmdb_dir).map_err(failed)?;
-        let db = Db::open(&door_dir).map_err(failed)?;
+        let db = Db::open_with(&door_dir, hardwood::Options::default().page_size(16_384)).map_err(failed)?;
         let mut things = Things {
             trace: Trace::new(shape),
             elmdb: ElmdbV2::open(&env, shape.text_indexed).map_err(failed)?,

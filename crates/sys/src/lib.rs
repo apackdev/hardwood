@@ -78,6 +78,26 @@ pub struct Handle {
     asked: AtomicU64,
 }
 
+/// SCRATCH, never to merge: write calls counted. A call that begins on a page's bound and is whole pages long is
+/// the data file's; any other is a record of the journal, and every five hundredth of those prints the counts.
+static COUNTS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn counted(at: u64, len: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if at % 4096 == 0 && len % 4096 == 0 && len > 0 {
+        COUNTS[0].fetch_add(1, Relaxed);
+        COUNTS[1].fetch_add(len as u64, Relaxed);
+    } else if COUNTS[2].fetch_add(1, Relaxed) % 500 == 499 {
+        eprintln!(
+            "counted {} records {} calls {} bytes {}",
+            std::process::id(),
+            COUNTS[2].load(Relaxed),
+            COUNTS[0].load(Relaxed),
+            COUNTS[1].load(Relaxed)
+        );
+    }
+}
+
 impl Handle {
     /// Grow a file whose length is `file` to `len`: never shorter, and nothing done where it is that long already.
     fn grow_known(&mut self, file: u64, len: u64) -> Result<(), Fault> {
@@ -193,6 +213,7 @@ impl system::File for Handle {
         if !within && let Some(past) = Fault::past_the_end(at, bytes.len(), self.len()) {
             return Err(past);
         }
+        counted(at, bytes.len());
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }
 
@@ -204,6 +225,7 @@ impl system::File for Handle {
         if !within && let Some(past) = Fault::past_the_end(at, len, self.len()) {
             return Err(past);
         }
+        counted(at, len);
         os::write_parts_at(&self.file, parts, at).map(|_| ()).map_err(|error| fault(&error))
     }
 
