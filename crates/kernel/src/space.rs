@@ -1059,6 +1059,29 @@ mod tests {
         }
     }
 
+    /// A lease begun, claimed and ended looks at what is free under it and at no more (#459's review). A value too
+    /// long for a cell is staged under a lease, one for each such value, and the space of a database of the rows'
+    /// shape has 44,000 free extents.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_lease_begun_claimed_and_ended_looks_at_what_is_free_under_it_and_at_no_more() {
+        let mut space = Space::new();
+        for at in 0..44_000 {
+            space.give((at * 4, 2));
+        }
+        let looked = space.looked();
+        for nth in 0..100 {
+            let staged = (nth * 400, 2);
+            space.hold_out(&[staged]);
+            assert_eq!(space.unlooked(|| space.free_pages()), 2 * 44_000 - 2 * (nth + 1), "its pages are held out");
+            space.claim(staged);
+            space.hold_out(&[]);
+        }
+        let looked = space.looked() - looked;
+        assert!(looked <= 1_500, "{looked} extents looked at for a hundred leases");
+        space.assert_whole();
+    }
+
     #[test]
     #[should_panic(expected = "a count of pages waiting under no commit")]
     fn a_count_under_no_commit_is_not_whole() {
