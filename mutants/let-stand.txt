@@ -53,6 +53,18 @@ crates/format/src/leaf.rs: replace | with ^ in lay (x2)
 crates/format/src/lib.rs: replace | with ^ in u64_at
     why: The high word is shifted past the low one, so they share no bit and `|` and `^` are one number.
 
+crates/format/src/space.rs: replace += with *= in Change<'c>::pages
+    why: Timeout: what is left to lay never comes to nothing, and the loop never ends.
+
+crates/format/src/space.rs: replace - with + in Change<'c>::pages
+    why: Timeout: what is left to lay never comes to nothing, and the loop never ends.
+
+crates/format/src/space.rs: replace < with <= in Change<'c>::pages
+    why: Equivalent. They part only where the two are equal, and either gives the one number.
+
+crates/format/src/space.rs: replace > with == in Change<'c>::pages
+    why: Timeout: what is left to lay never comes to nothing, and the loop never ends.
+
 crates/kernel/src/commit.rs: delete ! in Looking<'_, S>::look
     why: Timeout: what waits is not woken, and the simulation never ends.
 
@@ -393,6 +405,120 @@ crates/kernel/src/tree.rs: replace | with ^ in lift_hashed
     why: Equivalent. A key is a slice, which is never 2^63 bytes long, so its length has no bit 63 and `|` and `^` of
     it and `1 << 63` are one number.
 
+crates/kernel/src/tree/build.rs: delete ! in Db<F>::reached
+    why: A cost, and a check of a build with checks made weaker: what is reached is found by going into every entry,
+    and held to what is found without.
+
+crates/kernel/src/tree/build.rs: delete ! in Db<F>::write_branches
+    why: A count of a build with checks: entries are counted where a build's pages are counted and not where they are
+    laid, and each is once in both.
+
+crates/kernel/src/tree/build.rs: replace && with || in Db<F>::settle_under (x2)
+    why: The first a cost: children that are no branches are asked to settle, which does nothing. The second a check
+    of a build with checks, made weaker: every join is let off it.
+
+crates/kernel/src/tree/build.rs: replace && with || in Db<F>::write_laid
+    why: Equivalent in what is written: the summary of a tree that keeps none is of no bytes, and one made while pages
+    are only counted is let go of. A cost.
+
+crates/kernel/src/tree/build.rs: replace + with * in Db<F>::settle_under (x3)
+    why: The first a cost: the last of the tree is looked at for being small, and then let be. The second parts only
+    where the second node holds one row, which is a quarter of a page at the most and is never a page of an even cut.
+    The third a check of a build with checks, made weaker at the end of the tree.
+
+crates/kernel/src/tree/build.rs: replace + with * in runs_of
+    why: A count of a build with checks, which only a difference of two is taken of.
+
+crates/kernel/src/tree/build.rs: replace + with - in Db<F>::settle_under
+    why: Equivalent: the two that end the tree are then weighed by the even cut, and the assertion below it holds that
+    either cut says the same.
+
+crates/kernel/src/tree/build.rs: replace += with *= in Db<F>::leaves (x2)
+    why: A count of a build with checks: how many pages were found from what was noted, asked only for being some.
+
+crates/kernel/src/tree/build.rs: replace += with -= in Db<F>::reached
+    why: A count of a build with checks: how many entries of branches a write goes over, held only to be few.
+
+crates/kernel/src/tree/build.rs: replace - with + in Db<F>::key_part_keeping
+    why: A cost: the rest of a long key that could be kept where it lies is written again.
+
+crates/kernel/src/tree/build.rs: replace - with + in Db<F>::refence_if (x2)
+    why: Equivalent: the level is asked only for whether the page is a leaf, at one, and what is loaded here is a
+    branch.
+
+crates/kernel/src/tree/build.rs: replace - with / in Db<F>::refence_if (x2)
+    why: Equivalent: the level is asked only for whether the page is a leaf, at one, and what is loaded here is a
+    branch.
+
+crates/kernel/src/tree/build.rs: replace == with != in Db<F>::settle_under
+    why: A check of a build with checks, made weaker: more joins are let off it.
+
+crates/kernel/src/tree/build.rs: replace > with < in Db<F>::write_tree
+    why: A cost: a root whose separators stand is laid entry by entry, to the same bytes.
+
+crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::gives_way_fenced
+    why: A cost: a leaf is read to be told it is no branch, and the answer is the one it is given without.
+
+crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::key_part_keeping
+    why: Equivalent. They part only where a key is as long as a cell holds, which has no rest to be kept.
+
+crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::over_written
+    why: A cost: of a tree that keeps no summary, every entry is gone over for nothing.
+
+crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::settle_under
+    why: A cost: the leaves under a branch are asked to settle, which does nothing to a leaf.
+
+crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_tree
+    why: A cost: a tree of one leaf is read to be told it is no branch.
+
+crates/kernel/src/tree/build.rs: replace Db<F>::room_laid -> Vec<u8> with vec![]
+    why: A cost: a page is laid in room asked for and not in room kept.
+
+crates/kernel/src/tree/build.rs: replace Db<F>::written_over -> Result<Option<Under>, Error> with Ok(None)
+    why: A cost: a branch whose separators stand is laid entry by entry, to the same bytes.
+
+crates/kernel/src/tree/build.rs: replace match guard !every_entry with true in Db<F>::pages_of
+    why: A check of a build with checks, made weaker: what is found by going into every entry is found as it is
+    without.
+
+crates/kernel/src/tree/build.rs: replace match guard below.is_empty() with false in Db<F>::write_out
+    why: Equivalent: no entries are written as no branches.
+
+crates/kernel/src/tree/build.rs: replace match guard leaf_cuts(rows.len(), |at| &rows[at], size, last).len() == 1 with false in Db<F>::write_laid
+    why: A cost: a leaf of one page is written from its rows and not from its cells, to the same bytes.
+
+crates/kernel/src/tree/cells.rs: replace + with * in search (x2)
+    why: Timeout: the middle is one already looked at, and the loop never ends.
+
+crates/kernel/src/tree/cells.rs: replace += with *= in run_before
+    why: A cost: the search that follows begins at the first key, and comes to the same.
+
+crates/kernel/src/tree/cells.rs: replace - with / in run_before
+    why: A cost: the search that follows goes one key further, and comes to the same.
+
+crates/kernel/src/tree/cells.rs: replace | with ^ in head
+    why: Equivalent. The first byte and the middle one have no bit in common but in a run of one byte, where the last
+    is laid over them.
+
+crates/kernel/src/tree/chain.rs: replace && with || in Following<'a>::another_at
+    why: Equivalent. What it is asked of came to be free, so a commit did not say it free, and it is not among what a
+    commit said free and this follower took: no extent there is the one asked of.
+
+crates/kernel/src/tree/chain.rs: replace == with != in Db<F>::write_space_after
+    why: A count of a build with checks: the pages a chain needed in its first round, which a commit's costs print.
+
+crates/kernel/src/tree/cuts.rs: replace + with * in cuts_searched
+    why: Equivalent. `from * 1` looks at the first once more, which fits with itself, and comes to the same cuts.
+
+crates/kernel/src/tree/cuts.rs: replace < with <= in cuts
+    why: Equivalent. Where the prefix is no shorter nothing grows: what is added is by how much.
+
+crates/kernel/src/tree/laid.rs: replace Reads::many with ()
+    why: A count of a build with checks.
+
+crates/kernel/src/tree/laid.rs: replace match guard self.placing.contains(key) with true in Buffer::try_change
+    why: A cost: a key that does not wait for a place is taken out of those that do.
+
 crates/kernel/src/tree/load.rs: replace > with >= in Load::extents
     why: Equivalent. A load says its extents only once `loaded` has written its last leaf or its branches into the
     extent it is filling, so that extent has a page filled; and one given and filled with nothing is dropped when the
@@ -400,6 +526,33 @@ crates/kernel/src/tree/load.rs: replace > with >= in Load::extents
 
 crates/kernel/src/tree/load.rs: replace Db<F>::room_inside -> Result<(), Error> with Ok(())
     why: Timeout: a load inside a write that needs room is given none, and asks again for ever.
+
+crates/kernel/src/tree/read.rs: delete match arm Value::Here(bytes) | Value::Hashed(bytes, _) in Db<F>::summary_of
+    why: A cost: the bytes are copied to be summed, and the sum is the same.
+
+crates/kernel/src/tree/read.rs: replace + with - in Db<F>::many_on_page
+    why: Not reached: a branch of no entries is refused where it is held to its structure.
+
+crates/kernel/src/tree/read.rs: replace < with > in Db<F>::covered
+    why: A cost: the separator is ordered against the end where its place says the same.
+
+crates/kernel/src/tree/read.rs: replace == with != in Db<F>::count_in
+    why: A cost: an entry is gone into that its separator would have passed over, and the count is the same.
+
+crates/kernel/src/tree/read.rs: replace > with < in Db<F>::covered
+    why: A cost: the separator is ordered against the start where its place says the same.
+
+crates/kernel/src/tree/read.rs: replace > with >= in Db<F>::searched_in_parts
+    why: Equivalent: no bytes are read where none are missing.
+
+crates/kernel/src/tree/read.rs: replace match guard nth + 1 < within.end with false in Db<F>::covered
+    why: A cost: the separator is ordered against the end where its place says the same.
+
+crates/kernel/src/tree/read.rs: replace match guard nth > within.start with false in Db<F>::covered
+    why: A cost: the separator is ordered against the start where its place says the same.
+
+crates/kernel/src/tree/write.rs: replace * with + in Db<F>::change_with
+    why: A count of a build with checks: how many bytes the turn of a leaf into rows moved.
 
 # Not yet entries: survivors of runs narrowed to a file or a pattern, which `mutants/missed.txt` does not hold, since
 # it is the last whole run's alone. Each is entered as it stands here once a whole run misses it, and dropped if that
@@ -545,156 +698,3 @@ crates/kernel/src/tree/load.rs: replace Db<F>::room_inside -> Result<(), Error> 
 #     why: Conservative: the trim keeps from the oldest cursor itself, one commit more than any consumer needs, and the
 #     cap and every consumer's claims hold. Nothing holds a trim to keeping no more than it must; what the journal
 #     costs is read at stage 5, not claimed of the model.
-
-crates/format/src/space.rs: replace += with *= in Change<'c>::pages
-    why: Timeout: what is left to lay never comes to nothing, and the loop never ends.
-
-crates/format/src/space.rs: replace - with + in Change<'c>::pages
-    why: Timeout: what is left to lay never comes to nothing, and the loop never ends.
-
-crates/format/src/space.rs: replace < with <= in Change<'c>::pages
-    why: Equivalent. They part only where the two are equal, and either gives the one number.
-
-crates/format/src/space.rs: replace > with == in Change<'c>::pages
-    why: Timeout: what is left to lay never comes to nothing, and the loop never ends.
-
-crates/kernel/src/tree/build.rs: delete ! in Db<F>::reached
-    why: A cost, and a check of a build with checks made weaker: what is reached is found by going into every entry,
-    and held to what is found without.
-
-crates/kernel/src/tree/build.rs: delete ! in Db<F>::write_branches
-    why: A count of a build with checks: entries are counted where a build's pages are counted and not where they are
-    laid, and each is once in both.
-
-crates/kernel/src/tree/build.rs: replace && with || in Db<F>::settle_under (x2)
-    why: The first a cost: children that are no branches are asked to settle, which does nothing. The second a check
-    of a build with checks, made weaker: every join is let off it.
-
-crates/kernel/src/tree/build.rs: replace && with || in Db<F>::write_laid
-    why: Equivalent in what is written: the summary of a tree that keeps none is of no bytes, and one made while pages
-    are only counted is let go of. A cost.
-
-crates/kernel/src/tree/build.rs: replace + with * in Db<F>::settle_under (x3)
-    why: The first a cost: the last of the tree is looked at for being small, and then let be. The second parts only
-    where the second node holds one row, which is a quarter of a page at the most and is never a page of an even cut.
-    The third a check of a build with checks, made weaker at the end of the tree.
-
-crates/kernel/src/tree/build.rs: replace + with * in runs_of
-    why: A count of a build with checks, which only a difference of two is taken of.
-
-crates/kernel/src/tree/build.rs: replace + with - in Db<F>::settle_under
-    why: Equivalent: the two that end the tree are then weighed by the even cut, and the assertion below it holds that
-    either cut says the same.
-
-crates/kernel/src/tree/build.rs: replace += with *= in Db<F>::leaves (x2)
-    why: A count of a build with checks: how many pages were found from what was noted, asked only for being some.
-
-crates/kernel/src/tree/build.rs: replace += with -= in Db<F>::reached
-    why: A count of a build with checks: how many entries of branches a write goes over, held only to be few.
-
-crates/kernel/src/tree/build.rs: replace - with + in Db<F>::key_part_keeping
-    why: A cost: the rest of a long key that could be kept where it lies is written again.
-
-crates/kernel/src/tree/build.rs: replace - with + in Db<F>::refence_if (x2)
-    why: Equivalent: the level is asked only for whether the page is a leaf, at one, and what is loaded here is a
-    branch.
-
-crates/kernel/src/tree/build.rs: replace - with / in Db<F>::refence_if (x2)
-    why: Equivalent: the level is asked only for whether the page is a leaf, at one, and what is loaded here is a
-    branch.
-
-crates/kernel/src/tree/build.rs: replace == with != in Db<F>::settle_under
-    why: A check of a build with checks, made weaker: more joins are let off it.
-
-crates/kernel/src/tree/build.rs: replace > with < in Db<F>::write_tree
-    why: A cost: a root whose separators stand is laid entry by entry, to the same bytes.
-
-crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::gives_way_fenced
-    why: A cost: a leaf is read to be told it is no branch, and the answer is the one it is given without.
-
-crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::key_part_keeping
-    why: Equivalent. They part only where a key is as long as a cell holds, which has no rest to be kept.
-
-crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::over_written
-    why: A cost: of a tree that keeps no summary, every entry is gone over for nothing.
-
-crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::settle_under
-    why: A cost: the leaves under a branch are asked to settle, which does nothing to a leaf.
-
-crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_tree
-    why: A cost: a tree of one leaf is read to be told it is no branch.
-
-crates/kernel/src/tree/build.rs: replace Db<F>::room_laid -> Vec<u8> with vec![]
-    why: A cost: a page is laid in room asked for and not in room kept.
-
-crates/kernel/src/tree/build.rs: replace Db<F>::written_over -> Result<Option<Under>, Error> with Ok(None)
-    why: A cost: a branch whose separators stand is laid entry by entry, to the same bytes.
-
-crates/kernel/src/tree/build.rs: replace match guard !every_entry with true in Db<F>::pages_of
-    why: A check of a build with checks, made weaker: what is found by going into every entry is found as it is
-    without.
-
-crates/kernel/src/tree/build.rs: replace match guard below.is_empty() with false in Db<F>::write_out
-    why: Equivalent: no entries are written as no branches.
-
-crates/kernel/src/tree/build.rs: replace match guard leaf_cuts(rows.len(), |at| &rows[at], size, last).len() == 1 with false in Db<F>::write_laid
-    why: A cost: a leaf of one page is written from its rows and not from its cells, to the same bytes.
-
-crates/kernel/src/tree/cells.rs: replace + with * in search (x2)
-    why: Timeout: the middle is one already looked at, and the loop never ends.
-
-crates/kernel/src/tree/cells.rs: replace += with *= in run_before
-    why: A cost: the search that follows begins at the first key, and comes to the same.
-
-crates/kernel/src/tree/cells.rs: replace - with / in run_before
-    why: A cost: the search that follows goes one key further, and comes to the same.
-
-crates/kernel/src/tree/cells.rs: replace | with ^ in head
-    why: Equivalent. The first byte and the middle one have no bit in common but in a run of one byte, where the last
-    is laid over them.
-
-crates/kernel/src/tree/chain.rs: replace && with || in Following<'a>::another_at
-    why: Equivalent. What it is asked of came to be free, so a commit did not say it free, and it is not among what a
-    commit said free and this follower took: no extent there is the one asked of.
-
-crates/kernel/src/tree/chain.rs: replace == with != in Db<F>::write_space_after
-    why: A count of a build with checks: the pages a chain needed in its first round, which a commit's costs print.
-
-crates/kernel/src/tree/cuts.rs: replace + with * in cuts_searched
-    why: Equivalent. `from * 1` looks at the first once more, which fits with itself, and comes to the same cuts.
-
-crates/kernel/src/tree/cuts.rs: replace < with <= in cuts
-    why: Equivalent. Where the prefix is no shorter nothing grows: what is added is by how much.
-
-crates/kernel/src/tree/laid.rs: replace Reads::many with ()
-    why: A count of a build with checks.
-
-crates/kernel/src/tree/laid.rs: replace match guard self.placing.contains(key) with true in Buffer::try_change
-    why: A cost: a key that does not wait for a place is taken out of those that do.
-
-crates/kernel/src/tree/read.rs: delete match arm Value::Here(bytes) | Value::Hashed(bytes, _) in Db<F>::summary_of
-    why: A cost: the bytes are copied to be summed, and the sum is the same.
-
-crates/kernel/src/tree/read.rs: replace + with - in Db<F>::many_on_page
-    why: Not reached: a branch of no entries is refused where it is held to its structure.
-
-crates/kernel/src/tree/read.rs: replace < with > in Db<F>::covered
-    why: A cost: the separator is ordered against the end where its place says the same.
-
-crates/kernel/src/tree/read.rs: replace == with != in Db<F>::count_in
-    why: A cost: an entry is gone into that its separator would have passed over, and the count is the same.
-
-crates/kernel/src/tree/read.rs: replace > with < in Db<F>::covered
-    why: A cost: the separator is ordered against the start where its place says the same.
-
-crates/kernel/src/tree/read.rs: replace > with >= in Db<F>::searched_in_parts
-    why: Equivalent: no bytes are read where none are missing.
-
-crates/kernel/src/tree/read.rs: replace match guard nth + 1 < within.end with false in Db<F>::covered
-    why: A cost: the separator is ordered against the end where its place says the same.
-
-crates/kernel/src/tree/read.rs: replace match guard nth > within.start with false in Db<F>::covered
-    why: A cost: the separator is ordered against the start where its place says the same.
-
-crates/kernel/src/tree/write.rs: replace * with + in Db<F>::change_with
-    why: A count of a build with checks: how many bytes the turn of a leaf into rows moved.

@@ -828,7 +828,7 @@ fn a_root_followed_is_said_as_the_commit_that_wrote_it_says_it() {
     db.commit().expect("it is committed");
     let root = db.root(At::Newest).expect("it is read").expect("there is a catalog");
     assert!(root.child.count > 0 && root.child.hash != [0; 16]);
-    let mut reader = Db::open(file_of(&db.store().file().bytes())).expect("it opens");
+    let mut reader = Db::open(file_of(db.store().file().bytes())).expect("it opens");
     reader.follow_root(Seq::NONE, Some((root.child.page, root.height))).expect("the root is there");
     let followed = reader.root(At::Newest).expect("it is read").expect("there is a root");
     assert_eq!((followed.child.count, followed.child.hash), (root.child.count, root.child.hash));
