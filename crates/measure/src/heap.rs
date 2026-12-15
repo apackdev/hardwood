@@ -16,11 +16,18 @@ std::thread_local! {
     /// The bytes this thread has been given and not given back, wrapping: a thread may give back what another was
     /// given, and a difference of two readings is still right.
     static LIVE: Cell<usize> = const { Cell::new(0) };
+    /// How many times this thread has asked for memory.
+    static ASKED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Move this thread's count, if it still has one.
 fn count(given: usize, back: usize) {
     let _ = LIVE.try_with(|live| live.set(live.get().wrapping_add(given).wrapping_sub(back)));
+}
+
+/// One more time this thread asked, if it still has a count.
+fn asks() {
+    let _ = ASKED.try_with(|asked| asked.set(asked.get() + 1));
 }
 
 /// The system's allocator, counting for each thread the bytes it has given it and not been given back.
@@ -34,6 +41,13 @@ impl Counting {
     pub fn live(&self) -> usize {
         LIVE.try_with(Cell::get).unwrap_or(0)
     }
+
+    /// How many times this thread has asked for memory, new or in place of what it had: what it gave back is not
+    /// counted.
+    #[must_use]
+    pub fn asked(&self) -> u64 {
+        ASKED.try_with(Cell::get).unwrap_or(0)
+    }
 }
 
 // SAFETY: every call goes to the system's allocator with the arguments it came with, and its answer is returned as it
@@ -41,6 +55,7 @@ impl Counting {
 // cell, initialised by a constant, which allocates nothing and cannot unwind.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        asks();
         // SAFETY: the caller upholds `alloc`'s contract, which is the system's.
         let given = unsafe { System.alloc(layout) };
         if !given.is_null() {
@@ -50,6 +65,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        asks();
         // SAFETY: the caller upholds `alloc_zeroed`'s contract, which is the system's.
         let given = unsafe { System.alloc_zeroed(layout) };
         if !given.is_null() {
@@ -66,6 +82,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        asks();
         // SAFETY: the caller upholds `realloc`'s contract: `at` was given by this allocator, so by the system's, with
         // `layout`, and `new_size` is one the system may be asked for.
         let given = unsafe { System.realloc(at, layout, new_size) };
@@ -128,6 +145,29 @@ mod tests {
         let smaller = Layout::from_size_align(40, 8).expect("a layout");
         // SAFETY: `shrunk` was given by this allocator with `smaller`.
         assert_eq!(moved(|| unsafe { Counting.dealloc(shrunk, smaller) }), -40);
+    }
+
+    /// Each call for memory is one ask, and giving it back is none.
+    #[test]
+    fn each_call_for_memory_is_one_ask_and_giving_it_back_is_none() {
+        let layout = Layout::from_size_align(100, 8).expect("a layout");
+        let (before, mut asked) = (Counting.asked(), Vec::with_capacity(5));
+        // SAFETY: the layout is of a size above zero.
+        let at = unsafe { Counting.alloc(layout) };
+        asked.push(Counting.asked() - before);
+        // SAFETY: `at` was given with `layout`, and 300 is a size above zero.
+        let at = unsafe { Counting.realloc(at, layout, 300) };
+        asked.push(Counting.asked() - before);
+        // SAFETY: `at` was given by this allocator, and has had 300 bytes since.
+        unsafe { Counting.dealloc(at, Layout::from_size_align(300, 8).expect("a layout")) };
+        asked.push(Counting.asked() - before);
+        // SAFETY: the layout is of a size above zero.
+        let at = unsafe { Counting.alloc_zeroed(layout) };
+        asked.push(Counting.asked() - before);
+        // SAFETY: `at` was given by this allocator with `layout`.
+        unsafe { Counting.dealloc(at, layout) };
+        asked.push(Counting.asked() - before);
+        assert_eq!(asked, [1, 2, 2, 3, 3]);
     }
 
     #[test]

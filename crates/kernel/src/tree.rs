@@ -1021,6 +1021,9 @@ pub struct Db<F: File> {
     /// How many handles have been given.
     handles: u64,
     write: Option<Write>,
+    /// A commit replayed into memory to be read, once it has all it is to have ([`Db::end_replay`]): no write is open
+    /// then, so nothing can change it, and a read at [`At::Writing`] is of it.
+    replayed: Option<Write>,
     /// Which pages are free, and which wait to be.
     space: Space,
     /// Subtrees a commit stopped using whole, which nothing has read since: the commit, the subtree's root as
@@ -1539,6 +1542,7 @@ impl<F: File> Db<F> {
             held: BTreeMap::new(),
             handles: 0,
             write: None,
+            replayed: None,
             space: Space::new(),
             dropped: Vec::new(),
             said: None,
@@ -1996,13 +2000,14 @@ impl<F: File> Db<F> {
     /// writes nothing holds what the journal has past its checkpoint (`docs/design.md`, Read-only media), and it is
     /// read at [`At::Writing`]. What it is given is held to what the commit after it says by its content hash, and
     /// not written: one that would ask for a page of the file, a value staged or a spill, is refused as the store
-    /// refuses a write ([`Error::Reading`]).
+    /// refuses a write ([`Error::Reading`]). Once it has what the journal holds it is a write no longer
+    /// ([`Db::end_replay`]).
     ///
     /// # Errors
     ///
-    /// [`Error::WriteOpen`] if a write is open.
+    /// [`Error::WriteOpen`] if a write is open, or one was replayed and is being read.
     pub fn begin_in_memory(&mut self, seq: Seq) -> Result<(), Error> {
-        if self.write.is_some() {
+        if self.written().is_some() {
             return Err(Error::WriteOpen);
         }
         self.bound = usize::MAX;
@@ -2035,13 +2040,32 @@ impl<F: File> Db<F> {
         Ok(())
     }
 
+    /// Say that the write held in memory has all it is to have. It is no open write from here: it is read at
+    /// [`At::Writing`] as it was, and whatever would change it, commit it or give it up finds no write open, as on a
+    /// reader's tree. So every read is of the commit it was brought to (`open.writes-nothing`). What it did, which
+    /// only a commit's record would say, is let go.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoWrite`] if no write is open.
+    pub fn end_replay(&mut self) -> Result<(), Error> {
+        let write = self.write.take().ok_or(Error::NoWrite)?;
+        self.replayed = Some(Write { done: Vec::new(), latest: BTreeMap::new(), noted: BTreeMap::new(), ..write });
+        Ok(())
+    }
+
+    /// What a read at [`At::Writing`] is of: the write that is open, or the commit replayed into memory.
+    fn written(&self) -> Option<&Write> {
+        self.write.as_ref().or(self.replayed.as_ref())
+    }
+
     /// The sequence number of a commit: what the write that is open is to be committed as, asked of it.
     ///
     /// # Errors
     ///
     /// [`Error::NoWrite`] and [`Error::NoSuchHold`].
     pub fn seq(&self, at: At) -> Result<Seq, Error> {
-        match (at, &self.write) {
+        match (at, self.written()) {
             (At::Writing, Some(write)) => Ok(write.seq),
             _ => Ok(self.commit_at(at)?.seq),
         }
@@ -2266,7 +2290,7 @@ impl<F: File> Db<F> {
     fn commit_at(&self, at: At) -> Result<Commit, Error> {
         let newest = self.commits[self.commits.len() - 1];
         match at {
-            At::Writing if self.write.is_some() => Ok(newest),
+            At::Writing if self.written().is_some() => Ok(newest),
             At::Writing => Err(Error::NoWrite),
             At::Newest => Ok(newest),
             At::Held(handle) => self.held.get(&handle).map(|at| self.commits[*at]).ok_or(Error::NoSuchHold),

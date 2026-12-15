@@ -789,6 +789,10 @@ impl<F: File> Db<F> {
         expected: Option<&[u8]>,
         new: Option<&[u8]>,
     ) -> Result<bool, Error> {
+        // Refused where no write is open whatever is there: a commit replayed into memory can be read as a write is.
+        if self.write.is_none() {
+            return Err(Error::NoWrite);
+        }
         if self.get(At::Writing, tree, key)?.as_deref() != expected {
             return Ok(false);
         }

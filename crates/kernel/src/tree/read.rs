@@ -1120,8 +1120,18 @@ impl<F: File> Db<F> {
     /// The tree the open write has under a name, if it has one: its own if it has touched it, and the newest
     /// commit's if not. It is a copy that shares every node with the write's, so it costs a count, and nothing is
     /// taken out of the write to have it.
+    ///
+    /// It is for what changes the write, which a commit replayed into memory is not.
     pub(super) fn fetch(&mut self, tree: &[u8]) -> Result<Option<Tree>, Error> {
-        let write = self.write.as_ref().ok_or(Error::NoWrite)?;
+        if self.write.is_none() {
+            return Err(Error::NoWrite);
+        }
+        self.fetch_written(tree)
+    }
+
+    /// [`Db::fetch`] for a read at [`At::Writing`], which is of the open write or of a commit replayed into memory.
+    fn fetch_written(&mut self, tree: &[u8]) -> Result<Option<Tree>, Error> {
+        let write = self.written().ok_or(Error::NoWrite)?;
         match write.trees.get(tree) {
             Some(touched) => Ok(touched.clone()),
             None => {
@@ -1142,7 +1152,7 @@ impl<F: File> Db<F> {
         // catalog, which a make, a drop, a rename and a swap change.
         self.record(|ranges| ranges.name(tree));
         let commit = self.commit_at(at)?;
-        let seen = if at == At::Writing { self.fetch(tree)? } else { self.committed(commit, tree)? };
+        let seen = if at == At::Writing { self.fetch_written(tree)? } else { self.committed(commit, tree)? };
         read(self, seen.as_ref())
     }
 
@@ -1173,7 +1183,7 @@ impl<F: File> Db<F> {
                 true
             })?;
         }
-        if let Some(write) = self.write.as_ref().filter(|_| at == At::Writing) {
+        if let Some(write) = self.written().filter(|_| at == At::Writing) {
             names.retain(|name| !write.trees.contains_key(name));
             names.extend(write.trees.iter().filter(|(_, tree)| tree.is_some()).map(|(name, _)| name.clone()));
             names.sort();
@@ -1714,7 +1724,7 @@ impl<F: File> Db<F> {
     pub fn follow(&mut self, seq: Seq, catalog: Option<(Child, u8)>, space: Option<Spill>) -> Result<(), Error> {
         // A reader's tree is moved to no other commit than the one its slot holds.
         own(&mut self.store)?;
-        if self.write.is_some() {
+        if self.written().is_some() {
             return Err(Error::WriteOpen);
         }
         if let Some(space) = space {
@@ -1744,7 +1754,7 @@ impl<F: File> Db<F> {
     ///
     /// [`Error::WriteOpen`] if a write is open, and what reading the page refuses. Nothing is then changed.
     pub fn follow_root(&mut self, held: Seq, root: Option<(PageNumber, u8)>) -> Result<Seq, Error> {
-        if self.write.is_some() {
+        if self.written().is_some() {
             return Err(Error::WriteOpen);
         }
         let Some((page, height)) = root else {
@@ -1776,7 +1786,7 @@ impl<F: File> Db<F> {
     ///
     /// As [`Db::follow_root`].
     pub fn follow_root_to_read(&mut self, held: Seq, root: Option<(PageNumber, u8)>) -> Result<Seq, Error> {
-        if self.write.is_some() {
+        if self.written().is_some() {
             return Err(Error::WriteOpen);
         }
         // A tree a reader before left is of that reader's commit: this one's takes its place.
