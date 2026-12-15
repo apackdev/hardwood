@@ -159,7 +159,7 @@ durable and with nothing synced, is withdrawn (2026-12-14, the owner's decision;
 | `speed.durable-commit-faster` | Held by its record: 0.45 of LMDB's time alone, 0.38 from four processes | Nothing |
 | `speed.reads-no-slower` | **Held by its record** (2026-12-11, `records/speed.reads-no-slower.md`): on the runner at master `e33edcf`, R7 to R17 merged (run 48827772442, load 0.58 on 3 cores), at the median a point read in a snapshot 0.89 of LMDB's, a snapshot around each read 0.56, a count 0.02, a scan of 100,000 rows 0.94. On the runner after #256 they were 6.31, 22.8 and 3.35 times LMDB's, and at `4562723`, before R9 to R17, a point read was 1.5 times and a scan 1.77 (run 48825788202) | [The read path](#the-read-path), R1 to R18 |
 | `speed.step-and-reply-durable` | Not yet taken as a record. By the last reading of the gate's rows (`deb90a4c`, 2026-12-14, this Mac, one reading): a step 0.60 of LMDB's, a reply as the app writes one 0.55, a reply appended to 0.46 | Its record, taken where the machine is the run's own |
-| `speed.step-and-reply-unsynced` | Not yet taken as a record: no more than two and a half times LMDB's, which is the measurer's figure, the most a row has read on master since W48 (1.93, the app's reply by the program) with room for the quarter a row moves by from run to run. By the same reading: 1.33, 1.93 and 1.62. Three sides by turns with LMDB one of them have read a step at 1.4 to 1.75 by the run, the app's reply at 1.7 to 1.9 and a reply appended to at 1.65 to 1.75 (2026-12-14, five runs) | Its record, taken as every record of a time is, on a machine come quiet. The app's reply is the row nearest the bound. What would bring the three down further is the owner's to decide, pages written through the map and W26's second part: [the write path](#the-write-path) |
+| `speed.step-and-reply-unsynced` | Not yet taken as a record: no more than two and a half times LMDB's, which is the measurer's figure, the most a row has read on master since W48 (1.93, the app's reply by the program) with room for the quarter a row moves by from run to run. By the same reading: 1.33, 1.93 and 1.62. Three sides by turns with LMDB one of them have read a step at 1.4 to 1.75 by the run, the app's reply at 1.7 to 1.9 and a reply appended to at 1.65 to 1.75 (2026-12-14, five runs) | Its record, taken as every record of a time is, on a machine come quiet. The app's reply is the row nearest the bound. Pages written through the map and W26's second part, which would bring the three down further, are refused (the owner, 2026-12-15; [not-building.md](not-building.md)) |
 
 What is open and what is running are not kept here: `gh pr list` and the runs are the record of those. This file
 changes when a piece lands.
@@ -2027,6 +2027,8 @@ trial's share off a row's fastest run and as if the two did not overlap, a step 
 `speed.step-and-reply` is withdrawn on that, by the owner (2026-12-14), and two claims are in its place: made
 durable the rows are faster than LMDB's, and with nothing synced they take no more than two and a half times
 LMDB's.
+
+The owner refused both on 2026-12-15 ([not-building.md](not-building.md)), so the rows stand where they are read.
 
 **Where two and a half is from.** It is my figure, not a reading's. The most any of the three rows has read on
 master since W48 is 1.93, a reply as the app writes one by the program's own run (`deb90a4c`, loaded). A row
