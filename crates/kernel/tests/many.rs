@@ -373,3 +373,20 @@ fn keys_not_in_order_are_refused_and_no_page_is_gone_into() {
         })
         .expect("it reads");
 }
+
+/// Inside a write that has cut every row out of a tree of more than one level, each of the keys asked for together is
+/// answered once, in their order, and none is there.
+#[test]
+fn keys_asked_for_together_of_a_tree_a_write_cut_to_nothing_are_each_answered() {
+    let machine = Machine::new();
+    let (mut hold, rows) = made(&machine);
+    hold.transact(|db| {
+        let all = (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
+        assert_eq!(db.delete_range(b"t", &all)?, rows.len() as u64);
+        for (_, keys) in lists() {
+            asked(db, At::Writing, b"t", &Rows::new(), &keys)?;
+        }
+        Ok(())
+    })
+    .expect("it is committed");
+}

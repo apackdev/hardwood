@@ -269,3 +269,33 @@ fn a_leaf_turned_into_rows_by_a_cut_is_brought_as_its_rows() {
     db.commit().expect("it is committed");
     assert_eq!(db.count(At::Newest, b"t", &ALL), Ok(970));
 }
+
+/// A tree a write cut everything out of is given a way down made for the next row put in it, and what is made is
+/// counted as brought, as what is read is: rows put one each into many such trees hold the write to its bound, where
+/// each counted at its own few bytes would have it hold a page for each tree and never be weighed.
+#[test]
+fn a_way_down_made_under_a_tree_cut_to_nothing_is_counted_as_brought() {
+    const TREES: usize = 300;
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    let name = |tree: usize| format!("tree/{tree:04}").into_bytes();
+    commit(&mut db, |db| {
+        for tree in 0..TREES {
+            (0..100).for_each(|n| put(db, &name(tree), &key(n), &[7; 100]));
+        }
+    });
+    db.set_bound(BOUND);
+    db.begin().expect("no write is open");
+    for tree in 0..TREES {
+        assert_eq!(db.delete_range(&name(tree), &ALL), Ok(100), "tree {tree}");
+    }
+    let mut most = 0;
+    for tree in 0..TREES {
+        put(&mut db, &name(tree), b"one", b"row");
+        most = most.max(db.held_pages());
+    }
+    assert!(most <= BOUND + BOUND / 8 + 2, "it had {most} pages in memory at the most, under a bound of {BOUND}");
+    db.commit().expect("it is committed");
+    for tree in 0..TREES {
+        assert_eq!(db.get(At::Newest, &name(tree), b"one"), Ok(Some(b"row".to_vec())), "tree {tree}");
+    }
+}

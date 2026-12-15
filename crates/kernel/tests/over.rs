@@ -326,3 +326,49 @@ fn a_key_put_before_what_is_left_of_a_branch_that_lost_its_first_entries_is_foun
     let far = (Bound::Included(row(15_000)), Bound::Excluded(row(15_010)));
     assert_eq!(db.changed_since(At::Newest, b"t", &far, since), Ok(false));
 }
+
+/// Where a write has cut the first branch of the tree away, the branch after it comes to have every key below its own
+/// first separator too, and a row put there lies under its first entry, before what its page says that entry begins
+/// at. So that separator is no bound of what is under the entry: a range that ends at it has the row, and one that
+/// begins at it has not. Each end is taken at every prefix of the first key of the branch, since a separator is a
+/// part of that key.
+#[test]
+fn a_row_put_below_the_first_separator_of_a_branch_is_in_the_ranges_it_is_in() {
+    let mut db = twenty_thousand();
+    db.begin().expect("no write is open");
+    // Up to each of some rows, so that for one of them what is left begins where a branch does.
+    for end in (500..3_000).step_by(29) {
+        let mark = db.savepoint().expect("a write is open");
+        db.delete_range(b"t", &(Bound::Unbounded, Bound::Excluded(row(end)))).expect("a write is open");
+        for low in [&b"a"[..], b"b"] {
+            db.put(b"t", low, b"low").expect("a write is open");
+        }
+        let mut model: std::collections::BTreeSet<Vec<u8>> = (end..20_000).map(row).collect();
+        model.extend([b"a".to_vec(), b"b".to_vec()]);
+        for first in end..end + 60 {
+            let key = row(first);
+            for len in [3, 4, key.len() - 2, key.len() - 1, key.len()] {
+                let at = key[..len].to_vec();
+                for range in [
+                    (Bound::Unbounded, Bound::Excluded(at.clone())),
+                    (Bound::Unbounded, Bound::Included(at.clone())),
+                    (Bound::Excluded(b"a".to_vec()), Bound::Excluded(at.clone())),
+                ] {
+                    let rows: Vec<Vec<u8>> = model.range(range.clone()).cloned().collect();
+                    assert_eq!(db.count(At::Writing, b"t", &range), Ok(rows.len() as u64), "{end}: {range:?}");
+                    let mut walked = Vec::new();
+                    db.scan_with(At::Writing, b"t", &range, false, &mut |key, _| {
+                        walked.push(key.to_vec());
+                        true
+                    })
+                    .expect("it is read");
+                    assert_eq!(walked, rows, "{end}: {range:?}");
+                }
+                let from = (Bound::Included(at.clone()), Bound::Unbounded);
+                let rows = model.range(from.clone()).count() as u64;
+                assert_eq!(db.count(At::Writing, b"t", &from), Ok(rows), "{end}: from {from:?}");
+            }
+        }
+        db.rollback(mark).expect("the mark is there");
+    }
+}

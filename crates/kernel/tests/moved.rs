@@ -130,3 +130,36 @@ fn a_row_taken_out_moves_the_rows_after_it() {
     let (three, two) = (moved_by(0), moved_by(1));
     assert!(two > 0 && three * 2 == two * 3, "{three} bytes for three rows after it, {two} for two");
 }
+
+/// Of a leaf held as rows, a row put in moves the rows after its place and no other.
+#[test]
+fn a_row_put_in_moves_the_rows_after_its_place() {
+    let mut db = Db::create(Sim::new(), 4096, WHICH).expect("an empty file takes a database");
+    db.write_by_rows(true);
+    db.begin().expect("no write is open");
+    for n in [10, 20, 30, 40u8] {
+        db.put(b"t", &[n], b"value").expect("it is put");
+    }
+    let mut moved_by = |n: u8| {
+        let before = db.bytes_moved().0;
+        assert_eq!(db.put(b"t", &[n], b"value"), Ok(false));
+        db.bytes_moved().0 - before
+    };
+    assert_eq!(moved_by(50), 0, "the last has none after it");
+    let (two, four) = (moved_by(35), moved_by(25));
+    assert!(two > 0 && four * 2 == two * 4, "{two} bytes for two rows after it, {four} for four");
+}
+
+/// Rows put in ascending order fill each buffer of the run before the next is begun, as the commit fills a tree's last
+/// leaf: so the run holds no more than a page past what its cells fill. Evened as any other cut is, each buffer would
+/// be left half full, and the run twice that.
+#[test]
+fn rows_put_in_ascending_order_fill_the_run() {
+    for count in [1_000, 10_000] {
+        let ((_, most), held, _) = put_as(count, false, |n| n);
+        // Twenty-nine cells and their slots of 139 bytes to a page, under a prefix of a byte or two.
+        let pages = (count as usize).div_ceil(4096 / 139);
+        assert!(most <= 4096, "{count} rows: a put moved {most} bytes");
+        assert!(held <= pages + 1, "{count} rows: {held} pages held, of cells that fill {pages}");
+    }
+}

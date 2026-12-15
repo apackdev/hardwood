@@ -489,3 +489,25 @@ fn a_tree_left_is_not_taken_once_the_committed_number_has_moved() {
     assert!(declined > 0, "no begin whose slot held the earlier commit read the later: {took} took the tree left");
     assert!(took > 0, "no begin took the tree left with the later commit made after it looked again");
 }
+
+/// The same of a catalog of more trees than a leaf names, whose root is a branch: the begin holds it to a branch's
+/// structure where it lies, once, as it holds a leaf to a leaf's.
+#[test]
+fn a_snapshot_of_many_trees_holds_the_branch_at_the_root_to_its_structure_once() {
+    let machine = Machine::new();
+    let mut writer = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    writer
+        .transact(|db| {
+            for n in 0..200 {
+                db.put(&key(n), b"one", b"1")?;
+            }
+            Ok(())
+        })
+        .expect("it is committed");
+    let mut hold = Hold::join(machine.process(), WHICH, LEAST, 1).expect("it joins");
+    for _ in 0..2 {
+        let mut snapshot = hold.read().expect("it begins");
+        let held = snapshot.read(|tree| Ok(tree.store().structures_held())).expect("it reads");
+        assert_eq!(held, 1, "the root is held to its structure as the first snapshot begins, and not again");
+    }
+}

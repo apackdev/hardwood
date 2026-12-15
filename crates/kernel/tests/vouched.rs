@@ -55,13 +55,15 @@ fn a_sync_that_finds_a_vouch_holding_the_lock_waits_for_it_and_gives_up_by_the_c
     let mut stopped = machine.process();
     assert_eq!(stopped.lock(Lock::Writer, How::Exclusive, false), Ok(true), "it holds the writer lock and stops");
     let words = stopped.shared(LockFile::<<Process as System>::Shared>::WORDS).expect("it is there");
-    assert!(!LockFile::new(words).mark(Holder::Vouch), "nobody waits yet");
+    let lock = LockFile::new(words);
+    assert!(!lock.mark(Holder::Vouch), "nobody waits yet");
     let (vouched, began) = (maker.vouched(), maker.system().now());
     maker.sync().expect("it syncs");
     let took = maker.system().now() - began;
     eprintln!("vouched: behind a vouch that never ends, {} waits and {took} ms", maker.vouched_waits());
     assert_eq!((maker.vouched(), maker.vouched_waits()), (vouched, 10), "it waited, and gave up");
     assert!((1_000..1_100).contains(&took), "{took} ms");
+    assert_eq!(lock.waiting(), 0, "it gave up, and is counted among those that wait no longer");
     assert_eq!(stopped.unlock(Lock::Writer), Ok(()));
     maker.sync().expect("it syncs");
     assert_eq!(maker.vouched(), vouched + 1, "the holder gone, it vouches");
