@@ -344,8 +344,9 @@ fn chained(db: &mut Db<Sim>, draw: &mut Draw) -> (u64, u64, u64, bool) {
 /// Read (2026-12-10): on the broken-up space, 183 commits of the thousand, their 1,777 chain pages adding 1,548 calls
 /// where each was a call of its own before; on the fresh database, 328, its 1,000 adding 672. Fewer than expected on
 /// the first and more on the second; why is not read here. (Read first with the end of the file taken for the page
-/// past as well: 191 and 1,552, 342 and 658; that grew the file while pages were free elsewhere, and was undone.) Neither is asserted: where the page past is free is the
-/// space's. What is asserted is that wherever it is, the chain costs no call, and that the chain's pages cost fewer
+/// past as well: 191 and 1,552, 342 and 658; that grew the file while pages were free elsewhere, and was undone.) On the
+/// broken-up space a hundred is asserted, since with the page past never asked for it reads none (2026-12-15); on the
+/// fresh one nothing is, since there the smallest free extent is the page past as often. What else is asserted is that wherever it is, the chain costs no call, and that the chain's pages cost fewer
 /// calls than they are, counted as the file is asked them.
 #[test]
 fn a_commit_s_chain_goes_out_with_its_last_run_wherever_the_page_past_it_is_free() {
@@ -376,6 +377,9 @@ fn a_commit_s_chain_goes_out_with_its_last_run_wherever_the_page_past_it_is_free
             (runs, pages, added) = (runs + own, pages + chain, added + calls);
         }
         assert!(added < pages, "{pages} pages of the chain cost {added} calls");
+        // On the broken-up space the page past a commit's last is free now and again and is never by chance the one
+        // taken: without its being asked for, none of the thousand lies there, where one in six does.
+        assert!(!broken_up || past >= 100, "{past} of 1,000 chains lie from the page past their commit's last");
         let space = if broken_up { "broken up" } else { "fresh" };
         eprintln!(
             "chain, {space}: {past} of 1,000 commits at the page past their last; {pages} chain pages added {added} \
