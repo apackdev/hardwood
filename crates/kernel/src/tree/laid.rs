@@ -957,7 +957,10 @@ mod tests {
     #[test]
     fn a_change_is_the_rows_changed_and_each_buffer_the_writer_s_bytes() {
         let (mut seen, mut walked) = ([0_usize; 6], [0_usize; 4]);
-        for seed in 1..=200_u64 {
+        // Under Miri, which looks for undefined behaviour and not for an outcome missed, a few: all ran past four
+        // hours (run 49455538826).
+        let seeds: u64 = if cfg!(miri) { 3 } else { 200 };
+        for seed in 1..=seeds {
             let mut drawn = Drawn(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let size = [512, 1024][drawn.below(2)];
             let limits = Limits::of(size);
@@ -1020,6 +1023,9 @@ mod tests {
                 let summed = rows.iter().fold(0u128, |hash, (key, value)| hash.wrapping_add(value.lift(key)));
                 assert_eq!(laid.hash(), summed, "{what}: the hash");
             }
+        }
+        if cfg!(miri) {
+            return;
         }
         // Changes in place, buffers cut in two and gone, runs past a page, marks kept, changes left to rows.
         assert!(seen.iter().all(|count| *count > 0), "{seen:?}");

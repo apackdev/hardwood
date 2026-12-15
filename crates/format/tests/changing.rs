@@ -183,7 +183,10 @@ fn looked(page: &[u8], what: &str) -> bool {
 #[test]
 fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
     let mut outcomes = Outcomes::default();
-    for seed in 1..=3000_u64 {
+    // Under Miri, which looks for undefined behaviour and not for an outcome missed, a few: all ran past four hours
+    // (run 49455538826).
+    let seeds: u64 = if cfg!(miri) { 30 } else { 3000 };
+    for seed in 1..=seeds {
         let mut drawn = Drawn(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let size = [512, 1024, 4096][drawn.below(3)];
         let limits = Limits::of(size);
@@ -327,6 +330,9 @@ fn a_leaf_changed_where_it_lies_is_the_writer_s_bytes_for_its_cells() {
         }
     }
     eprintln!("changing: {outcomes:?}");
+    if cfg!(miri) {
+        return;
+    }
     // Each outcome a change can have, reached: a put over keeps its key and so its prefix, and a delete always has
     // room.
     let [put, put_over, delete] = [outcomes.put, outcomes.put_over, outcomes.delete];
