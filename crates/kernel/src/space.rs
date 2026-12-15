@@ -407,10 +407,7 @@ impl Space {
             self.join(extent);
         }
         for (first, pages) in self.leased.clone() {
-            let held = self.out.len();
             self.hold_out_within(first, first + pages);
-            // In the order they lie in, as a walk of what is free found them.
-            self.out[held..].reverse();
         }
     }
 
@@ -1169,6 +1166,11 @@ mod tests {
         assert_eq!(from(30), [(30, 4)]);
         assert_eq!(from(31), [], "what is held out from 32 is the end of the run from 30");
         assert_eq!(from(32), []);
+        // A take of no pages from the free extent of the run says nothing: it would say the run in two.
+        let was = space.changed().clone();
+        assert_eq!(space.take(0), Some(12), "the lowest of the smallest");
+        assert_eq!(space.changed(), &was, "no pages taken, and nothing said");
+        assert_eq!(space.free_and_out(), [(0, 2), (10, 3), (20, 1), (30, 4)]);
         // A page taken from the run: what is left of it is said, the part held out an extent of its own again.
         assert!(space.take_head(12));
         assert_eq!(space.free_and_out(), [(0, 2), (10, 2), (20, 1), (30, 4)]);
