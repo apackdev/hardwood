@@ -698,6 +698,9 @@ fn a_follower_that_stops_at_its_own_commit_does_what_the_pages_after_say_and_ref
     assert_eq!(then(done), (Ok(()), 2, 11), "an extent out, one in, an entry out");
     // The end falls, and everything is within it: every extent as said is looked at, two free and one waiting.
     assert_eq!(then(Change { end: 9, ..Change::default() }), (Ok(()), 2, 3));
+    // What waits may end where the file does: the end falls to it, what was free past it having gone.
+    let (gone, fallen) = (Change { free_out: &[(8, 1)], ..at_ten }, Change { end: 7, ..Change::default() });
+    assert_eq!(followed_after(&first, &[gone, fallen], 3).0, Ok(()), "the end falls to the end of what waits");
     // An extent that comes and goes again over two pages is no change: whether it was free, looked at once.
     let (came, went) = (Change { free_in: &[(2, 1)], ..at_ten }, Change { free_out: &[(2, 1)], ..at_ten });
     assert_eq!(followed_after(&first, &[came, went], 3), (Ok(()), 3, 1));
@@ -814,4 +817,19 @@ fn a_follower_a_commit_behind_looks_at_what_the_commit_changed_however_many_are_
         "{few} of {few_changed}, {many} of {many_changed}"
     );
     assert!(few < 64 && many < 64, "{few} and {many}");
+}
+
+/// A reader that follows a root has of it all that a parent would say: how many trees are under it and their hash.
+#[test]
+fn a_root_followed_is_said_as_the_commit_that_wrote_it_says_it() {
+    let mut db = Db::create(Sim::new(), PAGE, WHICH).expect("an empty file takes a database");
+    db.begin().expect("no write is open");
+    (0..300u32).for_each(|n| _ = db.put(&n.to_be_bytes(), b"key", b"value").expect("a write is open"));
+    db.commit().expect("it is committed");
+    let root = db.root(At::Newest).expect("it is read").expect("there is a catalog");
+    assert!(root.child.count > 0 && root.child.hash != [0; 16]);
+    let mut reader = Db::open(file_of(db.store().file().bytes())).expect("it opens");
+    reader.follow_root(Seq::NONE, Some((root.child.page, root.height))).expect("the root is there");
+    let followed = reader.root(At::Newest).expect("it is read").expect("there is a root");
+    assert_eq!((followed.child.count, followed.child.hash), (root.child.count, root.child.hash));
 }

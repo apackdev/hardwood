@@ -1126,6 +1126,48 @@ mod tests {
         space.assert_whole();
     }
 
+    /// What waits, asked up to any number there is: past every commit's it is all that waits and is not young, and what
+    /// is young is never of it. An extent of no pages is none of a run, wherever it lies.
+    #[test]
+    fn what_waits_up_to_a_young_number_is_all_that_is_not_young_and_no_run_is_of_no_pages() {
+        let mut space = Space::new();
+        space.queue(3, (20, 2));
+        space.queue(7, (30, 4));
+        space.queue_young(5, (40, 8));
+        for (oldest, waits) in [(2, 0), (3, 2), (6, 2), (7, 6), (YOUNG - 1, 6), (YOUNG, 6), (YOUNG | 5, 6)] {
+            assert_eq!(space.waiting(Some(oldest)), waits, "up to {oldest}");
+        }
+        assert_eq!(space.waiting(None), 6);
+        assert_eq!(joined(alloc::vec![(5, 0), (2, 1), (3, 2), (9, 1), (12, 0)]), [(2, 3), (9, 1)]);
+    }
+
+    /// The room a mark's changes took is the next mark's, unless it is more than a mark is to hold.
+    #[test]
+    fn the_room_for_what_undoes_a_mark_is_kept_for_the_next_unless_it_is_too_much() {
+        let mut space = Space::new();
+        space.mark();
+        space.give((2, 3));
+        space.keep();
+        assert!(space.room.is_empty() && space.room.capacity() > 0, "its room is kept, with nothing in it");
+        space.keep_room(Vec::with_capacity(ROOM + 1));
+        assert!(space.room.capacity() <= ROOM, "more room than a mark is to hold is not kept");
+    }
+
+    /// A look for what begins from a page, with something held out, is at each extent held out twice, to merge them and
+    /// to see whether one ends at the page, and at each free one it gives.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn what_begins_from_a_page_is_looked_for_once_among_what_is_held_out_and_once_more_for_its_beginning() {
+        let mut space = Space::new();
+        (0..8).for_each(|at| space.give((at * 10, 4)));
+        space.hold_out(&[(0, 2), (10, 2), (20, 2)]);
+        let looked = space.looked();
+        assert_eq!(space.told_from(40).next(), Some((40, 4)));
+        // Three held out to merge; the free extent found and the one after it, which ends its run; three held out
+        // again and the free one before the page, for whether it is a beginning.
+        assert_eq!(space.looked() - looked, 3 + 2 + 3 + 1);
+    }
+
     /// What a commit says is free beside something held out is the run of both, found where they lie: a give
     /// against what is held out says the run it joined, a take from the run says what is left of it, an extent is
     /// said whole only as a run, and the runs before a page and from it are runs, wherever in one the page is.

@@ -1022,6 +1022,67 @@ fn a_page_written_is_summed_again_however_it_was_believed() {
     assert_eq!(store.pages_read(), before + 1);
 }
 
+/// What a store believes it says: nothing of a page it has not summed, and of one it has only what it summed it as.
+#[test]
+fn a_page_is_believed_as_what_it_was_summed_as_and_as_nothing_else() {
+    let mut store = made();
+    store.take(2).expect("there is room");
+    let (bytes, other) = (leaf(1, Seq::new(1, 2)), leaf(1, Seq::new(1, 3)));
+    store.write(number(1), &bytes).expect("it was given out");
+    assert!(!store.is_believed(number(1), said(&bytes)), "believed before it was summed");
+    store.page(&mut Kept::new(8), number(1), Some(said(&bytes))).expect("it is the child");
+    assert!(store.is_believed(number(1), said(&bytes)), "summed, and not believed");
+    assert!(!store.is_believed(number(1), said(&other)), "believed as a page it is not");
+    assert!(!store.is_believed(number(2), said(&bytes)), "believed of the page beside it");
+}
+
+/// A page summed again that carries what it carried is believed as it was, and no more: only one this store laid is
+/// taken for well formed by its sum alone (W26). What it lays says nothing of the structure of the pages beside it.
+#[test]
+fn a_structure_is_spared_of_a_page_laid_here_and_of_no_other() {
+    let mut store = made();
+    store.take(3).expect("there is room");
+    let (written, laid) = (leaf(1, Seq::new(1, 1)), leaf(2, Seq::new(1, 1)));
+    store.write(number(1), &written).expect("it was given out");
+    store.write(number(2), &laid).expect("it was given out");
+    let read = |store: &Store<Sim>, page: u64, as_is: Expected| {
+        // Summed whatever is believed of it, as a root with no parent is.
+        store.page(&mut Kept::new(8), number(page), None).expect("it is a page");
+        assert!(store.is_believed(number(page), as_is));
+    };
+    read(&store, 1, said(&written));
+    store.laid(number(2), laid[..page::Header::BYTES].try_into().expect("a header"));
+    assert!(!store.structure_held(number(1), said(&written)), "held by what was laid beside it");
+    read(&store, 1, said(&written));
+    assert!(!store.structure_held(number(1), said(&written)), "held by being summed twice");
+    assert_eq!(store.structures_spared(), 0);
+    read(&store, 2, said(&laid));
+    assert!(store.structure_held(number(2), said(&laid)), "laid here, and summed as it was laid");
+    assert_eq!(store.structures_spared(), 1);
+}
+
+/// A page alone is written as a run of one, at the first place the file has no room for: the file grows for it by
+/// either call; and one written over by a run of one is summed again when it is read.
+#[test]
+fn a_page_at_the_end_of_the_file_s_room_is_written_by_either_call_and_a_run_of_one_is_forgotten() {
+    for joined in [false, true] {
+        let mut store = made();
+        store.given_out(2 * GROWS_BY).expect("a commit says so");
+        assert_eq!(store.file().len(), GROWS_BY * PAGE as u64);
+        let (at, bytes) = (number(GROWS_BY), leaf(GROWS_BY, Seq::new(1, 2)));
+        let write = |store: &mut Store<Sim>| match joined {
+            true => store.write_pages(at, &bytes),
+            false => store.write(at, &bytes),
+        };
+        assert_eq!(write(&mut store), Ok(()), "joined: {joined}");
+        assert_eq!(store.file().len(), 2 * GROWS_BY * PAGE as u64, "joined: {joined}");
+        store.page(&mut Kept::new(8), at, Some(said(&bytes))).expect("it is the child");
+        assert!(store.is_believed(at, said(&bytes)));
+        assert_eq!(write(&mut store), Ok(()));
+        assert!(!store.is_believed(at, said(&bytes)), "believed as it was before it was written, joined: {joined}");
+    }
+}
+
 /// A write the system refuses forgets what was believed of its page too: what lies there after a refusal is what the
 /// file says, which is summed again when read.
 #[test]

@@ -573,6 +573,7 @@ fn an_opener_after_a_death_begins_its_epoch_and_syncs_what_it_zeroed_under_the_s
         let mut opener = Hold::open(Watched::new(&mut process, &log), WHICH, LEAST).expect("it recovers");
         opener.transact(|db| db.put(b"t", b"b", b"2").map(|_| ())).expect("it is committed");
         opener.sync().expect("it syncs");
+        assert!(!opener.journal().has_zeros_unsynced(), "nothing is zeroed yet");
         // A commit of several records, whose append the system refuses at a call of the journal's: from the first
         // call on, until one is refused after a part was appended, which giving the commit up zeroes.
         for after in 0..64 {

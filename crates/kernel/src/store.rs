@@ -1287,6 +1287,8 @@ mod room {
         let room = Rc::as_ptr(&first);
         kept.keep(1, first);
         kept.keep(2, page(2, 64));
+        // Counted, and not only found at the same address, which the allocator may give a room asked for as well.
+        assert_eq!(kept.rooms().kept(), (1, 0), "the room of the page pushed out is kept to be given on");
         let given = kept.room(64);
         assert!(core::ptr::addr_eq(Rc::as_ptr(&given), room), "the room of the page pushed out");
         // Given once: the next is asked for, while the first is still held.
@@ -1319,6 +1321,17 @@ mod table {
     use alloc::vec::Vec;
 
     use super::Table;
+
+    /// Numbers one after another, as pages are given out, are looked for at first in slots of their own for the most
+    /// part: a table whose every number began at one slot would answer as it should and walk all it holds to do it.
+    #[test]
+    fn numbers_one_after_another_begin_at_slots_of_their_own_for_the_most_part() {
+        let mut table = Table::default();
+        (1..=512u64).for_each(|number| _ = table.insert(number, page(number, 0)));
+        let homes: BTreeMap<usize, u64> = (1..=512).map(|number| (table.home(number), number)).collect();
+        assert!(homes.len() >= 256, "512 numbers begin at {} slots", homes.len());
+        assert!(homes.keys().all(|home| *home < table.slots.len()));
+    }
 
     /// A page that says what it is: the number it was put at and which put it was.
     fn page(number: u64, put: u64) -> Rc<[u8]> {

@@ -3,6 +3,7 @@
 
 use std::ops::Bound;
 
+use hardwood_format::catalog::{Field, Layout};
 use hardwood_format::seq::Seq;
 use hardwood_kernel::tree::{At, Db};
 use hardwood_sim::Sim;
@@ -262,7 +263,46 @@ fn a_write_and_its_commit_go_over_the_entries_the_write_read_and_no_other() {
         }
         db.commit().expect("it is committed");
         let over = db.entries_gone_over() - before;
-        assert!(over <= 400, "{over} entries of branches gone over by a write of fifty leaves, fill {fill}");
+        // Each of the fifty read is gone over once at the least.
+        assert!(
+            (50..=400).contains(&over),
+            "{over} entries of branches gone over by a write of fifty leaves, fill {fill}"
+        );
     }
     holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![2; 100] } else { vec![n as u8; 100] }));
+}
+
+/// The first entry of a branch keeps its separator when those before it are taken out whole, and covers every key below
+/// it all the same: a key put there is counted, summed, walked and taken out, as it is got (the reviewer, on #471).
+#[test]
+fn a_key_put_before_what_is_left_of_a_branch_that_lost_its_first_entries_is_found_by_every_read() {
+    let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+    db.begin().expect("no write is open");
+    let layout = Layout { sum: Some(Field { at: 0, width: 1 }), least_and_greatest: None };
+    db.create_tree(b"t", layout).expect("it is made");
+    (0..20_000).for_each(|n| _ = db.put(b"t", &row(n), &[1; 100]).expect("a write is open"));
+    db.commit().expect("it is committed");
+    db.begin().expect("no write is open");
+    assert_eq!(db.delete_range(b"t", &(Bound::Unbounded, Bound::Excluded(row(10_000)))), Ok(10_000));
+    db.put(b"t", &row(5), &[7; 100]).expect("a write is open");
+    let asked = |db: &mut Db<Sim>, at: At| {
+        for below in [Bound::Excluded(row(10)), Bound::Included(row(5)), Bound::Excluded(row(10_000))] {
+            let range = (Bound::Unbounded, below);
+            let one = vec![(row(5), vec![7; 100])];
+            assert_eq!(db.count(at, b"t", &range), Ok(1), "{range:?}");
+            assert_eq!(db.sum(at, b"t", &range), Ok(7), "{range:?}");
+            assert_eq!(db.scan(at, b"t", &range, false, usize::MAX), Ok(one.clone()), "{range:?}");
+            assert_eq!(db.scan(at, b"t", &range, true, usize::MAX), Ok(one), "{range:?}");
+        }
+        assert_eq!(db.get(at, b"t", &row(5)), Ok(Some(vec![7; 100])));
+        assert_eq!((db.rank(at, b"t", &row(5)), db.rank(at, b"t", &row(10_000))), (Ok(0), Ok(1)));
+        assert_eq!(db.select(at, b"t", 0), Ok(Some((row(5), vec![7; 100]))));
+    };
+    asked(&mut db, At::Writing);
+    let mark = db.savepoint().expect("a write is open");
+    assert_eq!(db.delete_range(b"t", &(Bound::Unbounded, Bound::Excluded(row(10)))), Ok(1));
+    assert_eq!(db.get(At::Writing, b"t", &row(5)), Ok(None));
+    db.rollback(mark).expect("it is rolled back");
+    db.commit().expect("it is committed");
+    asked(&mut db, At::Newest);
 }
