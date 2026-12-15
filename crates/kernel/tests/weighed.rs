@@ -221,7 +221,12 @@ fn a_leaf_turned_into_rows_by_a_change_is_brought_as_its_rows() {
     db.set_bound(8);
     db.begin().expect("no write is open");
     let short = Spill { len: 100, page: PageNumber::new(9).expect("not page 0"), hash: [7; 16], head: false };
+    #[cfg(debug_assertions)]
+    let moved = db.bytes_moved().0;
     assert_eq!(db.link(b"t", &long_key(3), short), Ok(true));
+    // A row is a key and a value, each some words: the twenty-five made are said to be moved, all of each.
+    #[cfg(debug_assertions)]
+    assert!(db.bytes_moved().0 - moved >= 25 * 32, "{} bytes moved", db.bytes_moved().0 - moved);
     assert_eq!(db.held_pages(), 4, "twenty-five rows of 596 bytes and more");
     // Its next look is at the next thing it does.
     assert_eq!(db.put(b"u", b"k", b"v"), Ok(false));

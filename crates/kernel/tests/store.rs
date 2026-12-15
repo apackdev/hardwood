@@ -820,6 +820,16 @@ fn a_file_lent_is_synced_when_the_borrower_syncs() {
     assert_eq!(file.asked(Call::Sync).0, synced + 1);
 }
 
+/// And a grow from a length just asked for, which a store asks for and a file lent passes on.
+#[test]
+fn a_file_lent_is_grown_from_the_length_it_has() {
+    let mut file = Sim::new();
+    file.grow(8).expect("it grows");
+    let mut lent: &mut Sim = &mut file;
+    File::grow_from(&mut lent, 8, 16).expect("it grows");
+    assert_eq!(file.len(), 16);
+}
+
 /// A store that was just made has room for the pages its file holds, however long the file was.
 #[test]
 fn a_store_made_has_room_for_the_pages_its_file_holds() {
