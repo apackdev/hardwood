@@ -588,3 +588,38 @@ fn the_last_leaf_of_a_branch_before_the_last_is_joined_where_it_is_left_small() 
         assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(20_001 + first - past));
     }
 }
+
+/// Two branches joined where the second ends the tree: the last leaf under it is the tree's last still, and is left
+/// as small as it was, neither read nor joined to the one before it.
+#[test]
+fn the_last_leaf_of_the_tree_is_left_small_where_the_branch_over_it_is_joined() {
+    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+    let row = |n: u64| n.to_be_bytes().repeat(2);
+    let put = |db: &mut Db<Sim>, rows: std::ops::Range<u64>| {
+        db.begin().expect("no write is open");
+        rows.for_each(|n| _ = db.put(TREE, &row(n), &[n as u8; 100]).expect("a write is open"));
+        db.commit().expect("it is committed");
+    };
+    put(&mut db, 0..4_000);
+    // Rows until the last leaf has a few, and no more than that.
+    let mut rows = 4_000;
+    while shape(&db)[0].last().is_none_or(|last| *last > 3) {
+        put(&mut db, rows..rows + 1);
+        rows += 1;
+    }
+    let levels = shape(&db);
+    assert_eq!(levels[1].len(), 2, "two branches: {levels:?}");
+    let last = *levels[0].last().expect("it has leaves");
+    let under_the_first = usize::from(levels[1][0]);
+    let first: u64 = levels[0][..under_the_first].iter().map(|rows| u64::from(*rows)).sum();
+    // The first branch is left two leaves, and is joined to the second.
+    let kept = u64::from(levels[0][0]) * 2;
+    db.begin().expect("no write is open");
+    let cut = (Bound::Included(row(kept)), Bound::Excluded(row(first)));
+    assert_eq!(db.delete_range(TREE, &cut), Ok(first - kept));
+    db.commit().expect("it is committed");
+    let joined = shape(&db);
+    assert_eq!(joined.len(), 2, "one branch over them all: {joined:?}");
+    assert_eq!(joined[0].last(), Some(&last), "the tree's last leaf is as it was: {joined:?}");
+    assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(rows - first + kept));
+}
