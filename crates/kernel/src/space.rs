@@ -987,6 +987,12 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "something is held out with nothing leased")]
+    fn an_extent_held_out_with_nothing_leased_is_not_whole() {
+        broken(|space| space.out.push((30, 2)));
+    }
+
+    #[test]
     #[should_panic(expected = "free extents touch")]
     fn two_free_extents_that_touch_are_not_whole() {
         broken(|space| space.insert(4, 1));

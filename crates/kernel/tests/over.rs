@@ -294,6 +294,11 @@ fn a_key_put_before_what_is_left_of_a_branch_that_lost_its_first_entries_is_foun
             assert_eq!(db.scan(at, b"t", &range, false, usize::MAX), Ok(one.clone()), "{range:?}");
             assert_eq!(db.scan(at, b"t", &range, true, usize::MAX), Ok(one), "{range:?}");
         }
+        // And a range that begins after it and before that separator is not of it.
+        let after = (Bound::Included(row(6)), Bound::Unbounded);
+        assert_eq!((db.count(at, b"t", &after), db.sum(at, b"t", &after)), (Ok(10_000), Ok(10_000)));
+        let after = (Bound::Excluded(row(5)), Bound::Unbounded);
+        assert_eq!((db.count(at, b"t", &after), db.sum(at, b"t", &after)), (Ok(10_000), Ok(10_000)));
         assert_eq!(db.get(at, b"t", &row(5)), Ok(Some(vec![7; 100])));
         assert_eq!((db.rank(at, b"t", &row(5)), db.rank(at, b"t", &row(10_000))), (Ok(0), Ok(1)));
         assert_eq!(db.select(at, b"t", 0), Ok(Some((row(5), vec![7; 100]))));
@@ -304,5 +309,20 @@ fn a_key_put_before_what_is_left_of_a_branch_that_lost_its_first_entries_is_foun
     assert_eq!(db.get(At::Writing, b"t", &row(5)), Ok(None));
     db.rollback(mark).expect("it is rolled back");
     db.commit().expect("it is committed");
+    let since = db.seq(At::Newest).expect("it is read");
     asked(&mut db, At::Newest);
+    // A commit that writes the row over has changed every range it is in, and the ranges past its leaf it has not.
+    db.begin().expect("no write is open");
+    db.put(b"t", &row(5), &[8; 100]).expect("a write is open");
+    db.commit().expect("it is committed");
+    for range in [
+        (Bound::Included(row(5)), Bound::Included(row(5))),
+        (Bound::Included(row(5)), Bound::Excluded(row(6))),
+        (Bound::Unbounded, Bound::Included(row(5))),
+        (Bound::Unbounded, Bound::Excluded(row(6))),
+    ] {
+        assert_eq!(db.changed_since(At::Newest, b"t", &range, since), Ok(true), "{range:?}");
+    }
+    let far = (Bound::Included(row(15_000)), Bound::Excluded(row(15_010)));
+    assert_eq!(db.changed_since(At::Newest, b"t", &far, since), Ok(false));
 }

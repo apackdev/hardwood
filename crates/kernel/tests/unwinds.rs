@@ -197,6 +197,51 @@ fn a_checkpoint_that_does_not_wait_goes_no_further_than_where_another_writes() {
     }
 }
 
+/// A session that comes to need a recovery, or is recovered, as a checkpoint asks for the writer lock, at whichever
+/// time it asks: the checkpoint is refused, though what it took was published before its last, which gives back what
+/// is free.
+#[test]
+fn a_checkpoint_whose_session_ends_as_it_asks_for_the_lock_is_refused() {
+    use std::cell::{Cell, RefCell};
+
+    use crate::hooked::{Call, Hooked};
+    for recovered in [false, true] {
+        for step in 1..=7 {
+            let machine = Machine::new();
+            let mut maker = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+            for n in 0..6 {
+                maker.transact(|db| db.put(b"t", &[n], &[n; 600 << 10]).map(|_| ())).expect("it is committed");
+            }
+            maker.checkpoint().expect("it is taken");
+            let last = put(&mut maker, 9);
+            let maker = RefCell::new(maker);
+            let (asked, counting) = (Cell::new(0), Cell::new(false));
+            let hooked = Hooked::new(machine.process(), |call| {
+                if !matches!(call, Call::Locking(Lock::Writer, _)) || !counting.get() {
+                    return;
+                }
+                asked.set(asked.get() + 1);
+                if asked.get() == step {
+                    let mut maker = maker.borrow_mut();
+                    // Its last asks once the checkpoint is published.
+                    assert_eq!(maker.lock_file().checkpoints().0 == last, step > 5, "step {step}");
+                    maker.lock_file().poison();
+                    if recovered {
+                        maker.recover().expect("it recovers");
+                    }
+                }
+            });
+            let mut hold = Hold::join(hooked, WHICH, LEAST, 1).expect("it is joined");
+            counting.set(true);
+            let taken = hold.checkpoint_unless_writing();
+            counting.set(false);
+            assert!(asked.get() >= step, "it asked {} times", asked.get());
+            let refused = if recovered { Error::Expired } else { Error::Poisoned };
+            assert_eq!(taken, Err(refused), "ended at step {step}");
+        }
+    }
+}
+
 /// How many checkpoints the part that checkpoints asks for, at most, while the other writes: its loop ends there
 /// if the writing never does, where it would otherwise ask, and keep each answer, for ever.
 const LOOKS: usize = 8192;
