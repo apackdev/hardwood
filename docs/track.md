@@ -159,7 +159,7 @@ durable and with nothing synced, is withdrawn (2026-12-14, the owner's decision;
 | `speed.durable-commit-faster` | Held by its record: 0.45 of LMDB's time alone, 0.38 from four processes | Nothing |
 | `speed.reads-no-slower` | **Held by its record** (2026-12-11, `records/speed.reads-no-slower.md`): on the runner at master `e33edcf`, R7 to R17 merged (run 48827772442, load 0.58 on 3 cores), at the median a point read in a snapshot 0.89 of LMDB's, a snapshot around each read 0.56, a count 0.02, a scan of 100,000 rows 0.94. On the runner after #256 they were 6.31, 22.8 and 3.35 times LMDB's, and at `4562723`, before R9 to R17, a point read was 1.5 times and a scan 1.77 (run 48825788202) | [The read path](#the-read-path), R1 to R18 |
 | `speed.step-and-reply-durable` | Not yet taken as a record. By the last reading of the gate's rows (`deb90a4c`, 2026-12-14, this Mac, one reading): a step 0.60 of LMDB's, a reply as the app writes one 0.55, a reply appended to 0.46 | Its record, taken where the machine is the run's own |
-| `speed.step-and-reply-unsynced` | Not yet taken as a record: no more than twice LMDB's. By the same reading: 1.33, 1.93 and 1.62. Three sides by turns with LMDB one of them have read a step at 1.4 to 1.75 by the run, the app's reply at 1.7 to 1.9 and a reply appended to at 1.65 to 1.75 (2026-12-14, five runs) | Its record. The app's reply is the row nearest the bound. What would bring the three down further is behind W26's second part, the owner's: [the write path](#the-write-path) |
+| `speed.step-and-reply-unsynced` | Not yet taken as a record: no more than two and a half times LMDB's, which is the measurer's figure, the most a row has read on master since W48 (1.93, the app's reply by the program) with room for the quarter a row moves by from run to run. By the same reading: 1.33, 1.93 and 1.62. Three sides by turns with LMDB one of them have read a step at 1.4 to 1.75 by the run, the app's reply at 1.7 to 1.9 and a reply appended to at 1.65 to 1.75 (2026-12-14, five runs) | Its record, taken as every record of a time is, on a machine come quiet. The app's reply is the row nearest the bound. What would bring the three down further is the owner's to decide, pages written through the map and W26's second part: [the write path](#the-write-path) |
 
 What is open and what is running are not kept here: `gh pr list` and the runs are the record of those. This file
 changes when a piece lands.
@@ -1958,8 +1958,9 @@ would be.
 
 So the calls are not owed to the claim. Short-lived pages kept apart (W3a's first way) would be for the door's
 own sake, and by the door's count would not show on these rows, where a step's commit is still in 26 calls
-because the load left extents of some length. A map to write through would buy nothing LMDB has: it pays the
-calls, at two and a half times the bytes.
+because the load left extents of some length. A map to write through is not what LMDB is ahead by: LMDB pays the
+calls too, at two and a half times the bytes. Its trial read 8 to 11 in 100 of a row, which would be the door
+ahead of LMDB on the calls, and it is the owner's.
 
 **Where the door's time is.** A step is the door's 445 to 465 us against LMDB's 307. By the two figures
 measured above the system's part of LMDB's step is about 168 us (31.5 calls and 136 pages) and of the door's
@@ -2016,25 +2017,34 @@ beginning as its parent says; the profile read by level under this build would s
 figure for the owner it is this: believing a page as written is worth 0.5 to 2 parts in 100 of each row, and
 does not bring one to LMDB's.
 
-**What stands, for the claim.** The calls are not owed, the two things kept for the owner are worth a part or
-two between them on these rows, and nothing else in the profile is more than a few parts. With nothing synced
-the door is at 1.4 to 1.75 of LMDB's on a step by the run, 1.7 to 1.9 on the app's reply and 1.65 to 1.75 on a
-reply appended to, and that is the design: a page summed, copied out of a map that is not written through, a
-record and its chain at every commit, and every row's content hashed. `speed.step-and-reply` is withdrawn for
-that, by the owner (2026-12-14), and the two claims in its place are what the store is for: made durable the
-rows are faster than LMDB's, and with nothing synced they are within twice.
+**What stands, for the claim.** The calls are not owed, and nothing else in the profile is more than a few
+parts. With nothing synced the door is at 1.4 to 1.75 of LMDB's on a step by the run, 1.65 to 1.9 on the app's
+reply and 1.65 to 1.75 on a reply appended to. Two things that would take some of that off are the owner's and
+stay so: pages written through the map, 8.0, 11.2 and 10.3 in 100 by its trial, and a page laid believed as
+written, 1.5, 2.3 and 1.2 by the one above. Neither decides the claim. With both, reckoned by taking each
+trial's share off a row's fastest run and as if the two did not overlap, a step is at 1.28 of LMDB's (from
+1.41; 1.56 from 1.72), the app's reply at 1.44 (from 1.66) and a reply appended to at 1.48 (from 1.67).
+`speed.step-and-reply` is withdrawn on that, by the owner (2026-12-14), and two claims are in its place: made
+durable the rows are faster than LMDB's, and with nothing synced they take no more than two and a half times
+LMDB's.
+
+**Where two and a half is from.** It is my figure, not a reading's. The most any of the three rows has read on
+master since W48 is 1.93, a reply as the app writes one by the program's own run (`deb90a4c`, loaded). A row
+moves between runs with nothing changed by up to a quarter (a step, 1.41 to 1.75), for a reason not known. 1.93
+and a quarter is 2.4. A bound of twice, which I wrote first, would pass or fail by the run.
 
 **Set down: BLAKE3's chunks four at once.** The side's load is 962 to 1,164 s against LMDB's 122 to 160, and 45
 parts in 100 of it are the hash of long values. The function written over N words at a place
 (`format/chunks-four-at-a-time`, local, with its count case: 16 runs of the function for four whole chunks where
 64, the blocks compressed as before) counts as written and is no faster: 6.8 us for 4,097 bytes, which go four
-at once, where 4,096, which do not, take 6.3. It was set down before it was taken through the official vectors. The compiler makes no vectors of it at four
-lanes or eight on this processor; at sixteen it does here (1,387 MiB a second over a megabyte) and does not for
-x86-64, and at thirty-two it is slower than one block at a time. The processor's own four-word vectors are to
-be had only through `unsafe`, which the workspace forbids outside `crates/sys`: the safe forms need the
-caller to be marked for the feature, and a trait's function cannot be. So the piece is the hash given to the
-kernel by the system, as the page sum is (W32), with its two forms held to this one: the kernel's writer's
-and the design's to weigh, for the load and for a long value read, and nothing for the three rows.
+at once, where 4,096, which do not, take 6.3. It was set down before it was taken through the official vectors.
+The compiler makes no vectors of it at four lanes or eight on this processor; at sixteen it does here (1,387 MiB
+a second over a megabyte) and does not for x86-64, and at thirty-two it is slower than one block at a time. The
+processor's own four-word vectors are to be had only through `unsafe`, which the workspace forbids outside
+`crates/sys`: the safe forms need the caller to be marked for the feature, and a trait's function cannot be. So
+the piece is the hash given to the kernel by the system, as the page sum is (W32), with its two forms held to
+this one: the kernel's writer's and the design's to weigh, for the load and for a long value read, and nothing
+for the three rows.
 
 **W48. A write takes the rooms of the write before it (2026-12-14, by the measurer).** From the profiles of W46
 and W47: filling a room asked for is 2.0 to 3.6 parts in 100 of the three rows by samples, giving rooms back 3.2

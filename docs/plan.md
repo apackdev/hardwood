@@ -13,9 +13,10 @@ one of 2026-12-02 at d9fdd34, from before most of what stage 4 wrote. Each is pa
 `working_on` past it and names a whole run, started by hand, at a commit after #180, the nightly in 48 shards. Stage 5
 is being built meanwhile, and `cargo xtask gate 5` lists what its gate still needs. Of speed that is two records, of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
-take no more than twice them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The claim they
-replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with nothing
-synced the door does to every page what LMDB does to none, and that is not given up. That reads are no slower is held
+take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
+claim they replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with
+nothing synced the door does to every page what LMDB does to none, and the two things that would take some of that
+off, which stay the owner's to decide, do not bring a row to LMDB's by their trials. That reads are no slower is held
 (`speed.reads-no-slower`). A durable
 commit is faster (`speed.durable-commit-faster`, read with LMDB beside it on a hosted runner: 0.45 of LMDB's time alone
 and 0.38 from four processes). Reads are not yet: read beside LMDB, a point read was 16 times LMDB's time inside one

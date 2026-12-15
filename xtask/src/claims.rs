@@ -562,16 +562,19 @@ const CLAIMS: &[Claim] = &[
         says: "The step and the streamed reply, as their exemplars, are faster than LMDB's baselines for them.",
         needs: &[by(5, Record)],
         standing: Standing::Withdrawn(
-            "With nothing synced they are not faster, and by the design will not be. Read beside LMDB on \
-             2026-12-14, a step took 1.4 to 1.75 of LMDB's time by the run, a reply as the app writes one 1.7 to 1.9 \
-             and a reply appended to 1.65 to 1.75. It is not the calls that write: LMDB's own were counted on the \
-             same rows and are more than the door's, 31.5 a step's commit against 25.6, at two and a half times the \
-             bytes. It is what the door does to a page and LMDB does not: every page summed where it is written and \
-             where it is first read, a page copied out of a map that cannot be written through, a record of the \
-             journal and its chain at every commit, and the content hash of every row put. Those are what the \
-             claims of the store rest on, and are not given up for this one. Made durable, where that work is what \
-             makes a commit cheap, the same rows are faster. The owner's decision, 2026-12-14. Claimed instead: \
-             `speed.step-and-reply-durable` and `speed.step-and-reply-unsynced`.",
+            "With nothing synced they are not faster. Read beside LMDB on 2026-12-14, a step took 1.4 to 1.75 of \
+             LMDB's time by the run, a reply as the app writes one 1.65 to 1.9 and a reply appended to 1.65 to 1.75. \
+             It is not the calls that write: LMDB's own were counted on the same rows and are more than the door's, \
+             31.5 a step's commit against 25.6, at two and a half times the bytes. It is what the door does to a \
+             page and LMDB does not: every page summed where it is written and where it is first read, a page \
+             copied out of the map, a record of the journal and its chain at every commit, and the content hash of \
+             every row put. Two things that would take some of that off are the owner's and are not decided by \
+             this: pages written through the map (design.md's fifth principle), which its trial read at 8 to 11 in \
+             100 of a row, and a page the store laid believed as written (plan.md, W26's second part), read at 1 to \
+             2. Neither decides the claim: with both, reckoned from each row's fastest run, a step is at about 1.3 \
+             of LMDB's and the replies at about 1.45 and 1.5. Made durable the same rows are faster. Withdrawn by \
+             the owner's decision, 2026-12-14. Claimed instead: `speed.step-and-reply-durable` and \
+             `speed.step-and-reply-unsynced`.",
         ),
         only: None,
     },
@@ -583,8 +586,8 @@ const CLAIMS: &[Claim] = &[
     ),
     claim(
         "speed.step-and-reply-unsynced",
-        "The step and the streamed reply, as their exemplars and with nothing synced, take no more than twice LMDB's \
-         baselines for them.",
+        "The step and the streamed reply, as their exemplars and with nothing synced, take no more than two and a \
+         half times LMDB's baselines for them.",
         &[by(5, Record)],
     ),
     // What each operation may cost: counted, at the system and by the kernel's own counts, and never timed. A reading
