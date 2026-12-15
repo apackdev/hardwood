@@ -52,7 +52,7 @@ struct Shape {
 
 impl Shape {
     fn drawn(from: &mut Drawn) -> Shape {
-        let (most, numbers) = [(8, 60_000), (120, 24_000), (400, 12_000), (900, 8_000)][from.below(4) as usize];
+        let (most, numbers) = [(8, 80_000), (120, 32_000), (400, 16_000), (900, 10_000)][from.below(4) as usize];
         Shape {
             prefix: vec![b'p'; from.below(40) as usize],
             together: [16, 300, 5_000][from.below(3) as usize],
