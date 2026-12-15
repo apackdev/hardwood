@@ -677,7 +677,10 @@ fn what_is_leased_of_what_a_followed_commit_freed_is_held_out() {
     assert_eq!(db.space().told().collect::<Vec<_>>(), [(8, 1)], "free as a commit says it");
     assert_eq!(db.space().free().collect::<Vec<_>>(), [(8, 1)], "and given out");
     // Written before it was read: whether (5, 1) was free, it, and the one held out, with nothing free under it.
-    assert_eq!(looked, 3, "what changed, and what is held out");
+    // W46: whether it was free as a commit says it is read from what is held out and what is free on either side of
+    // it, where it was read from a map kept of what a commit says: the one held out looked at and the free extent
+    // before it and after it, three more.
+    assert_eq!(looked, 6, "what changed, and what is held out");
 }
 
 /// What a follower that has a commit's space does to it with the next commit's pages, and each thing it refuses,

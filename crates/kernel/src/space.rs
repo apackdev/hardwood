@@ -50,13 +50,11 @@ pub struct Space {
     queued_pages: BTreeMap<u64, u64>,
     /// How many of those wait under a commit and not young: their sum, kept as they wait and stop waiting.
     waiting_old: u64,
-    /// What is leased, and the parts of it that are free: held out, and given to nothing meanwhile.
+    /// What is leased, and the parts of it that are free: held out, and given to nothing meanwhile. What a commit
+    /// says is free is what is free and what is held out, the pages of both in runs, and is kept nowhere: a run is
+    /// found from an extent of either where it lies ([`Space::said_of`], W46).
     leased: Vec<Extent>,
     out: Vec<Extent>,
-    /// The free extents as a commit says them, kept while something is leased: what is free and what is held out,
-    /// joined. No two touch. While nothing is leased nothing is held out, a commit says what is free, and this is
-    /// empty: [`Space::said_free`] is `free` (W46).
-    told: BTreeMap<u64, u64>,
     /// What changed since the space was last said.
     changed: Changed,
     /// Since a mark, each change and what undoes it.
@@ -225,24 +223,47 @@ impl Space {
         !self.leased.is_empty()
     }
 
-    /// The free extents as a commit says them, by their first pages: what is free, or while something is leased
-    /// what is kept of it apart.
-    fn said_free(&self) -> &BTreeMap<u64, u64> {
-        if self.apart() { &self.told } else { &self.free }
+    /// The extent free as a commit says it that `(at, held)` is of, itself free or held out: the run of pages free
+    /// or held out that it lies in (W46). It is the extent, with what is free or held out against either end of it,
+    /// and against that in its turn. With nothing held out it is the extent itself, no two free extents touching.
+    ///
+    /// Each look is at the few extents held out and at the free one on either side.
+    fn said_of(&self, (mut at, mut held): Extent) -> Extent {
+        if self.out.is_empty() {
+            return (at, held);
+        }
+        loop {
+            self.look(self.out.len() as u64 + 2);
+            let end = at + held;
+            let before = self.out.iter().copied().find(|&(first, pages)| first + pages == at).or_else(|| {
+                let (&first, &pages) = self.free.range(..at).next_back()?;
+                (first + pages == at).then_some((first, pages))
+            });
+            let after = self.out.iter().find(|&&(first, _)| first == end).map(|&(_, pages)| pages);
+            let after = after.or_else(|| self.free.get(&end).copied());
+            if before.is_none() && after.is_none() {
+                return (at, held);
+            }
+            if let Some((first, pages)) = before {
+                (at, held) = (first, held + pages);
+            }
+            held += after.unwrap_or(0);
+        }
+    }
+
+    /// Whether something free or held out ends where `page` begins: an extent that begins at `page` is then not the
+    /// beginning of a run.
+    fn touched_before(&self, page: u64) -> bool {
+        self.look(self.out.len() as u64 + 1);
+        self.out.iter().any(|&(first, pages)| first + pages == page)
+            || self.free.range(..page).next_back().is_some_and(|(&first, &pages)| first + pages == page)
     }
 
     /// An extent is free as a commit says it, or stops being: what was said of it is what changed, undone.
     fn tell(&mut self, extent: Extent, free: bool) {
-        let apart = self.apart();
         let (to, from) = if free {
-            if apart {
-                self.told.insert(extent.0, extent.1);
-            }
             (&mut self.changed.free_in, &mut self.changed.free_out)
         } else {
-            if apart {
-                self.told.remove(&extent.0);
-            }
             (&mut self.changed.free_out, &mut self.changed.free_in)
         };
         if !from.remove(&extent) {
@@ -251,29 +272,8 @@ impl Space {
         self.step(if free { Step::Told(extent) } else { Step::Untold(extent) });
     }
 
-    /// Pages are free as a commit says it, joined to those on either side. They were not.
-    fn tell_given(&mut self, (mut first, mut pages): Extent) {
-        self.look(2);
-        debug_assert!(
-            self.told.range(..first + pages).next_back().is_none_or(|(&at, &held)| at + held <= first),
-            "pages {first}..{} are told free, and some of them are",
-            first + pages
-        );
-        if let Some((&before, &held)) = self.told.range(..first).next_back()
-            && before + held == first
-        {
-            self.tell((before, held), false);
-            (first, pages) = (before, held + pages);
-        }
-        if let Some(&held) = self.told.get(&(first + pages)) {
-            self.tell((first + pages, held), false);
-            pages += held;
-        }
-        self.tell((first, pages), true);
-    }
-
-    /// The same where nothing is leased, of pages just made free: `joined` is the free extent they are now of, and
-    /// what of it is before them and after them was free as a commit says it, each an extent.
+    /// Pages are free as a commit says it, which were not: `said` is the run they are now of, and what of it is
+    /// before them and after them was free as a commit says it, each an extent.
     fn tell_joined(&mut self, (first, pages): Extent, (at, held): Extent) {
         if at < first {
             self.tell((at, first - at), false);
@@ -282,16 +282,6 @@ impl Space {
             self.tell((first + pages, at + held - first - pages), false);
         }
         self.tell((at, held), true);
-    }
-
-    /// Pages are no longer free as a commit says it. They were.
-    fn tell_taken(&mut self, (first, pages): Extent) {
-        if pages == 0 {
-            return;
-        }
-        self.look(1);
-        let within = self.told.range(..=first).next_back().map(|(&at, &held)| (at, held)).expect("it was told");
-        self.tell_cut((first, pages), within);
     }
 
     /// Pages are no longer free as a commit says it, which were of the extent `within`, free as a commit says it.
@@ -313,22 +303,19 @@ impl Space {
             return;
         }
         let joined = self.join(extent);
-        if self.apart() {
-            self.tell_given(extent);
-        } else {
-            self.tell_joined(extent, joined);
-        }
+        let said = self.said_of(joined);
+        self.tell_joined(extent, said);
     }
 
-    /// Pages taken from the free extent `within` are no longer free as a commit says it: of the extent a commit
-    /// says they lie in, which is `within` while nothing is leased.
+    /// Pages taken from the free extent `within` are no longer free as a commit says it: of the run `within` lay
+    /// in, which is found from its ends, what was taken of it being free no longer. Of no pages, nothing is said:
+    /// they are of no run, and beside something held out the run would be said in two.
     fn took(&mut self, taken: Extent, within: Extent) {
-        if self.apart() {
-            self.tell_taken(taken);
-        } else {
-            // Of no pages, it says the extent is no longer one and then that it is: nothing changed.
-            self.tell_cut(taken, within);
+        if taken.1 == 0 {
+            return;
         }
+        let said = self.said_of(within);
+        self.tell_cut(taken, said);
     }
 
     /// Make pages free as [`Space::give`] does, and nothing more: what they are as a commit says it is as it was.
@@ -409,39 +396,45 @@ impl Space {
     /// given out.
     pub fn hold_out(&mut self, leased: &[Extent]) {
         // A lease of no pages holds nothing out.
-        let leased: Vec<Extent> = leased.iter().filter(|(_, pages)| *pages > 0).copied().collect();
-        if !self.apart() && !leased.is_empty() {
-            // Nothing was held out, so what a commit says is free is what is free, each extent of it looked at: it
-            // is kept apart from here, while what is held out is the one and not the other.
-            self.look(self.free.len() as u64);
-            self.told = self.free.clone();
-        }
-        self.leased = leased;
+        self.leased = leased.iter().filter(|(_, pages)| *pages > 0).copied().collect();
         self.hold_out_again();
-        if !self.apart() {
-            // All that was held out is free again, so what is free is what a commit says is.
-            self.told = BTreeMap::new();
-        }
     }
 
+    /// What was held out is free, and what is free of what is leased is held out: each found by where it lies, so
+    /// a lease's beginning and its end look at what is free under it and at no more.
     fn hold_out_again(&mut self) {
         for extent in core::mem::take(&mut self.out) {
             self.join(extent);
         }
         for (first, pages) in self.leased.clone() {
-            let end = first + pages;
-            let over: Vec<Extent> = self.free().filter(|&extent| overlap(extent, (first, pages))).collect();
-            for (at, held) in over {
-                self.remove(at, held);
-                let (from, to) = (first.max(at), end.min(at + held));
-                if at < from {
-                    self.insert(at, from - at);
-                }
-                if to < at + held {
-                    self.insert(to, at + held - to);
-                }
-                self.out.push((from, to - from));
+            let held = self.out.len();
+            self.hold_out_within(first, first + pages);
+            // In the order they lie in, as a walk of what is free found them.
+            self.out[held..].reverse();
+        }
+    }
+
+    /// Hold out what is free of the pages from `from` up to `to`: each free extent with a page among them, the
+    /// highest first, is cut to what of it is not among them.
+    fn hold_out_within(&mut self, from: u64, to: u64) {
+        let over: Vec<Extent> = self
+            .free
+            .range(..to)
+            .rev()
+            .take_while(|&(&at, &held)| at + held > from)
+            .map(|(&at, &held)| (at, held))
+            .collect();
+        self.look(over.len() as u64);
+        for (at, held) in over {
+            self.remove(at, held);
+            let (from, to) = (from.max(at), to.min(at + held));
+            if at < from {
+                self.insert(at, from - at);
             }
+            if to < at + held {
+                self.insert(to, at + held - to);
+            }
+            self.out.push((from, to - from));
         }
     }
 
@@ -449,20 +442,20 @@ impl Space {
     /// still leased has it.
     pub fn claim(&mut self, (first, pages): Extent) {
         let end = first + pages;
-        let out: Vec<Extent> = core::mem::take(&mut self.out);
-        self.look(out.len() as u64);
-        for (at, held) in out {
-            if overlap((at, held), (first, pages)) {
-                // What of it is this extent is no longer free as a commit says it.
-                let (from, to) = (first.max(at), end.min(at + held));
-                self.tell_taken((from, to - from));
-                // What of it is not this extent is free, held out again below if it is leased yet.
-                // A piece of no pages is joined as nothing.
-                self.join((at, first.saturating_sub(at).min(held)));
-                self.join((end.max(at), (at + held).saturating_sub(end.max(at))));
-            } else {
-                self.out.push((at, held));
-            }
+        self.look(self.out.len() as u64);
+        let over: Vec<Extent> =
+            self.out.iter().copied().filter(|&held_out| overlap(held_out, (first, pages))).collect();
+        for (at, held) in over {
+            // The run it lies in, found while it is held out yet: what of it is this extent is no longer free as a
+            // commit says it.
+            let said = self.said_of((at, held));
+            self.out.retain(|&held_out| held_out != (at, held));
+            let (from, to) = (first.max(at), end.min(at + held));
+            self.tell_cut((from, to - from), said);
+            // What of it is not this extent is free, held out again below if it is leased yet.
+            // A piece of no pages is joined as nothing.
+            self.join((at, first.saturating_sub(at).min(held)));
+            self.join((end.max(at), (at + held).saturating_sub(end.max(at))));
         }
         self.hold_out_again();
     }
@@ -475,9 +468,48 @@ impl Space {
 
     /// The free extents, with what is held out among them, in the order they lie in: what a commit says is free.
     pub fn told(&self) -> impl Iterator<Item = Extent> + '_ {
-        self.said_free().iter().map(|(&first, &pages)| {
-            self.look(1);
-            (first, pages)
+        self.runs_from(0)
+    }
+
+    /// The runs of the extents free or held out that begin at `page` or after, in the order they lie in: each free
+    /// extent looked at as it is come to, and the few held out looked at once. A run is what a commit says is
+    /// free, but for the first, which is the end of one if something free or held out before `page` ends where it
+    /// begins.
+    fn runs_from(&self, page: u64) -> impl Iterator<Item = Extent> + '_ {
+        let mut out: Vec<Extent> = self.out.iter().copied().filter(|&(first, _)| first >= page).collect();
+        out.sort_unstable();
+        self.look(self.out.len() as u64);
+        let mut out = out.into_iter().peekable();
+        let mut free = self.free.range(page..).map(|(&first, &pages)| (first, pages)).peekable();
+        let mut run: Option<Extent> = None;
+        // With nothing held out a free extent is a run, no two touching, and the one after it is not looked at.
+        let alone = self.out.is_empty();
+        core::iter::from_fn(move || {
+            if alone {
+                return free.next().inspect(|_| self.look(1));
+            }
+            loop {
+                let lowest_is_free = match (free.peek(), out.peek()) {
+                    (Some(free), Some(out)) => free.0 < out.0,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => return run.take(),
+                };
+                let next = if lowest_is_free {
+                    self.look(1);
+                    free.next()
+                } else {
+                    out.next()
+                }?;
+                match run {
+                    Some((first, pages)) if first + pages == next.0 => run = Some((first, pages + next.1)),
+                    Some(whole) => {
+                        run = Some(next);
+                        return Some(whole);
+                    }
+                    None => run = Some(next),
+                }
+            }
         })
     }
 
@@ -494,22 +526,26 @@ impl Space {
             // Read from the maps, and not counted as looked at: this is a check, not an operation.
             ("free", self.free.iter().map(|(&first, &pages)| (first, pages)).collect::<Vec<_>>()),
             ("held out", self.out.clone()),
-            ("told", self.told.iter().map(|(&first, &pages)| (first, pages)).collect()),
         ];
         for (what, extents) in &lists {
             assert!(extents.iter().all(|(_, pages)| *pages > 0), "an extent of no pages {what}: {extents:?}");
         }
-        for (what, extents) in [&lists[0], &lists[2]] {
-            assert!(extents.windows(2).all(|two| two[0].0 + two[0].1 < two[1].0), "{what} extents touch: {extents:?}");
-        }
+        let free = &lists[0].1;
+        assert!(free.windows(2).all(|two| two[0].0 + two[0].1 < two[1].0), "free extents touch: {free:?}");
         let sizes: BTreeSet<(u64, u64)> = self.free.iter().map(|(&first, &pages)| (pages, first)).collect();
         assert_eq!(self.sizes, sizes, "the free extents by how long are those by where");
-        if self.apart() {
-            let all = joined(lists[0].1.iter().chain(&lists[1].1).copied().collect());
-            assert_eq!(lists[2].1, all, "what a commit says is free is what is free and what is held out, joined");
-        } else {
+        // What a commit says is free is what is free and what is held out, joined: no page is both.
+        let all = joined(lists[0].1.iter().chain(&lists[1].1).copied().collect());
+        let pages = |extents: &[Extent]| extents.iter().map(|(_, pages)| pages).sum::<u64>();
+        assert_eq!(pages(&all), pages(&lists[0].1) + pages(&lists[1].1), "a page is free and held out: {lists:?}");
+        // Read as it is said, and not counted as looked at where looks are counted: this is a check.
+        #[cfg(debug_assertions)]
+        let said = self.unlooked(|| self.told().collect::<Vec<_>>());
+        #[cfg(not(debug_assertions))]
+        let said = self.told().collect::<Vec<_>>();
+        assert_eq!(said, all, "what a commit says is free");
+        if !self.apart() {
             assert!(self.out.is_empty(), "something is held out with nothing leased: {:?}", self.out);
-            assert!(self.told.is_empty(), "what a commit says is free is kept apart with nothing leased");
         }
         for (commit, extents) in &self.queued {
             assert!(extents.iter().all(|(_, pages)| *pages > 0), "an extent of no pages waits: {extents:?}");
@@ -692,21 +728,72 @@ impl Space {
         (free, waiting)
     }
 
-    /// Whether `extent` is free as a commit says it, whole: an extent of [`Space::told`].
+    /// Whether `extent` is free as a commit says it, whole: an extent of [`Space::told`]. Something free or held out
+    /// begins where it does, and the run that lies in is the extent.
     #[must_use]
     pub fn is_told(&self, (first, pages): Extent) -> bool {
         self.look(1);
-        self.said_free().get(&first) == Some(&pages)
+        if self.out.is_empty() {
+            return self.free.get(&first) == Some(&pages);
+        }
+        let begins = self
+            .free
+            .get(&first)
+            .copied()
+            .or_else(|| self.out.iter().find(|&&(at, _)| at == first).map(|&(_, held)| held));
+        begins.is_some_and(|held| self.said_of((first, held)) == (first, pages))
     }
 
     /// The extents free as a commit says it that begin before `page`, the nearest first.
     pub fn told_before(&self, page: u64) -> impl Iterator<Item = Extent> + '_ {
-        self.said_free().range(..page).rev().inspect(|_| self.look(1)).map(|(&first, &pages)| (first, pages))
+        let mut out: Vec<Extent> = self.out.iter().copied().filter(|&(first, _)| first < page).collect();
+        out.sort_unstable();
+        self.look(self.out.len() as u64);
+        let mut free = self.free.range(..page).rev().map(|(&first, &pages)| (first, pages)).peekable();
+        let mut run: Option<Extent> = None;
+        // The nearest may go on past `page`, through what is free or held out from there: it is said whole.
+        let mut nearest = !self.out.is_empty();
+        // With nothing held out a free extent is a run, no two touching, and the one before it is not looked at.
+        let alone = self.out.is_empty();
+        core::iter::from_fn(move || {
+            if alone {
+                return free.next().inspect(|_| self.look(1));
+            }
+            loop {
+                let highest_is_free = match (free.peek(), out.last()) {
+                    (Some(free), Some(out)) => free.0 > out.0,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                let next = if highest_is_free {
+                    self.look(1);
+                    free.next()
+                } else {
+                    out.pop()
+                }?;
+                match run {
+                    Some((first, pages)) if next.0 + next.1 == first => run = Some((next.0, pages + next.1)),
+                    Some(_) => {
+                        let whole = run.replace(next);
+                        return if core::mem::take(&mut nearest) { whole.map(|run| self.said_of(run)) } else { whole };
+                    }
+                    None => run = Some(next),
+                }
+            }
+            let whole = run.take();
+            if core::mem::take(&mut nearest) { whole.map(|run| self.said_of(run)) } else { whole }
+        })
     }
 
     /// The extents free as a commit says it that begin at `page` or after, the nearest first.
     pub fn told_from(&self, page: u64) -> impl Iterator<Item = Extent> + '_ {
-        self.said_free().range(page..).inspect(|_| self.look(1)).map(|(&first, &pages)| (first, pages))
+        let mut runs = self.runs_from(page).peekable();
+        // The first is not one that begins at `page` or after, if it is the end of one that began before.
+        if !self.out.is_empty() && runs.peek().is_some_and(|&(first, _)| self.touched_before(first)) {
+            runs.next();
+        }
+        runs
     }
 
     /// What waits under `commit`, each looked at.
@@ -798,27 +885,8 @@ impl Space {
         self.look(self.leased.len() as u64);
         for (at, held) in self.leased.clone() {
             let (from, to) = (first.max(at), (first + pages).min(at + held));
-            if from >= to {
-                continue;
-            }
-            let over: Vec<Extent> = self
-                .free
-                .range(..to)
-                .rev()
-                .take_while(|&(&at, &held)| at + held > from)
-                .map(|(&at, &held)| (at, held))
-                .collect();
-            self.look(over.len() as u64);
-            for (at, held) in over {
-                self.remove(at, held);
-                let (from, to) = (from.max(at), to.min(at + held));
-                if at < from {
-                    self.insert(at, from - at);
-                }
-                if to < at + held {
-                    self.insert(to, at + held - to);
-                }
-                self.out.push((from, to - from));
+            if from < to {
+                self.hold_out_within(from, to);
             }
         }
     }
@@ -865,9 +933,6 @@ impl Space {
         let Some(Undo { mut steps, leased, out }) = self.undo.take() else {
             return;
         };
-        // What a commit says is free is kept apart, or is not, as it is now, the whole way back: where it is, each
-        // change of it is undone beside the change of what is free that it was made with.
-        let apart = self.apart();
         for step in steps.drain(..).rev() {
             match step {
                 Step::Freed((first, pages)) => self.remove(first, pages),
@@ -894,15 +959,6 @@ impl Space {
         }
         self.keep_room(steps);
         (self.leased, self.out) = (leased, out);
-        if !self.apart() {
-            // It was what is free at the mark, and is again.
-            self.told = BTreeMap::new();
-        } else if !apart {
-            // It was kept apart at the mark and not on the way back to it: it is made again of what it is.
-            self.look((self.free.len() + self.out.len()) as u64);
-            let all = self.free.iter().map(|(&first, &pages)| (first, pages)).chain(self.out.iter().copied());
-            self.told = joined(all.collect()).into_iter().collect();
-        }
     }
 }
 
@@ -937,15 +993,6 @@ mod tests {
     #[should_panic(expected = "free extents touch")]
     fn two_free_extents_that_touch_are_not_whole() {
         broken(|space| space.insert(4, 1));
-    }
-
-    #[test]
-    #[should_panic(expected = "told extents touch")]
-    fn two_told_extents_that_touch_are_not_whole() {
-        broken(|space| {
-            space.told.insert(30, 2);
-            space.told.insert(32, 1);
-        });
     }
 
     #[test]
@@ -1022,14 +1069,14 @@ mod tests {
         assert!(space.looked() - looked <= 2, "looked at {} with the newest of 500 held", space.looked() - looked);
     }
 
-    /// The figure written before it was built (W46): while nothing is leased, what a commit says is free is what is
-    /// free, and is not kept or looked at apart. A give looks at the two extents beside what it gives, where it
+    /// The figure written before it was built (W46): while nothing is held out, what a commit says is free is what
+    /// is free, and is not kept or looked at apart. A give looks at the two extents beside what it gives, where it
     /// looked at those two and at the two beside it of what a commit says; a take looks at the extent it takes from,
-    /// where it looked at that and at the one a commit says it lies in. While something is leased, what is held out
-    /// is free as a commit says it and not free to be given, and both are looked at as they were.
+    /// where it looked at that and at the one a commit says it lies in. A lease that holds nothing out changes
+    /// neither: it was as many again while anything was leased.
     #[cfg(debug_assertions)]
     #[test]
-    fn what_a_commit_says_is_free_is_looked_at_apart_only_while_something_is_leased() {
+    fn what_a_commit_says_is_free_is_not_looked_at_apart_from_what_is_free() {
         let mut space = Space::new();
         for leased in [false, true] {
             // A lease of pages none of which is free holds nothing out, and is a lease.
@@ -1037,7 +1084,7 @@ mod tests {
             for at in 0..1000 {
                 space.give((at * 8, 2));
             }
-            let (gives, takes) = if leased { (4, 2) } else { (2, 1) };
+            let (gives, takes) = (2, 1);
             let looked = space.looked();
             for at in 0..1000 {
                 space.give((at * 8 + 2, 1));
@@ -1079,6 +1126,68 @@ mod tests {
         }
         let looked = space.looked() - looked;
         assert!(looked <= 1_500, "{looked} extents looked at for a hundred leases");
+        space.assert_whole();
+    }
+
+    /// What a commit says is free beside something held out is the run of both, found where they lie: a give
+    /// against what is held out says the run it joined, a take from the run says what is left of it, an extent is
+    /// said whole only as a run, and the runs before a page and from it are runs, wherever in one the page is.
+    #[test]
+    fn what_is_free_beside_what_is_held_out_is_said_as_the_run_of_both() {
+        let mut space = Space::new();
+        for extent in [(0, 2), (10, 2), (20, 1), (30, 4)] {
+            space.give(extent);
+        }
+        space.said();
+        space.hold_out(&[(10, 2), (32, 2)]);
+        assert_eq!(space.free().collect::<Vec<_>>(), [(0, 2), (20, 1), (30, 2)], "what is leased is held out");
+        assert_eq!(space.free_and_out(), [(0, 2), (10, 2), (20, 1), (30, 4)], "and is free as a commit says it");
+        assert_eq!(space.changed(), &Changed::default(), "holding out says nothing");
+        // A page given against what is held out: the run is said, and what was held out is no extent of its own.
+        space.give((12, 1));
+        assert_eq!(space.free_and_out(), [(0, 2), (10, 3), (20, 1), (30, 4)]);
+        assert_eq!(space.changed().free_out.iter().copied().collect::<Vec<_>>(), [(10, 2)]);
+        assert_eq!(space.changed().free_in.iter().copied().collect::<Vec<_>>(), [(10, 3)]);
+        for (extent, told) in [((10, 3), true), ((10, 2), false), ((12, 1), false), ((11, 2), false), ((30, 4), true)] {
+            assert_eq!(space.is_told(extent), told, "{extent:?}");
+        }
+        for (extent, told) in [((30, 2), false), ((32, 2), false), ((0, 2), true), ((20, 1), true), ((21, 1), false)] {
+            assert_eq!(space.is_told(extent), told, "{extent:?}");
+        }
+        let before = |page| space.told_before(page).collect::<Vec<_>>();
+        let from = |page| space.told_from(page).collect::<Vec<_>>();
+        assert_eq!(before(10), [(0, 2)]);
+        for page in [11, 12, 13, 20] {
+            assert_eq!(before(page), [(10, 3), (0, 2)], "before {page}: a run that began before it, whole");
+        }
+        assert_eq!(before(33), [(30, 4), (20, 1), (10, 3), (0, 2)]);
+        assert_eq!(before(31), [(30, 4), (20, 1), (10, 3), (0, 2)], "what is held out after a page is of its run");
+        assert_eq!(from(10), [(10, 3), (20, 1), (30, 4)]);
+        for page in [11, 12, 13] {
+            assert_eq!(from(page), [(20, 1), (30, 4)], "from {page}: the end of a run that began before is none");
+        }
+        assert_eq!(from(30), [(30, 4)]);
+        assert_eq!(from(31), [], "what is held out from 32 is the end of the run from 30");
+        assert_eq!(from(32), []);
+        // A page taken from the run: what is left of it is said, the part held out an extent of its own again.
+        assert!(space.take_head(12));
+        assert_eq!(space.free_and_out(), [(0, 2), (10, 2), (20, 1), (30, 4)]);
+        assert_eq!(space.changed(), &Changed::default(), "given and taken, it is as it was said");
+        // A take of no pages, from the free extent against what is held out, says nothing.
+        assert_eq!(space.take(0), Some(20));
+        assert_eq!(space.take_lowest(0), Some(0));
+        let was = space.changed().clone();
+        space.give((34, 1));
+        assert_eq!(space.take_lowest(0), Some(0));
+        space.hold_out(&[(10, 2), (32, 2), (34, 1)]);
+        assert_eq!(space.take(0), Some(20));
+        assert_ne!(space.changed(), &was);
+        assert_eq!(space.changed().free_in.iter().copied().collect::<Vec<_>>(), [(30, 5)]);
+        // What is held out is claimed from the middle of its run: the run is cut in two.
+        space.claim((32, 2));
+        assert_eq!(space.free_and_out(), [(0, 2), (10, 2), (20, 1), (30, 2), (34, 1)]);
+        assert_eq!(space.changed().free_out.iter().copied().collect::<Vec<_>>(), [(30, 4)]);
+        assert_eq!(space.changed().free_in.iter().copied().collect::<Vec<_>>(), [(30, 2), (34, 1)]);
         space.assert_whole();
     }
 
