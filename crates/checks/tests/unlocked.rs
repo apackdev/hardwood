@@ -148,6 +148,13 @@ struct Left {
 }
 
 impl Left {
+    /// An epoch's own commit, its first: the rows are those of the commit before it.
+    fn epoch_begun(&mut self, epoch: u32) {
+        let rows = self.rows().clone();
+        self.newest = Seq::new(epoch, 1);
+        self.commits.insert(self.newest, rows);
+    }
+
     fn rows(&self) -> &Rows {
         &self.commits[&self.newest]
     }
@@ -220,6 +227,10 @@ fn commit(drawn: &mut Drawn, hold: &mut Hold<Process>, left: &mut Left) {
             None => rows.remove(&key),
         };
     }
+    // The first write of a session begins its epoch, whose own commit comes before the write's and changes no row.
+    if seq.epoch() > left.newest.epoch() {
+        left.epoch_begun(seq.epoch());
+    }
     left.newest = seq;
     left.commits.insert(seq, rows);
 }
@@ -237,8 +248,13 @@ fn step(drawn: &mut Drawn, hold: &mut Hold<Process>, left: &mut Left) {
     match drawn.below(10) {
         0..=6 => commit(drawn, hold, left),
         7 => {
-            hold.sync().expect("it syncs");
-            left.durable = left.newest;
+            // A sync begins the session's epoch where no write has.
+            let durable = hold.sync().expect("it syncs");
+            if durable.epoch() > left.newest.epoch() {
+                left.epoch_begun(durable.epoch());
+            }
+            assert_eq!(durable, left.newest, "a sync is to the newest commit");
+            left.durable = durable;
         }
         _ => checkpoint(hold, left),
     }
@@ -328,6 +344,7 @@ fn run(seed: u64, came: &mut Came) -> Result<(), String> {
         checkpoints: Vec::new(),
     };
     let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    left.epoch_begun(1);
     let mut opens: Vec<Open> = Vec::new();
     for at in 0..60 {
         let said = |why: String| format!("seed {seed}, step {at}: {why}");
@@ -401,10 +418,11 @@ fn run(seed: u64, came: &mut Came) -> Result<(), String> {
             }
         }
     }
-    // What would write the database through an open is refused by its own store, before the system is asked.
+    // A value too long for a journal record is staged in pages of the file: through an open it is refused by its own
+    // store, before the system is asked.
     for open in &mut opens {
         if left.stands(open.unlocked.on()) {
-            let long = vec![7; 300 << 10];
+            let long = vec![7; 2 << 20];
             let staged = open.unlocked.read(|db| db.put(TREE, b"more", &long).map(|_| ()));
             if staged != Err(Error::Tree(tree::Error::Reading)) {
                 return Err(format!("seed {seed}: a value staged through it is answered {staged:?}"));
