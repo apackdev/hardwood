@@ -125,7 +125,7 @@ jobs:
   # missed is listed in the job's output and kept whole as an artifact. `survivors` is what refuses a miss: a shard
   # fails only where the tests do not build or fail unmutated.
   #
-  # In 48 shards of some 137 mutants, dealt in turn (`--sharding round-robin`) and not in runs of the list, so that no
+  # In 80 shards of some 82 mutants, dealt in turn (`--sharding round-robin`) and not in runs of the list, so that no
   # shard is given many of one file's that live, which cost every test. More shards than run at once wait their turn.
   # Nextest runs the tests side by side under its `mutants` profile (`.config/nextest.toml`), and everything stops at
   # the first that fails.
@@ -133,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79]
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -191,7 +191,7 @@ jobs:
           # 2 is mutants missed and 3 is mutants timed out: listed below, and refused or not by `survivors`, which
           # has every shard's. Anything else is a build or a baseline that fails, and fails the shard.
           cargo mutants "${common[@]}" --test-package hardwood-format --test-package hardwood-kernel \
-            --shard ${{ matrix.shard }}/48 --sharding round-robin -o first
+            --shard ${{ matrix.shard }}/80 --sharding round-robin -o first
           code=$?
           case $code in 0|2|3) ;; *) exit $code ;; esac
           mkdir -p mutants.out
@@ -202,11 +202,13 @@ jobs:
           cat first/mutants.out/missed.txt first/mutants.out/timeout.txt > left.txt
           echo "--- left by the format's and the kernel's own tests: $(wc -l < left.txt)"
           if [ -s left.txt ]; then
-            names=()
-            while IFS= read -r name; do
-              names+=(--re "^$(printf '%s' "$name" | sed -E 's/[][(){}.*+?^$|\\]/\\&/g')\$")
-            done < left.txt
-            cargo mutants "${common[@]}" --test-package hardwood-checks "${names[@]}" -o second
+            # What is left is named by what is not: `--iterate` passes over every mutant an earlier run caught, so the
+            # rest are written down as caught. `--re` cannot name them: cargo-mutants 27.1.0 does not hold a mutant that
+            # deletes a field to it, so all 42 were tested again by every shard that named its own that way.
+            mkdir -p second/mutants.out
+            cargo mutants --list --package hardwood-format --package hardwood-kernel \
+              | grep -vxFf left.txt > second/mutants.out/caught.txt
+            cargo mutants "${common[@]}" --test-package hardwood-checks --iterate -o second
             code=$?
             case $code in 0|2|3) ;; *) exit $code ;; esac
             tested=$(cat second/mutants.out/{caught,missed,timeout,unviable}.txt | wc -l)
@@ -234,7 +236,7 @@ jobs:
             mutants.out/outcomes-first.json
             mutants.out/outcomes-second.json
 
-  # What the 48 shards missed or timed out on, as one list, held to the list of mutants that are let stand
+  # What the 80 shards missed or timed out on, as one list, held to the list of mutants that are let stand
   # (`mutants/let-stand.txt`): the night fails if the two are not the same names. A mutant's name is what
   # cargo-mutants prints for it with the line and the column taken out, so that it does not change when lines
   # move; a name that comes more than once ends ` (xN)`. The list is kept as an artifact in the form of
@@ -259,8 +261,8 @@ jobs:
         run: |
           export LC_ALL=C
           shards=$(find shards -name caught.txt | wc -l)
-          if [ "$shards" -ne 48 ]; then
-            echo "$shards of 48 shards gave their mutants: the list would not be whole"
+          if [ "$shards" -ne 80 ]; then
+            echo "$shards of 80 shards gave their mutants: the list would not be whole"
             exit 1
           fi
           mkdir -p out
