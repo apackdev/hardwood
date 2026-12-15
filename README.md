@@ -16,6 +16,25 @@ Reads copy each page out of the file; reading them in place through the map, the
 v3, and the speed records that decide whether elmdb moves onto it are stage 5's. [docs/plan.md](docs/plan.md) says
 where it stands and what closes each stage, and [docs/claims.md](docs/claims.md) says what holds each claim so far.
 
+**What it steers clear of.** LMDB here is the 0.9 line, which elmdb v2 runs on.
+
+| In LMDB | Here |
+| --- | --- |
+| Pages carry no checksum, so a damaged one is read as if it were whole | Every page has one, held by its parent as well, and a read that reaches a damaged page is refused |
+| Some options trade safety for speed: `MDB_NOSYNC` can leave a corrupt file after a crash, `MDB_NOLOCK` leaves locking to the caller, and `MDB_WRITEMAP` lets a stray write in the process reach the file | There are no such options |
+| A read left open keeps the space freed after it from being used again, and the file grows | A read has a lease: once it runs out the space may be used, and the read is refused, never given other bytes. A running backup is the exception |
+| A reader that died keeps its slot until something calls `mdb_reader_check` | Its process's lock goes with it, and nobody has to clean up |
+| The map's size is chosen up front, and a write that needs more is refused | There is no size to choose |
+| The number of readers is fixed at open, 126 unless set | There is no limit to set |
+| A custom comparator is not recorded in the file, and opening it with another one can damage it | Keys are ordered as bytes, with codecs for numbers, strings and tuples, so there is none to remember |
+| A durable commit syncs pages scattered over the data file | It syncs the journal, and a small one is [faster than LMDB's](records/speed.durable-commit-faster.md) |
+
+**What it does not steer clear of.** There is one writer at a time, as in LMDB. The checksums, the journal and the
+content hash cost time: where nothing is synced, a write is slower than LMDB's today
+([docs/track.md](docs/track.md) has the readings). A checkpoint gives long runs of free space back to the system,
+which LMDB never does, but pages are not yet moved together to free more. And LMDB has years of use behind it, where
+this has its checks and no release.
+
 What is here:
 
 - `crates/format`: every on-disk layout, and the two hash functions, BLAKE3 cut to 128 bits and CRC32C.
