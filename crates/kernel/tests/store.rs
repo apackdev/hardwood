@@ -10,7 +10,7 @@ use hardwood_format::leaf::{Cell, Part, Writer};
 use hardwood_format::page;
 use hardwood_format::seq::Seq;
 use hardwood_format::{Malformed, PageNumber};
-use hardwood_kernel::store::{Error, Expected, GROWS_BY, Kept, ROOMS, Rooms, Store};
+use hardwood_kernel::store::{Error, Expected, GROWS_BY, Kept, ROOM_BYTES, Rooms, Store};
 use hardwood_kernel::system::{Fault, File};
 use hardwood_sim::{Call, Refusing, Sim};
 
@@ -1375,15 +1375,29 @@ fn a_room_something_else_holds_is_not_kept() {
     assert_eq!(rooms.kept(), (1, 0), "kept once nothing else holds it");
 }
 
-/// No more rooms of a kind are kept than [`ROOMS`]: the rest are the allocator's again.
+/// No more bytes of rooms of a kind are kept than [`ROOM_BYTES`], at any size of page: 1,024 rooms of pages of
+/// 4 KiB and 64 of pages of 64 KiB, which a count of rooms would have kept sixteen times the bytes of. The rest
+/// are the allocator's again.
 #[test]
-fn no_more_rooms_are_kept_than_may_be() {
-    let rooms = Rooms::default();
-    for given in 1..=ROOMS + 3 {
-        rooms.give(vec![0u8; PAGE].into());
-        rooms.give_laid(Vec::with_capacity(PAGE), PAGE);
-        assert_eq!(rooms.kept(), (given.min(ROOMS), given.min(ROOMS)));
+fn no_more_bytes_of_rooms_are_kept_than_may_be_whatever_a_page_s_size() {
+    for (size, most) in [(4096, 1024), (16_384, 256), (65_536, 64)] {
+        assert_eq!(ROOM_BYTES / size, most);
+        let rooms = Rooms::default();
+        for given in 1..=most + 3 {
+            rooms.give(vec![0u8; size].into());
+            rooms.give_laid(Vec::with_capacity(size), size);
+            assert_eq!(rooms.kept(), (given.min(most), given.min(most)), "pages of {size} bytes");
+        }
     }
+}
+
+/// Room for nothing is no page's, and is not kept.
+#[test]
+fn room_for_nothing_is_not_kept() {
+    let rooms = Rooms::default();
+    rooms.give(Vec::new().into());
+    rooms.give_laid(Vec::new(), 0);
+    assert_eq!(rooms.kept(), (0, 0));
 }
 
 /// A room of another size is not given for a page: one is asked for, and the other kept no longer.
