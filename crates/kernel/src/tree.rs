@@ -1532,7 +1532,7 @@ impl<F: File> Db<F> {
             looked: 0,
             prefixes: 0,
             separators: 0,
-            in_parts: false,
+            in_parts: true,
             parts: Vec::new(),
             key_walked: Vec::new(),
             parted: None,
