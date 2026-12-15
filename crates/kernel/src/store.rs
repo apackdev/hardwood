@@ -788,9 +788,10 @@ impl<F: File> Store<F> {
         }
         let run = believed[at].get_or_insert_with(|| Box::new(([NOTHING; RUN], 0, 0)));
         let (nth, bit) = (number as usize % RUN, 1 << (number as usize % RUN));
+        // SCRATCH, never to merge: what the store laid is believed as written, its sum and its structure.
         run.0[nth] = laid;
-        run.1 &= !bit;
-        run.2 |= bit;
+        run.1 |= bit;
+        run.2 &= !bit;
     }
 
     /// How many pages this store laid and has not read back since: no more than the file has pages, a note being a
