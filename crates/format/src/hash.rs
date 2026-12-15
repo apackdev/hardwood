@@ -60,7 +60,10 @@ fn round(state: &mut [u32; 16], words: &[u32; 16]) {
 /// more, which only its extended output reads; the kernel has no extended output, so they are not made.
 fn compress(chaining: &[u32; 8], block: &[u32; 16], counter: u64, len: u32, flags: u32) -> [u32; 8] {
     #[cfg(debug_assertions)]
-    COMPRESSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    (
+        COMPRESSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+        PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+    );
     let mut state = [0; 16];
     state[..8].copy_from_slice(chaining);
     state[8..12].copy_from_slice(&IV[..4]);
@@ -91,6 +94,19 @@ static COMPRESSED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicU
 #[must_use]
 pub fn blocks_compressed() -> usize {
     COMPRESSED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// How many times the compression function has run, in a build with checks. No other build keeps it.
+#[cfg(debug_assertions)]
+static PASSES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// How many times the compression function has run since the program began, whatever number of blocks a run of it
+/// compressed: as [`blocks_compressed`], the whole program's, in a build with checks.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+#[must_use]
+pub fn passes() -> usize {
+    PASSES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 fn words(block: &[u8; BLOCK]) -> [u32; 16] {
