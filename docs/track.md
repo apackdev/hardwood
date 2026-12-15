@@ -1815,6 +1815,69 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
 
+**What a commit's writes cost, and a trial not kept: a write out to the memory pages it lies in (2026-12-14, by
+the measurer).** The calls that write a commit's pages (`put_out`) are 23, 21 and 13 parts in 100 of a step, a
+reply as the app writes one and a reply appended to, by W46's profile. This is what they are made of.
+
+**Where the calls go**, printed by one side after its load (`scratch/calls`, sixteen rows): a step's commit
+writes some 55 pages, the app's reply some 20, a reply appended to some 200. None has a free extent that holds
+it, so each is laid in the largest free extents, largest first, and written a call a run. The largest free
+extent was 25 pages at the first row and 10 at the sixteenth: a step's commit went out in three or four runs,
+a reply appended to in sixteen to twenty runs of 10 to 13 pages. What a commit stops using comes back
+a page here and a page there, joined only where two lie together, so the runs shorten as a session goes on, and
+the rows are timed some thousands of commits in. A commit's page of the chain is a call of its own unless a free
+extent begins past the commit's last page.
+
+**What a call costs here**, apart from the door (`pw2.c`, this Mac, APFS, a file of 1.2 GiB in the cache, 5,000
+calls each; the system's pages are 16 KiB):
+
+| Pages of 4 KiB a call | Onto pages clean in the cache, us a call | Onto the same pages again, dirty, us a call |
+| --- | --- | --- |
+| 1 | 16.0 | 3.4 |
+| 4, anywhere | 31.7 | 4.5 |
+| 4, one whole memory page | 4.2 | 3.8 |
+| 14 | 30.5 | 8.4 |
+| 55 | 50.1 | 24.5 |
+
+Onto clean pages a write that covers a memory page only in part costs some 13 us for each end that does. Onto
+dirty pages there is no such cost: 3.4 us a call and 0.45 us a page.
+
+**The trial** (`scratch/trial-whole-memory-pages`, in `sys` alone, never to merge: it knows nothing of leases):
+each write goes out to the bounds of the memory pages it lies in, what lies beside it copied from the map and
+written again as it is. **Written before it was timed**, against W48, by the clock: a step 10 to 20 in 100
+faster, the app's reply 10 to 20, a reply appended to 8 to 18. **Read** (`ab-xov`, three sides by turns: LMDB,
+W48, the trial):
+
+| | The clock, by whole blocks | Instructions | Cycles |
+| --- | --- | --- | --- |
+| A step | 4.8 slower | 4.6 more | 8.7 more |
+| A reply as the app writes one | 9.8 slower | 5.4 more | 8.2 more |
+| A reply appended to | 5.9 slower | 3.1 more | 4.3 more |
+
+**It missed, the other way, on every row.** I took the pages a commit writes over for clean ones. Nothing in
+these rows is ever synced, so every page the load or a commit before wrote is dirty in the cache still, and a
+dirty page has no cost for being covered in part. Rounding out took nothing away and added up to six pages a
+call, copied and written. The instructions it added, some 250,000 a step, are of the size that forty calls a
+step would add, each with up to 24 KiB copied from the map, as much room zeroed for it, and as much more
+written: so a step makes some forty calls this far into a run, where it made four at its first rows. Where a database is synced the pages are clean and
+the 13 us an end is paid, but there the sync is what a commit costs.
+
+**What stands.** The rows' cost in `put_out` is calls, at 3.4 us each, and pages at 0.45 us: some forty calls a
+step where its 55 pages in one run would be one call and 25 us. How many calls is set by how long the free runs
+are, and nothing a commit can choose among free pages keeps them long: where its pages go is already the fewest
+extents that hold them. LMDB's page here is 16 KiB (its file's header says so), so it has fewer pages to
+place for the same keys. Writing through a map makes no calls, which is most of what that trial's 8.0, 11.2
+and 10.3 in 100 by the clock were. It is the owner's (the fifth principle).
+
+**Seen in the same runs and not a row of the table.** The side's load, the trace's file made in one write: LMDB
+135 s, the door 1,006 s, at 12.4 times the instructions (8,970 G against 721 G). Two seconds of it sampled ten
+minutes in: 45 parts in 100 are the hash of a long value, at the get that reads one and at the put that brings
+one into the write (`Blake3::of`); 15 are the calls that write what the write spills. The hash is taken one
+block at a time, 127 ns for 64 bytes and 27.7 us for a reply's 18,800, which is 648 MiB a second on this
+machine. No row of the table times a load. The piece that would move it is the hash of a long value taken four
+chunks at a time, as the hash is made to be; the rows' hashes are of a few blocks each (3.5 to 5.5 parts in 100
+of a row) and would not gain by it.
+
 **W48. A write takes the rooms of the write before it (2026-12-14, by the measurer).** From the profiles of W46
 and W47: filling a room asked for is 2.0 to 3.6 parts in 100 of the three rows by samples, giving rooms back 3.2
 to 4.6, and the allocator's own slow path is under both. A write read each leaf it changed into room asked for
