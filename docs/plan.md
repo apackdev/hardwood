@@ -16,7 +16,7 @@ the step with its streamed reply: made durable they are faster than LMDB's basel
 take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
 claim they replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with
 nothing synced the door does to every page what LMDB does to none, and the two things that would take some of that
-off, which stay the owner's to decide, do not bring a row to LMDB's by their trials. That reads are no slower is held
+off do not bring a row to LMDB's by their trials, and are refused (2026-12-15, [not-building.md](not-building.md)). That reads are no slower is held
 (`speed.reads-no-slower`). A durable
 commit is faster (`speed.durable-commit-faster`, read with LMDB beside it on a hosted runner: 0.45 of LMDB's time alone
 and 0.38 from four processes). Reads are not yet: read beside LMDB, a point read was 16 times LMDB's time inside one
@@ -1113,13 +1113,6 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
       commit's epoch is durable, if that epoch is later. Removed, the model finds the number never answered; with the
       durable condition removed, a kept number is answered lost. `a_number_of_a_history_lost_whole_is_lost_once_the_next_epoch_s_commit_is_durable`
       holds it in the kernel.
-- **A page a store wrote is read from the file and summed before that store believes it (W26's second part).**
-  W26 spared the laying store the pass over a page's structure and nothing else. Left, measured on a desk in the
-  reply appended to: the copy out of the file and the sum of each leaf the commit before wrote, 705 samples of
-  8,838 that are not a sync, 8%. Sparing them means the store believes a page as written, its bytes kept for the
-  read, and no longer that *it is the file that is believed, not what was meant* (`Store::write`): a write that
-  the system took and did not store as given would then be read as given until the file is opened again. The
-  owner's to decide; nothing is built toward it.
 - **A build with checks asserts on content a file can be forged to.** Found by W26's forged page (2026-12-12): a
   write into a leaf whose bytes were changed in the file and brought back to its checksum, well formed or not,
   stops at `a leaf's hash is moved by its changes to what its rows hash to` (`tree/build.rs`), in a store that
@@ -1289,6 +1282,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A scan inside a write walks a leaf the write has changed where it lies (2026-12-14, W45) | A leaf a write changes is held as its page's bytes, and a scan inside the write turned every row of such a leaf into rows to give the few its range has: a key put together and a value copied for each, in room asked for, at every scan, 6,256 asks for eighty scans of three rows. The scan now searches the leaf for each end of its range and gives each row of the range from its cell: a key put together in room the tree keeps, a value as it lies in its cell or as it is held beside the leaf. What a scan answers is what it answered, held over drawn leaves and drawn ranges to the rows of the leaf. No file is changed by it: a scan writes nothing |
 | While nothing is leased, what a commit says is free is what is free (2026-12-14, W46) | The space kept three ordered maps of the free extents: by where they are, by how long, and as a commit says them, which is what is free and what is held out for a lease, joined. With no lease nothing is held out and the third was the first, extent for extent, kept and looked at beside it at every give and take. It is kept no longer, leased or not: a run a commit says is free is found from a free extent through the few held out against it, and with nothing held out is the extent. A give looks at two extents where four and a take at one where two. What is free under a lease is found by where it lies, where every free extent was walked for each lease at its beginning and at every claim: a hundred leases over 44,000 free extents look at under 1,500 extents where 8.8 million. And what undoes a write's changes of the space is kept in room the space has from the write before, each change forty bytes where a hundred and four. No file is changed by it: what a commit says of the space is what it said |
 | A write takes the rooms of the write before it (2026-12-14, W48) | A write read each leaf it changed into room asked for and gave it back when it ended, and a commit laid each page it wrote out in room asked for and gave it back once written: a write of five hundred leaves asked the allocator for a thousand rooms of a page and gave back as many, and the next did the same. One room was kept, that of a page pushed out of what is kept, for the page read next. Up to 4 MiB of each kind are kept now, 1,024 rooms of pages of 4 KiB, and a write asks for a room only where none is. Three writes of five hundred leaves ask for 519, 16 and 7 where 1,030, 1,029 and 1,018, and a reply flush for half the bytes. Nothing a read can see or a file holds is changed by it |
+| Pages are written by calls and never through a map (2026-12-15, the owner; [not-building.md](not-building.md) has why and the figures, design.md's fifth principle stands) | Written through the map, a stray write anywhere in the process can change the database, and a full disk is a fault where it is a refusal. By its trial it would have been 8.0, 11.2 and 10.3 in 100 of a step, a reply as the app writes one and a reply appended to, with nothing synced | As not-building.md says |
+| A page a store wrote is read from the file and summed before that store believes it, and a long value is held to its hash at every read, the write that put it among the readers (2026-12-15, the owner; it was owed here as W26's second part) | It is the file that is believed, not what was meant (`Store::write`): a write the system took and did not store as given is found at the next read. Believing the page as written was 1.5, 2.3 and 1.2 in 100 of the same rows by its trial. Not hashing the value is up to 19 in 100 of a fill by ordinary puts (#464) and nothing read elsewhere | As not-building.md says |
 
 ## Decisions reversed from the earlier design
 

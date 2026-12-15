@@ -568,12 +568,12 @@ const CLAIMS: &[Claim] = &[
              31.5 a step's commit against 25.6, at two and a half times the bytes. It is what the door does to a \
              page and LMDB does not: every page summed where it is written and where it is first read, a page \
              copied out of the map, a record of the journal and its chain at every commit, and the content hash of \
-             every row put. Two things that would take some of that off are the owner's and are not decided by \
-             this: pages written through the map (design.md's fifth principle), which its trial read at 8 to 11 in \
-             100 of a row, and a page the store laid believed as written (plan.md, W26's second part), read at 1 to \
-             2. Neither decides the claim: with both, reckoned from each row's fastest run, a step is at about 1.3 \
-             of LMDB's and the replies at about 1.45 and 1.5. Made durable the same rows are faster. Withdrawn by \
-             the owner's decision, 2026-12-14. Claimed instead: `speed.step-and-reply-durable` and \
+             every row put. Two things would take some of that off: pages written through the map (design.md's \
+             fifth principle), which its trial read at 8 to 11 in 100 of a row, and a page the store laid believed \
+             as written, read at 1 to 2. Neither decides the claim: with both, reckoned from each row's fastest \
+             run, a step is at about 1.3 of LMDB's and the replies at about 1.45 and 1.5. The owner refused both \
+             the day after (not-building.md). Made durable the same rows are faster. Withdrawn by the owner's \
+             decision, 2026-12-14. Claimed instead: `speed.step-and-reply-durable` and \
              `speed.step-and-reply-unsynced`.",
         ),
         only: None,
