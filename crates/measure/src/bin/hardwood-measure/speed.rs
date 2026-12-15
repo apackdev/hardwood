@@ -654,10 +654,11 @@ mod unix {
 
     /// What of LMDB's time the step and the reply may take with nothing synced (`speed.step-and-reply-unsynced`):
     /// five parts in two, two and a half times. It is the measurer's figure (2026-12-14), and it leaves each row the
-    /// most it has read on master since W48 and as much again, of itself, as that row has been seen to move by from
-    /// one run to another with nothing changed (2026-12-15, #465): a step 1.77 of LMDB's and 29 parts in 100, 2.28; a
-    /// reply as the app writes one 1.98 and 19, 2.36; a reply appended to 1.76 and 10, 1.94. The most of any row with
-    /// the widest movement of any other, 1.98 and 29, is 2.56, and is not left room for: no row has read so.
+    /// most it has read and as much again, of itself, as it has been seen to move by from one run to another with
+    /// nothing changed: by the four runs of this program at `4658e11` that took a reading, each on a runner
+    /// (2026-12-15, #465), a step 1.77 of LMDB's and 30 parts in 100, 2.29; a reply as the app writes one 1.98 and 14,
+    /// 2.25; a reply appended to 1.79 and 11, 1.99. The most of any row with the widest movement of any other is 2.56,
+    /// and is not left room for: no row has read so.
     const UNSYNCED_WITHIN: (u32, u32) = (5, 2);
 
     /// Which of the two claims of the step and the reply a reading is held to. Both are read by the one run, and a

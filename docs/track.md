@@ -159,7 +159,7 @@ durable and with nothing synced, is withdrawn (2026-12-14, the owner's decision;
 | `speed.durable-commit-faster` | Held by its record: 0.45 of LMDB's time alone, 0.38 from four processes | Nothing |
 | `speed.reads-no-slower` | **Held by its record** (2026-12-11, `records/speed.reads-no-slower.md`): on the runner at master `e33edcf`, R7 to R17 merged (run 48827772442, load 0.58 on 3 cores), at the median a point read in a snapshot 0.89 of LMDB's, a snapshot around each read 0.56, a count 0.02, a scan of 100,000 rows 0.94. On the runner after #256 they were 6.31, 22.8 and 3.35 times LMDB's, and at `4562723`, before R9 to R17, a point read was 1.5 times and a scan 1.77 (run 48825788202) | [The read path](#the-read-path), R1 to R18 |
 | `speed.step-and-reply-durable` | **Held by its record** (2026-12-15, `records/speed.step-and-reply-durable.md`): on the runner at master `4658e11` (run 49486406202, load 0.72 on 3 cores), at the median a step made durable 0.32 of LMDB's, a reply as the app writes one 0.17, a reply appended to 0.24 | Nothing |
-| `speed.step-and-reply-unsynced` | **Held by its record** (2026-12-15, `records/speed.step-and-reply-unsynced.md`), which is no more than two and a half times LMDB's, the measurer's figure: on the runner at master `4658e11` (run 49486447054, load 0.67 on 3 cores) a step 1.77 of LMDB's, the app's reply 1.78, a reply appended to 1.76. Two runs more at the same commit read a step at 1.37 and 1.42, the app's reply at 1.98 and 1.88, and a reply appended to at 1.62 and 1.60 (49486467596, 49501880928). So with nothing changed a step moves by up to 29 parts in 100 of itself between runners (1.37 to 1.77, four tenths of LMDB's time), the app's reply by 19 (1.66 to 1.98, over every run since W48) and a reply appended to by 10. The most each has read with its own movement on top is 2.28, 2.36 and 1.94, so the bound has room and is not brought down (#465). Pages written through the map and W26's second part, which would bring the three down further, are refused (the owner, 2026-12-15; [not-building.md](not-building.md)) | Nothing |
+| `speed.step-and-reply-unsynced` | **Held by its record** (2026-12-15, `records/speed.step-and-reply-unsynced.md`), which is no more than two and a half times LMDB's, the measurer's figure: on the runner at master `4658e11` (run 49486447054, load 0.67 on 3 cores) a step 1.77 of LMDB's, the app's reply 1.78, a reply appended to 1.76. Three runs more at the same commit read a step at 1.64, 1.37 and 1.42, the app's reply at 1.74, 1.98 and 1.88, and a reply appended to at 1.79, 1.62 and 1.60 (49486406202, the durable record's own, 49486467596 and 49501880928). So with nothing changed but the runner a step moves by 30 parts in 100 of itself, the app's reply by 14 and a reply appended to by 11. The most each has read with its own movement on top is 2.29, 2.25 and 1.99, so the bound has room and is not brought down (#465). Pages written through the map and W26's second part, which would bring the three down further, are refused (the owner, 2026-12-15; [not-building.md](not-building.md)) | Nothing |
 
 What is open and what is running are not kept here: `gh pr list` and the runs are the record of those. This file
 changes when a piece lands.
@@ -2033,9 +2033,15 @@ The owner refused both on 2026-12-15 ([not-building.md](not-building.md)), so th
 **Where two and a half is from.** It is my figure, not a reading's. The most any of the three rows has read on
 master since W48 is 1.93, a reply as the app writes one by the program's own run (`deb90a4c`, loaded). A row
 moves between runs with nothing changed by up to a quarter (a step, 1.41 to 1.75), for a reason not known. 1.93
-and a quarter is 2.4. A bound of twice, which I wrote first, would pass or fail by the run. (The runs of
-2026-12-15 read higher and further apart, 1.98 at the most and a step 29 parts in 100 apart. The bound stands on each
-row's own most and movement since: 2.36 at the most, as the row of the claim above says.)
+and a quarter is 2.4. A bound of twice, which I wrote first, would pass or fail by the run.
+
+**Corrected on 2026-12-15, the figure the same.** `deb90a4c` is from before W48, so its 1.93 was no reading since it.
+What the bound stands on is the claim's own program, by medians, at one commit, on the runners its record is read on:
+the four runs at `4658e11` that took a reading, whose most with its own movement on top is 2.29 (the claim's row,
+above). Left out are the readings on this Mac, which are of other builds or taken by turns. From `deb90a4c` on they
+reach lower by medians, a step at 1.33 there and the app's reply at 1.43 in `ab-xzn`, and none of their medians is
+higher than the runners' most; by whole blocks, which the claim is not read by, a step reached 1.93 in `ab-xov`. The
+runners' most of any row with the widest movement of any other is 2.56, past the bound, which is not left room for.
 
 **Set down: BLAKE3's chunks four at once.** The side's load is 962 to 1,164 s against LMDB's 122 to 160, and 45
 parts in 100 of it are the hash of long values. The function written over N words at a place
