@@ -454,3 +454,15 @@ fn the_holder_what_was_carried_and_the_waiters_are_a_word_each() {
     assert!(!lock.mark(Holder::Other), "nobody waits");
     assert_eq!(lock.waiting(), 0);
 }
+
+/// The committed number and its record's end are taken from a copy only if the copy is that commit's: one that names
+/// another is being written, or its writer died part-way, and nothing is said.
+#[test]
+fn where_the_newest_commit_ends_is_said_only_by_a_copy_that_is_of_it() {
+    let lock = laid_out();
+    lock.write_words(0, &words());
+    lock.store_committed(Seq::new(7, 9));
+    assert_eq!(lock.noted(), Some((Seq::new(7, 9), Place { segment: 3, at: 4096 })));
+    lock.store_committed(Seq::new(7, 10));
+    assert_eq!(lock.noted(), None, "the copy is of the commit before");
+}

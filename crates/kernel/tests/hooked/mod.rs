@@ -13,6 +13,8 @@ pub enum Call {
     Data,
     /// The segments were listed.
     Listed,
+    /// The processes attached were listed.
+    Others,
     /// A segment was opened, or found gone.
     Opened,
     /// A lock is to be asked for, and waited for or not.
@@ -78,7 +80,9 @@ impl System for Hooked<'_> {
     }
 
     fn others(&self) -> Result<Vec<u64>, Fault> {
-        self.process.others()
+        let others = self.process.others();
+        self.at(Call::Others);
+        others
     }
 
     fn forget(&mut self, other: u64) -> Result<(), Fault> {

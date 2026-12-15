@@ -111,3 +111,29 @@ fn what_was_opened_before_a_segment_found_gone_is_not_the_journal_s_head() {
         assert!(read >= last, "after {opens} opened, read to {read:?} of {last:?}");
     }
 }
+
+/// A reader's first begin makes its block of slots, and the next write lists the processes again to find it. Begun
+/// again in the block it has, however often, it has no writer list anything.
+#[test]
+fn a_reader_begun_again_has_no_writer_list_the_processes_again() {
+    let machine = Machine::new();
+    let mut reading = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    let listed = Cell::new(0);
+    let hooked = Hooked::new(machine.process(), |call| {
+        listed.set(listed.get() + u32::from(call == Call::Others));
+    });
+    let mut writer = Hold::join(hooked, WHICH, LEAST, 1).expect("it is joined");
+    let mut write = |n: u8| {
+        listed.set(0);
+        writer.transact(|db| db.put(b"t", b"a", &[n]).map(|_| ())).expect("it is committed");
+        listed.get()
+    };
+    write(0);
+    assert_eq!(write(1), 0, "nothing joined");
+    drop(reading.read().expect("it begins"));
+    assert!(write(2) > 0, "the reader's block is new");
+    for n in 3..9 {
+        drop(reading.read().expect("it begins"));
+        assert_eq!(write(n), 0, "the reader began again in the block it has");
+    }
+}

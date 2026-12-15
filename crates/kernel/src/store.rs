@@ -1276,6 +1276,16 @@ mod room {
         core::iter::repeat_n(byte, size).collect()
     }
 
+    /// A page forgotten gives its room on as one pushed out does.
+    #[test]
+    fn a_page_forgotten_gives_its_room_on() {
+        let mut kept = Kept::new(1);
+        kept.keep(1, page(1, 64));
+        assert_eq!(kept.rooms().kept(), (0, 0));
+        kept.forget(PageNumber::new(1).expect("it is a page"));
+        assert_eq!(kept.rooms().kept(), (1, 0));
+    }
+
     /// The room of a page let go of is the next page's only where nothing else holds the page and it is of the
     /// size asked for (W37): a page a write or a reader still has keeps its bytes, and so does one of another
     /// size.

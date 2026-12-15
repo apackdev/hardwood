@@ -1059,6 +1059,10 @@ fn a_structure_is_spared_of_a_page_laid_here_and_of_no_other() {
     read(&store, 2, said(&laid));
     assert!(store.structure_held(number(2), said(&laid)), "laid here, and summed as it was laid");
     assert_eq!(store.structures_spared(), 1);
+    // What is held of one page is held still when another beside it is laid.
+    store.hold_structure(number(1), said(&written));
+    store.laid(number(2), laid[..page::Header::BYTES].try_into().expect("a header"));
+    assert!(store.structure_held(number(1), said(&written)), "let go by what was laid beside it");
 }
 
 /// A page alone is written as a run of one, at the first place the file has no room for: the file grows for it by

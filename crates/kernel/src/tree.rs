@@ -199,23 +199,11 @@ impl From<&[u8]> for Sep {
     }
 }
 
+/// For the unit tests, which compare entries: the kernel compares bytes.
+#[cfg(test)]
 impl PartialEq for Sep {
     fn eq(&self, other: &Sep) -> bool {
         **self == **other
-    }
-}
-
-impl Eq for Sep {}
-
-impl PartialOrd for Sep {
-    fn partial_cmp(&self, other: &Sep) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Sep {
-    fn cmp(&self, other: &Sep) -> Ordering {
-        (**self).cmp(&**other)
     }
 }
 
