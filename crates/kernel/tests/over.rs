@@ -262,7 +262,11 @@ fn a_write_and_its_commit_go_over_the_entries_the_write_read_and_no_other() {
         }
         db.commit().expect("it is committed");
         let over = db.entries_gone_over() - before;
-        assert!(over <= 400, "{over} entries of branches gone over by a write of fifty leaves, fill {fill}");
+        // Each of the fifty read is gone over once at the least.
+        assert!(
+            (50..=400).contains(&over),
+            "{over} entries of branches gone over by a write of fifty leaves, fill {fill}"
+        );
     }
     holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![2; 100] } else { vec![n as u8; 100] }));
 }

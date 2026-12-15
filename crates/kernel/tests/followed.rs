@@ -698,6 +698,9 @@ fn a_follower_that_stops_at_its_own_commit_does_what_the_pages_after_say_and_ref
     assert_eq!(then(done), (Ok(()), 2, 11), "an extent out, one in, an entry out");
     // The end falls, and everything is within it: every extent as said is looked at, two free and one waiting.
     assert_eq!(then(Change { end: 9, ..Change::default() }), (Ok(()), 2, 3));
+    // What waits may end where the file does: the end falls to it, what was free past it having gone.
+    let (gone, fallen) = (Change { free_out: &[(8, 1)], ..at_ten }, Change { end: 7, ..Change::default() });
+    assert_eq!(followed_after(&first, &[gone, fallen], 3).0, Ok(()), "the end falls to the end of what waits");
     // An extent that comes and goes again over two pages is no change: whether it was free, looked at once.
     let (came, went) = (Change { free_in: &[(2, 1)], ..at_ten }, Change { free_out: &[(2, 1)], ..at_ten });
     assert_eq!(followed_after(&first, &[came, went], 3), (Ok(()), 3, 1));

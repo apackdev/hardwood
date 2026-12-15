@@ -214,6 +214,35 @@ const PASSES: usize = 5;
 /// from writing the same two pages again. By the old rule the last time still writes past, at leaves and at
 /// branches, and leaves what it wrote small: the waste came back at every touch.
 #[test]
+fn a_small_leaf_of_two_is_joined_to_the_other_and_the_tree_is_one_leaf() {
+    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+    let commit = |db: &mut Db<Sim>, write: &dyn Fn(&mut Db<Sim>)| {
+        db.begin().expect("no write is open");
+        write(db);
+        db.commit().expect("it is committed");
+    };
+    let mut count = 0u64;
+    while count == 0 || shape(&db).len() < 2 {
+        commit(&mut db, &|db| {
+            (count..count + 8).for_each(|n| _ = db.put(TREE, &n.to_be_bytes(), &value(n, 32)).expect("it is put"));
+        });
+        count += 8;
+    }
+    assert_eq!(shape(&db)[0].len(), 2, "two leaves under a root");
+    let first = u64::from(shape(&db)[0][0]);
+    // All of the first but two rows, and then of the second but two: what is left fits one leaf by far. The first is
+    // small as soon as it is, and the last of the tree is let be.
+    let read = db.neighbours_read();
+    commit(&mut db, &|db| (2..first).for_each(|n| _ = db.delete(TREE, &n.to_be_bytes()).expect("it is taken out")));
+    assert_eq!(db.neighbours_read(), read + 1, "the one beside it is read to be joined");
+    commit(&mut db, &|db| {
+        (first + 2..count).for_each(|n| _ = db.delete(TREE, &n.to_be_bytes()).expect("it is taken out"));
+    });
+    assert_eq!(shape(&db).len(), 1, "what two leaves under half full hold is one leaf: {:?}", shape(&db));
+    db.verify(hardwood_format::seq::Seq::NONE).expect("the tree is whole");
+}
+
+#[test]
 fn a_commit_of_one_key_writes_past_its_path_only_to_even_out_what_was_small() {
     let mut at_branches = 0;
     let mut at_leaves = 0;

@@ -1016,6 +1016,7 @@ mod tests {
                 seen[4] +=
                     usize::from(mark.run.iter().zip(&laid.run).any(|(one, other)| !Rc::ptr_eq(&one.page, &other.page)));
                 holds(&laid, &rows, size, &what);
+                assert!(laid.keys().iter().eq(rows.iter().map(|(key, _)| key)), "{what}: its keys");
                 let within = walks(&laid, &rows, &mut drawn, &what);
                 walked[usize::from(within > 0) + usize::from(within > 1) + usize::from(within == rows.len())] += 1;
                 // What its rows hash to moves with each change, whatever the row replaced was: in its cell, lying

@@ -2390,6 +2390,35 @@ mod tests {
         }
     }
 
+    /// What a range misses of the keys from one separator up to the next, told from asking of every key there is.
+    #[test]
+    fn a_range_misses_what_lies_between_two_separators_only_where_it_has_no_key_there() {
+        let keys: Vec<Vec<u8>> = (0..8u8).map(|n| vec![n]).collect();
+        let ends = || {
+            let bounds = [1u8, 3, 4, 6].into_iter().flat_map(|n| [Bound::Included(vec![n]), Bound::Excluded(vec![n])]);
+            bounds.chain([Bound::Unbounded])
+        };
+        for range in ends().flat_map(|from| ends().map(move |to| (from.clone(), to))) {
+            for (low, high) in [(0, Some(3)), (1, Some(4)), (3, Some(4)), (3, Some(6)), (4, None), (6, None), (7, None)]
+            {
+                let has = |key: &&Vec<u8>| {
+                    key[0] >= low && high.is_none_or(|high| key[0] < high) && RangeBounds::contains(&range, *key)
+                };
+                let has_one = keys.iter().any(|key| has(&key));
+                let missed = misses(&range, &[low], high.map(|high| [high]).as_ref().map(<[u8; 1]>::as_slice));
+                // It may go down into what has none, as where the range has no key at all, and never pass one by.
+                assert!(!(missed && has_one), "{range:?} has a key from {low} up to {high:?}");
+                let past = |bound: &Bound<Vec<u8>>, beyond: &dyn Fn(u8) -> bool| match bound {
+                    Bound::Included(end) | Bound::Excluded(end) => beyond(end[0]),
+                    Bound::Unbounded => false,
+                };
+                if past(&range.1, &|end| low > end) || past(&range.0, &|start| high.is_some_and(|high| high <= start)) {
+                    assert!(missed, "{range:?} ends before {low} or begins at {high:?} or after");
+                }
+            }
+        }
+    }
+
     /// A value too long for a record is read back once it is synced: one the file did not keep as it was written is
     /// refused, and nothing of it is linked.
     #[test]

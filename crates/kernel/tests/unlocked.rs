@@ -209,6 +209,16 @@ fn an_open_that_writes_nothing_reads_every_durable_commit_past_its_checkpoint_an
         for _ in 0..3 {
             assert_eq!(read_all(&mut unlocked), Ok(expected(rows)), "{rows} rows, checkpointed after {checkpointed:?}");
         }
+        // The commit it says it is of is the newest there is, and is the one its reads are of.
+        let seq = unlocked.seq();
+        let newest = Hold::open(machine.process(), WHICH, LEAST).expect("it opens").lock_file().committed();
+        assert_eq!(seq, newest, "{rows} rows, checkpointed after {checkpointed:?}");
+        assert_eq!(
+            unlocked.read(|db| db.seq(At::Writing)),
+            Ok(seq),
+            "{rows} rows, checkpointed after {checkpointed:?}"
+        );
+        assert!(format!("{unlocked:?}").contains("Unlocked"));
         assert_eq!(*asked.borrow(), BTreeMap::new(), "nothing that changes the directory or a file is asked for");
     }
 }
@@ -276,6 +286,52 @@ fn a_page_written_wrong_under_a_checkpoint_still_the_newest_is_damage_and_not_ex
     );
     assert_eq!(*asked.borrow(), BTreeMap::new());
     drop(hold);
+}
+
+/// Crafted: an open that stands on a checkpoint, and reads on past a newer one, which a writer that recovers then
+/// finds does not verify and passes over, standing on the open's: the open's is the newest again, and it reads on. Two
+/// checkpoints after, it expires.
+#[test]
+fn an_open_whose_checkpoint_a_recovery_goes_back_to_is_answered_by_it_again() {
+    let machine = Machine::new();
+    let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    let put = |hold: &mut Hold<_>, rows: std::ops::Range<u32>| {
+        for n in rows {
+            hold.transact(|db: &mut tree::Db<_>| db.put(b"t", &key(n), &n.to_le_bytes())).expect("it is committed");
+        }
+    };
+    put(&mut hold, 0..20);
+    hold.checkpoint().expect("it is taken").expect("of a commit");
+    put(&mut hold, 20..30);
+    let on = hold.checkpoint().expect("it is taken").expect("of a commit");
+    hold.sync().expect("it syncs");
+    let (mounted, asked) = Mounted::new(&machine);
+    let mut unlocked = Unlocked::open(mounted, WHICH, LEAST).expect("it opens");
+    assert_eq!(unlocked.on(), on);
+    let then = pages_of(&machine);
+    put(&mut hold, 30..40);
+    let newest = hold.checkpoint().expect("it is taken").expect("of a commit");
+    hold.sync().expect("it syncs");
+    assert_eq!(read_all(&mut unlocked), Ok(expected(30)), "its checkpoint is the one before the newest");
+    machine.kill(hold.system().me());
+    for (lock, of) in machine.held_by_the_dead() {
+        machine.let_go(lock, of);
+    }
+    std::mem::forget(hold);
+    let now = pages_of(&machine);
+    let since = (0..now.len()).filter(|at| then.get(*at) != Some(&now[*at])).map(|at| at as u64);
+    written_wrong(&machine, since);
+    let mut opener = Hold::open(machine.process(), WHICH, LEAST).expect("it recovers");
+    assert_eq!(opener.lock_file().checkpoints().0, on, "{newest:?} does not verify, and is passed over");
+    put(&mut opener, 40..41);
+    opener.sync().expect("it syncs");
+    assert_eq!(read_all(&mut unlocked), Ok(expected(30)), "its checkpoint is the newest again");
+    for n in 41..43 {
+        assert!(opener.checkpoint().expect("it is taken").is_some());
+        put(&mut opener, n..n + 1);
+    }
+    assert_eq!(read_all(&mut unlocked), Err(Error::Expired));
+    assert_eq!(*asked.borrow(), BTreeMap::new());
 }
 
 #[test]
