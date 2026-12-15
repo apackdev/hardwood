@@ -590,7 +590,7 @@ fn the_last_leaf_of_a_branch_before_the_last_is_joined_where_it_is_left_small() 
 }
 
 /// Two branches joined where the second ends the tree: the last leaf under it is the tree's last still, and is left
-/// as small as it was, neither read nor joined to the one before it.
+/// as small as it was, not joined to the one before it though the write changed it.
 #[test]
 fn the_last_leaf_of_the_tree_is_left_small_where_the_branch_over_it_is_joined() {
     let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
@@ -617,6 +617,8 @@ fn the_last_leaf_of_the_tree_is_left_small_where_the_branch_over_it_is_joined() 
     db.begin().expect("no write is open");
     let cut = (Bound::Included(row(kept)), Bound::Excluded(row(first)));
     assert_eq!(db.delete_range(TREE, &cut), Ok(first - kept));
+    // A row of the last leaf put over, so that the write has the leaf in memory: what it has not read it never joins.
+    assert_eq!(db.put(TREE, &row(rows - 1), &[0; 100]), Ok(true));
     db.commit().expect("it is committed");
     let joined = shape(&db);
     assert_eq!(joined.len(), 2, "one branch over them all: {joined:?}");
