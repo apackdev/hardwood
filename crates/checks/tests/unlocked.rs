@@ -16,6 +16,9 @@ use std::ops::Bound;
 use std::rc::Rc;
 
 use hardwood_checks::Drawn;
+use hardwood_format::PageNumber;
+use hardwood_format::hash::Blake3;
+use hardwood_format::leaf::Spill;
 use hardwood_format::seq::Seq;
 use hardwood_kernel::commit::{Error, Hold, Unlocked};
 use hardwood_kernel::journal::LEAST;
@@ -309,10 +312,75 @@ fn opened(machine: &Machine, left: &Left, asked: &Asked, whole: bool, came: &mut
     Ok(Open { unlocked, rows })
 }
 
+/// A tree built aside in another database, to be planted through an open.
+fn built() -> tree::Planted {
+    let mut db = tree::Db::create(hardwood_sim::Sim::new(), PAGE, WHICH).expect("it is made");
+    db.begin().expect("no write is open");
+    let mut load = db.load_inside(tree::Layout::default()).expect("a write is open");
+    db.load_row(&mut load, b"a", b"row").expect("it is loaded");
+    db.loaded(&mut load).expect("it is sealed").expect("it has a row")
+}
+
+/// Every kind of write tried through `open`, each of which is refused, of a commit it stands on or not: what would
+/// only change what it holds in memory, and what would ask the file for pages. The reads after it are held to the
+/// commit as those before it are, so one that was done in part would be seen.
+fn refuses(open: &mut Open) -> Result<(), String> {
+    let (planted, seq) = (built(), open.unlocked.seq());
+    let there = Spill { len: 5_000, page: PageNumber::new(2).expect("two"), hash: Blake3::of(b"it"), head: false };
+    let (long, all) = (vec![7; 2 << 20], (Bound::Unbounded, Bound::Unbounded));
+    let mut tried: Vec<(&str, Result<(), tree::Error>)> = Vec::new();
+    let mut begun = (Ok(()), Ok(()), Ok(()));
+    // Whether the read itself is answered or expired is the next read's to hold.
+    let _ = open.unlocked.read(|db| {
+        tried = vec![
+            ("a put of a key that is there", db.put(TREE, b"always", b"put over").map(|_| ())),
+            ("a put of a key that is not", db.put(TREE, b"more", b"short").map(|_| ())),
+            ("a put no record holds", db.put(TREE, b"more", &long).map(|_| ())),
+            ("a put that makes a tree", db.put(b"another", b"more", b"short").map(|_| ())),
+            ("an append", db.append(TREE, b"always", b"more").map(|_| ())),
+            ("an append no record holds", db.append(TREE, b"always", &long).map(|_| ())),
+            ("a delete", db.delete(TREE, b"always").map(|_| ())),
+            ("a delete of a key that is not there", db.delete(TREE, b"more").map(|_| ())),
+            ("a delete of every key", db.delete_range(TREE, &all).map(|_| ())),
+            ("a put of what is not as it is expected", db.insert_if_absent(TREE, b"always", b"new").map(|_| ())),
+            ("a key taken away if it is as expected", {
+                db.compare_and_put(TREE, b"always", Some(b"there"), None).map(|_| ())
+            }),
+            ("a value linked", db.link(TREE, b"more", there).map(|_| ())),
+            ("a tree planted", db.plant(b"another", &planted)),
+            ("an epoch said to end", db.ended(1, 1)),
+            ("a write said to maintain", db.maintains()),
+            ("a later commit's number", db.go_on_as(seq)),
+            ("a mark gone back to", db.rollback(1)),
+            ("a mark taken away", db.release(1)),
+            ("a tree made", db.create_tree(b"another", tree::Layout::default())),
+            ("a tree dropped", db.drop_tree(TREE).map(|_| ())),
+            ("a tree given another name", db.rename(TREE, b"another")),
+            ("a tree swapped with itself", db.swap(TREE, TREE)),
+            ("a tree built aside", db.load_inside(tree::Layout::default()).map(|_| ())),
+            ("a mark", db.savepoint().map(|_| ())),
+            ("a commit", db.commit().map(|_| ())),
+            ("what it holds given up", db.abort()),
+            ("a cursor moved", db.advance(b"who", None, seq)),
+        ];
+        begun = (db.begin(), db.begin_in_memory(seq), db.follow_root(seq, None).map(|_| ()));
+        // And what it is asked to let go of, which answers nothing.
+        db.abandon();
+        Ok(())
+    });
+    if let Some((what, answer)) = tried.iter().find(|(_, answer)| *answer != Err(tree::Error::NoWrite)) {
+        return Err(format!("{what} through it is answered {answer:?}"));
+    }
+    // It begins no write of the file, and no other in memory, and moves to no other commit.
+    let due = (Err(tree::Error::Reading), Err(tree::Error::WriteOpen), Err(tree::Error::WriteOpen));
+    if begun == due { Ok(()) } else { Err(format!("a write begun and a commit followed are answered {begun:?}")) }
+}
+
 /// Read `open`, with the writer going on in the middle where it is given, and hold the answer to what is due.
 fn read(open: &mut Open, left: &mut Left, came: &mut Came, between: impl FnOnce(&mut Left)) -> Result<(), String> {
     let on = open.unlocked.on();
     let stood = left.stands(on);
+    refuses(open)?;
     let (read, met) = read_all(open, || between(left));
     match (left.stands(on), read) {
         (true, Ok(rows)) if rows.iter().map(|(k, v)| (k, v)).eq(&open.rows) => {
@@ -415,17 +483,6 @@ fn run(seed: u64, came: &mut Came) -> Result<(), String> {
                     "seed {seed}: pages written wrong, on {on:?}, standing {stands}: {:?}",
                     read.map(|rows| rows.len())
                 ));
-            }
-        }
-    }
-    // A value too long for a journal record is staged in pages of the file: through an open it is refused by its own
-    // store, before the system is asked.
-    for open in &mut opens {
-        if left.stands(open.unlocked.on()) {
-            let long = vec![7; 2 << 20];
-            let staged = open.unlocked.read(|db| db.put(TREE, b"more", &long).map(|_| ()));
-            if staged != Err(Error::Tree(tree::Error::Reading)) {
-                return Err(format!("seed {seed}: a value staged through it is answered {staged:?}"));
             }
         }
     }

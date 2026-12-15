@@ -3242,6 +3242,7 @@ impl<S: System> Unlocked<S> {
             }
             newest = seq;
         }
+        tree.end_replay()?;
         Ok(Unlocked { system, database, segment, on, seq: newest, db: tree, journal, tail, folded, read_before: 0 })
     }
 
@@ -3258,7 +3259,9 @@ impl<S: System> Unlocked<S> {
     }
 
     /// Read: `read` is given the tree, to read at [`At::Writing`], and what it answers is answered once the
-    /// journal's checkpoints, read again, still have the one it stands on as the newest or the one before.
+    /// journal's checkpoints, read again, still have the one it stands on as the newest or the one before. The tree has
+    /// no write open, so whatever would change it is refused, in memory as in the file, and every read is of the
+    /// commit it opened on.
     ///
     /// # Errors
     ///

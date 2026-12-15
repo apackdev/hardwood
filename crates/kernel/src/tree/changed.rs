@@ -46,7 +46,7 @@ impl<F: File> Db<F> {
     pub fn names_changed_since(&mut self, at: At, names: &Range, since: Seq) -> Result<bool, Error> {
         self.record(|read| read.names(names.clone()));
         let commit = self.commit_at(at)?;
-        if let Some(write) = self.write.as_ref().filter(|_| at == At::Writing)
+        if let Some(write) = self.written().filter(|_| at == At::Writing)
             && write.trees.keys().any(|name| names.contains(name))
         {
             return Ok(true);
@@ -103,7 +103,7 @@ impl<F: File> Db<F> {
     ///
     /// [`Error::NoWrite`], and what reading where the epochs ended refuses.
     pub fn holds(&mut self, seq: Seq) -> Result<bool, Error> {
-        let write = self.write.as_ref().ok_or(Error::NoWrite)?.seq;
+        let write = self.written().ok_or(Error::NoWrite)?.seq;
         if seq == Seq::NONE || seq.epoch() == write.epoch() {
             return Ok(seq <= write);
         }
