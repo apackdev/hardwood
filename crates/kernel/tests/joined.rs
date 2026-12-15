@@ -613,6 +613,7 @@ fn the_last_leaf_of_the_tree_is_left_small_where_the_branch_over_it_is_joined() 
     let under_the_first = usize::from(levels[1][0]);
     let first: u64 = levels[0][..under_the_first].iter().map(|rows| u64::from(*rows)).sum();
     // The first branch is left two leaves, and is joined to the second.
+    let read = db.neighbours_read();
     let kept = u64::from(levels[0][0]) * 2;
     db.begin().expect("no write is open");
     let cut = (Bound::Included(row(kept)), Bound::Excluded(row(first)));
@@ -620,6 +621,7 @@ fn the_last_leaf_of_the_tree_is_left_small_where_the_branch_over_it_is_joined() 
     // A row of the last leaf put over, so that the write has the leaf in memory: what it has not read it never joins.
     assert_eq!(db.put(TREE, &row(rows - 1), &[0; 100]), Ok(true));
     db.commit().expect("it is committed");
+    assert_eq!(db.neighbours_read() - read, 0, "a leaf was read to be joined with the tree's last");
     let joined = shape(&db);
     assert_eq!(joined.len(), 2, "one branch over them all: {joined:?}");
     assert_eq!(joined[0].last(), Some(&last), "the tree's last leaf is as it was: {joined:?}");
