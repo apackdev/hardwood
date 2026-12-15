@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use hardwood_kernel::commit::{Hold, Unlocked};
 use hardwood_kernel::journal::LEAST;
+use hardwood_kernel::space::Space;
 use hardwood_kernel::system::{Fault, File, How, Lock, System};
 use hardwood_kernel::tree::At;
 use hardwood_sys::{Directory, Handle};
@@ -1173,15 +1174,20 @@ fn a_flush_is_as_counted(flush: usize, checkpointed: bool, flushed: Flushed) {
         // 20,000 to 40,000 bytes. Read: 159 to 183 asks for 87,915 to 146,043 bytes, and 1,341 to 1,347 for 409,954
         // to 455,954 where it folds; with checks 2,244 to 2,923 for 860,768 to 973,088, and 6,119 to 6,144 for
         // 1,792,214 to 1,834,614.
-        (false, false, false) => (160..=185, 92_000..=122_000),
-        (false, false, true) => (154..=190, 84_000..=152_000),
+        // W46: what undoes a flush's changes of the space is kept in room the space has from the flush before, where
+        // it was begun with none and grew by doubling. Read, not written before: three or four asks and some 6,000
+        // bytes fewer a flush, 159 to 180 asks for 81,771 to 139,899 bytes, and 1,338 to 1,342 for 403,810 to
+        // 449,810 where it folds; with checks 2,240 to 2,917 for 856,456 to 963,138, and 6,114 to 6,137 for
+        // 1,783,934 to 1,828,278.
+        (false, false, false) => (160..=185, 86_000..=116_000),
+        (false, false, true) => (154..=190, 78_000..=146_000),
         (false, true, false) => (2_195..=2_975, 850_000..=980_000),
         (false, true, true) => (2_195..=2_975, 848_000..=988_000),
         // W27: some 140 asks fewer where a flush folds, which was not written before it.
-        (true, false, false) => (1_335..=1_354, 415_000..=457_000),
-        (true, false, true) => (1_335..=1_359, 404_000..=462_000),
-        (true, true, false) => (6_097..=6_147, 1_785_000..=1_843_000),
-        (true, true, true) => (6_097..=6_172, 1_780_000..=1_847_000),
+        (true, false, false) => (1_335..=1_354, 402_000..=444_000),
+        (true, false, true) => (1_335..=1_359, 398_000..=456_000),
+        (true, true, false) => (6_097..=6_147, 1_778_000..=1_836_000),
+        (true, true, true) => (6_097..=6_172, 1_774_000..=1_841_000),
     };
     // A build with checks reads each leaf the write read to change once more from the file, to hold what the write
     // noted of it to what it names (W6): the write took the page out of what is kept (W37).
@@ -1257,4 +1263,50 @@ fn a_reply_flush_with_checkpoints_behind_it_makes_the_file_no_longer() {
         let (first, last) = (each[0].3.0, each[each.len() - 1].3.1);
         assert!((26..=27).contains(&(last - first)), "every {every}: {} pages longer: {each:#?}", last - first);
     }
+}
+
+/// What undoes a write's changes of the space is kept, from a mark, in room the space has from the mark before
+/// (W46). Two hundred gives beside free extents are eight hundred changes to undo: a list that was begun with no
+/// room at each mark and grew by doubling to some forty thousand bytes, every commit. After the first mark, kept or
+/// gone back from, a mark asks for no room for it: the most asked for at once is a node of the ordered maps.
+#[test]
+fn what_undoes_a_write_s_changes_of_the_space_is_kept_in_room_the_space_has() {
+    let mut space = Space::new();
+    for at in 0..2_000 {
+        space.give((at * 4, 2));
+    }
+    let mut most = [0; 4];
+    for (round, most) in most.iter_mut().enumerate() {
+        most_asked_at_once();
+        space.mark();
+        for at in 0..200 {
+            space.give(((round as u64 * 200 + at) * 4 + 2, 1));
+        }
+        // The second mark is gone back from, and the others kept.
+        if round == 1 {
+            space.back()
+        } else {
+            space.keep()
+        }
+        *most = most_asked_at_once();
+    }
+    space.assert_whole();
+    assert!(most[0] >= 800 * 32, "the first mark asks for room for its eight hundred changes: {most:?}");
+    assert!(most[1..].iter().all(|most| *most < 1024), "the most asked for at once under each mark: {most:?}");
+    // Room for more than four thousand changes is one long write's, and is not held by the writes after it: the
+    // mark after such a write asks for its room as the first did.
+    space.mark();
+    for at in 800..2_000 {
+        space.give((at * 4 + 2, 1));
+    }
+    space.keep();
+    most_asked_at_once();
+    space.mark();
+    for at in 0..200 {
+        space.give((at * 4 + 3, 1));
+    }
+    space.keep();
+    let after = most_asked_at_once();
+    assert!(after >= 800 * 32, "the mark after a long write asks for room of its own: {after}");
+    space.assert_whole();
 }
