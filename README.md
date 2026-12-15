@@ -36,12 +36,29 @@ where it stands and what closes each stage, and [docs/claims.md](docs/claims.md)
   database whole.
 - **A long read can be refused.** A read that outlives its lease can fail with `Error::Expired`, to be begun again,
   where LMDB's goes on and the file grows.
-- **Some writes are slower.** Where nothing is synced a write takes longer than LMDB's
-  ([docs/track.md](docs/track.md) has the readings), and so does a bulk load, by more
+- **Puts are slower where nothing is synced.** They take longer than LMDB's
+  ([docs/track.md](docs/track.md) has the readings), and filling a tree with many of them takes several times as long
   ([#464](https://github.com/spankyed/hardwood/issues/464)). The checksums, the journal and the content hash are
-  much of it.
+  much of it. To fill a tree, load it instead, as below.
 - **The first open after a crash recovers.** It checks the newest checkpoint and replays the journal after it, where
   LMDB has nothing to do.
+
+**To fill a tree, load it and do not put it.** For an import, a restore or an index built again, sort the rows by key
+and give them to `Db::load`. It builds the tree aside and one small commit puts it in place:
+
+```rust
+let mut rows = db.load();
+for (key, value) in sorted {
+    rows.put(key, value)?;
+}
+let rows = rows.seal()?;
+let (_, commit) = db.write(|tx| tx.plant(b"notes", &rows))?;
+db.wait_durable(commit.seq)?;
+```
+
+Each page is written once and none of the rows goes through the journal, so it is much the faster way, and other
+processes can write meanwhile. The keys are in order, and the tree is a new one: to replace a tree, drop it in the
+write that plants. Rows that join a tree already there are put.
 
 There is one writer at a time, as in LMDB. A checkpoint gives long runs of free space back to the system, which LMDB
 never does, but pages are not yet moved together to free more. And LMDB has years of use behind it, where this has
