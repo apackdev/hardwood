@@ -220,3 +220,24 @@ fn a_lease_or_a_claim_that_only_touches_an_extent_changes_nothing_of_it() {
     space.assert_whole();
     assert_eq!(free(&space), (vec![(2, 3), (8, 3)], vec![(2, 3), (8, 3)]));
 }
+
+/// What a follower is told came to be free is held out where it is leased, and only there: a lease of one page, one of
+/// several, and one that ends where it begins, which is of none of it.
+#[test]
+fn what_comes_to_be_free_to_a_follower_is_held_out_where_it_is_leased_and_nowhere_else() {
+    for (leases, given) in [
+        (vec![(13, 1)], vec![(10, 3), (14, 6)]),
+        (vec![(12, 3)], vec![(10, 2), (15, 5)]),
+        (vec![(7, 3)], vec![(10, 10)]),
+        (vec![(20, 2)], vec![(10, 10)]),
+        (vec![(8, 4), (18, 5)], vec![(12, 6)]),
+    ] {
+        let mut writer = Space::new();
+        writer.give((10, 10));
+        let mut follower = Space::new();
+        follower.hold_out(&leases);
+        follower.follow(writer.changed());
+        follower.assert_whole();
+        assert_eq!(free(&follower), (given, vec![(10, 10)]), "with {leases:?} leased");
+    }
+}
