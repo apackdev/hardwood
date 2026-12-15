@@ -281,15 +281,16 @@ pub struct Kept {
     rooms: Rc<Rooms>,
 }
 
-/// How many rooms of each kind are kept to be used again: 4 MiB of each, of pages of 4 KiB.
-pub const ROOMS: usize = 1024;
+/// How many bytes of rooms of each kind are kept to be used again, whatever a page's size: 1,024 rooms of pages of
+/// 4 KiB, 64 of pages of 64 KiB.
+pub const ROOM_BYTES: usize = 4 << 20;
 
 /// Rooms of a page's size that nothing holds, kept to be a page's again (W48).
 ///
 /// A page read is copied into a room, and a write holds the room of each leaf it read to change until it ends. A
 /// commit lays each page it writes out in a room, and holds it until the page is written. Given back to the
 /// allocator, each is asked for again by the next write, and a write of five hundred leaves asks for a thousand.
-/// Up to [`ROOMS`] of each kind are kept here when they are let go of, and are the next write's: the first write
+/// Up to [`ROOM_BYTES`] of each kind are kept here when they are let go of, and are the next write's: the first write
 /// asks for what it uses, and the writes after it for none while they use no more.
 ///
 /// What a room holds is no page: it is written over whole before anything reads it, and a build that checks
@@ -318,11 +319,11 @@ impl Rooms {
         }
     }
 
-    /// Give back the room of a page read: kept if nothing else holds it and fewer than [`ROOMS`] are, and the
-    /// allocator's again if not.
+    /// Give back the room of a page read: kept if nothing else holds it and one more is no more than
+    /// [`ROOM_BYTES`] of them, and the allocator's again if not. Room for nothing is no page's.
     pub fn give(&self, room: Rc<[u8]>) {
         let mut read = self.read.borrow_mut();
-        if Rc::strong_count(&room) != 1 || read.len() >= ROOMS {
+        if Rc::strong_count(&room) != 1 || room.is_empty() || read.len() >= ROOM_BYTES / room.len() {
             return;
         }
         // Nothing is to be read of what was not copied: where a build checks itself, what was there is no longer
@@ -343,12 +344,12 @@ impl Rooms {
         self.laid.borrow_mut().pop().unwrap_or_default()
     }
 
-    /// Give back the room a page of `size` bytes was laid out in: kept, emptied, if it is a page's room and fewer
-    /// than [`ROOMS`] are, and the allocator's again if not. A run of a value's pages laid out as one is no page's
-    /// room, and is not kept to be one.
+    /// Give back the room a page of `size` bytes was laid out in: kept, emptied, if it is a page's room and one
+    /// more is no more than [`ROOM_BYTES`] of them, and the allocator's again if not. A run of a value's pages laid
+    /// out as one is no page's room, and is not kept to be one.
     pub fn give_laid(&self, mut room: Vec<u8>, size: usize) {
         let mut laid = self.laid.borrow_mut();
-        if room.capacity() == size && laid.len() < ROOMS {
+        if size > 0 && room.capacity() == size && laid.len() < ROOM_BYTES / size {
             room.clear();
             laid.push(room);
         }

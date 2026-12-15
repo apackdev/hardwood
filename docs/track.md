@@ -1882,8 +1882,10 @@ of a row) and would not gain by it.
 and W47: filling a room asked for is 2.0 to 3.6 parts in 100 of the three rows by samples, giving rooms back 3.2
 to 4.6, and the allocator's own slow path is under both. A write read each leaf it changed into room asked for
 and gave it back when it ended; a commit laid each page it wrote out in room asked for and gave it back once
-written. One room was kept (W37), that of a page pushed out, for the page read next. Now up to 1,024 of each kind
-are kept and are the next write's (`store::Rooms`).
+written. One room was kept (W37), that of a page pushed out, for the page read next. Now up to 4 MiB of each kind
+are kept, 1,024 rooms of pages of 4 KiB, and are the next write's (`store::Rooms`). The bound is in bytes since
+the review of #460: a count of rooms kept sixteen times as much of pages of 64 KiB, 128 MiB by a database doing
+nothing.
 
 | | Written | Read |
 | --- | --- | --- |
