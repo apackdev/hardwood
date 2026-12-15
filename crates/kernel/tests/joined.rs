@@ -559,25 +559,32 @@ fn what_joins_made_of_the_second_of_two_is_not_weighed() {
 }
 
 /// The last leaf of a branch that is not the tree's last is joined as any other is when it is left small: only the end
-/// of the tree is left as it is.
+/// of the tree is left as it is. Its rows are taken out as a range, which holds the branches above it entry by entry,
+/// and one at a time, which holds them as their pages.
 #[test]
 fn the_last_leaf_of_a_branch_before_the_last_is_joined_where_it_is_left_small() {
-    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
-    db.begin().expect("no write is open");
     let row = |n: u64| n.to_be_bytes().repeat(2);
-    (0..20_000).for_each(|n| _ = db.put(TREE, &row(n), &[n as u8; 100]).expect("a write is open"));
-    db.commit().expect("it is committed");
-    let levels = shape(&db);
-    assert_eq!(levels.len(), 3, "{levels:?}");
-    // The rows before the last leaf of the first branch, and those up to its end.
-    let leaves = usize::from(levels[1][0]);
-    let first: u64 = levels[0][..leaves - 1].iter().map(|rows| u64::from(*rows)).sum();
-    let past = first + u64::from(levels[0][leaves - 1]);
-    let small = small_pages(&db);
-    db.begin().expect("no write is open");
-    let all_but_one = (Bound::Included(row(first + 1)), Bound::Excluded(row(past)));
-    assert_eq!(db.delete_range(TREE, &all_but_one), Ok(past - first - 1));
-    db.commit().expect("it is committed");
-    assert_eq!(small_pages(&db), small, "a leaf of one row is left as it was");
-    assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(20_000 - (past - first - 1)));
+    for as_a_range in [true, false] {
+        let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+        db.begin().expect("no write is open");
+        (0..20_000).for_each(|n| _ = db.put(TREE, &row(n), &[n as u8; 100]).expect("a write is open"));
+        db.commit().expect("it is committed");
+        let levels = shape(&db);
+        assert_eq!(levels.len(), 3, "{levels:?}");
+        // The rows before the last leaf of the first branch, and those up to its end.
+        let leaves = usize::from(levels[1][0]);
+        let first: u64 = levels[0][..leaves - 1].iter().map(|rows| u64::from(*rows)).sum();
+        let past = first + u64::from(levels[0][leaves - 1]);
+        let small = small_pages(&db);
+        db.begin().expect("no write is open");
+        if as_a_range {
+            let all_but_one = (Bound::Included(row(first + 1)), Bound::Excluded(row(past)));
+            assert_eq!(db.delete_range(TREE, &all_but_one), Ok(past - first - 1));
+        } else {
+            (first + 1..past).for_each(|n| _ = db.delete(TREE, &row(n)).expect("a write is open"));
+        }
+        db.commit().expect("it is committed");
+        assert_eq!(small_pages(&db), small, "a leaf of one row is left as it was, as a range: {as_a_range}");
+        assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(20_001 + first - past));
+    }
 }
