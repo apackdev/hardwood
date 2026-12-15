@@ -473,7 +473,8 @@ mod tests {
     #[test]
     fn a_holder_that_changes_the_length_before_it_marks_and_dies_is_taken_for_nobody() {
         let protocol = Protocol { marks_before_it_changes_the_length: false, ..Protocol::DESIGN };
-        let report = safety(&Room { protocol, ..RUN }).run();
+        // No refusal and no unwound take, so that a death is what lets the holder's lock go.
+        let report = safety(&Room { protocol, refusals: 0, unwinds: 0, ..RUN }).run();
         let Finding::Broken { property, trace } = &report.finding else { panic!("{report}") };
         eprintln!(
             "room: broken changing before the mark, {property}, in {} steps\n{}",
@@ -481,6 +482,7 @@ mod tests {
             trace.steps.iter().map(|(action, _)| format!("{action:?}")).collect::<Vec<_>>().join(", ")
         );
     }
+
     /// A taker that goes on knowing the length it had where a change was refused grows from it, the system having gone
     /// part of the way.
     #[test]
