@@ -193,6 +193,9 @@ impl system::File for Handle {
         if !within && let Some(past) = Fault::past_the_end(at, bytes.len(), self.len()) {
             return Err(past);
         }
+        if cfg!(unix) && self.map.is_some() && within && bytes.len() % 4096 == 0 && at % 4096 == 0 {
+            return self.write_parts(at, &[bytes]);
+        }
         os::write_at(&self.file, bytes, at).map_err(|error| fault(&error))
     }
 
@@ -203,6 +206,25 @@ impl system::File for Handle {
         let within = at.checked_add(len as u64).is_some_and(|end| end <= self.known.load(Ordering::Acquire));
         if !within && let Some(past) = Fault::past_the_end(at, len, self.len()) {
             return Err(past);
+        }
+        // TRIAL, never to merge: the write goes out to the ends of the memory pages it lies in, what lies beside it
+        // written again as it is read. Nothing here knows what is leased.
+        const MEMORY: u64 = 16384;
+        let known = self.known.load(Ordering::Acquire);
+        let (from, to) = (at / MEMORY * MEMORY, (at + len as u64).div_ceil(MEMORY) * MEMORY);
+        if within && self.map.is_some() && to <= known && (from < at || to > at + len as u64) && parts.len() < 1000 {
+            let mut head = vec![0_u8; (at - from) as usize];
+            let mut tail = vec![0_u8; (to - at - len as u64) as usize];
+            if (head.is_empty() || self.mapped(from, &mut head) == Some(Ok(())))
+                && (tail.is_empty() || self.mapped(at + len as u64, &mut tail) == Some(Ok(())))
+            {
+                let mut all: Vec<&[u8]> = Vec::with_capacity(parts.len() + 2);
+                all.push(&head);
+                all.extend_from_slice(parts);
+                all.push(&tail);
+                all.retain(|part| !part.is_empty());
+                return os::write_parts_at(&self.file, &all, from).map(|_| ()).map_err(|error| fault(&error));
+            }
         }
         os::write_parts_at(&self.file, parts, at).map(|_| ()).map_err(|error| fault(&error))
     }
