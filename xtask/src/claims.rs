@@ -557,9 +557,34 @@ const CLAIMS: &[Claim] = &[
         "A small durable commit, alone and from four processes, is faster than LMDB's baseline.",
         &[by(5, Record)],
     ),
+    Claim {
+        id: "speed.step-and-reply",
+        says: "The step and the streamed reply, as their exemplars, are faster than LMDB's baselines for them.",
+        needs: &[by(5, Record)],
+        standing: Standing::Withdrawn(
+            "With nothing synced they are not faster, and by the design will not be. Read beside LMDB on \
+             2026-12-14, a step took 1.4 to 1.75 of LMDB's time by the run, a reply as the app writes one 1.7 to 1.9 \
+             and a reply appended to 1.65 to 1.75. It is not the calls that write: LMDB's own were counted on the \
+             same rows and are more than the door's, 31.5 a step's commit against 25.6, at two and a half times the \
+             bytes. It is what the door does to a page and LMDB does not: every page summed where it is written and \
+             where it is first read, a page copied out of a map that cannot be written through, a record of the \
+             journal and its chain at every commit, and the content hash of every row put. Those are what the \
+             claims of the store rest on, and are not given up for this one. Made durable, where that work is what \
+             makes a commit cheap, the same rows are faster. The owner's decision, 2026-12-14. Claimed instead: \
+             `speed.step-and-reply-durable` and `speed.step-and-reply-unsynced`.",
+        ),
+        only: None,
+    },
     claim(
-        "speed.step-and-reply",
-        "The step and the streamed reply, as their exemplars, are faster than LMDB's baselines for them.",
+        "speed.step-and-reply-durable",
+        "The step and the streamed reply, as their exemplars and each made durable, are faster than LMDB's baselines \
+         for them.",
+        &[by(5, Record)],
+    ),
+    claim(
+        "speed.step-and-reply-unsynced",
+        "The step and the streamed reply, as their exemplars and with nothing synced, take no more than twice LMDB's \
+         baselines for them.",
         &[by(5, Record)],
     ),
     // What each operation may cost: counted, at the system and by the kernel's own counts, and never timed. A reading

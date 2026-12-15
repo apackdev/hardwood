@@ -11,16 +11,19 @@ Stages 0 and 1 have passed their gates. Stages 2, 3 and 4 hold every claim they 
 and `gate 4` pass, but none is passed yet: `working_on` is still 2, since the only whole run the mutants stand on is the
 one of 2026-12-02 at d9fdd34, from before most of what stage 4 wrote. Each is passed by the change that raises
 `working_on` past it and names a whole run, started by hand, at a commit after #180, the nightly in 48 shards. Stage 5
-is being built meanwhile, and its gate still needs 3 claims held (`cargo xtask gate 5`): two speed records, that
-reads are no slower than LMDB's baselines and that a step with its streamed reply is faster (`speed.reads-no-slower`,
-`speed.step-and-reply`); and `tree.matches-lmdb` held on Windows, which links no LMDB, as on the other two. A durable
+is being built meanwhile, and `cargo xtask gate 5` lists what its gate still needs. Of speed that is two records, of
+the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
+take no more than twice them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The claim they
+replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with nothing
+synced the door does to every page what LMDB does to none, and that is not given up. That reads are no slower is held
+(`speed.reads-no-slower`). A durable
 commit is faster (`speed.durable-commit-faster`, read with LMDB beside it on a hosted runner: 0.45 of LMDB's time alone
 and 0.38 from four processes). Reads are not yet: read beside LMDB, a point read was 16 times LMDB's time inside one
 snapshot and some 80 times with a snapshot begun around it, and a scan of 100,000 rows 4 times; a count held. With
 CRC32C by tables (#251) a point read was 8.6 times LMDB's, read by hand, and with a page summed by the processor's
 instruction (#256) the runner read it at 6.31 times (run 48259124922: 22.8 times with a snapshot begun around it, a
-scan 3.35 times, a count held). A step with its streamed reply is not yet
-either: read beside LMDB at a fifth of the file's scale with the record said once a key (#252) and the space said as a
+scan 3.35 times, a count held). A step with its streamed reply was far from
+either figure when first read: beside LMDB at a fifth of the file's scale with the record said once a key (#252) and the space said as a
 chain (#253), a step was 15 times LMDB's time with nothing synced and 1.10 made durable, and a reply 1.40 to 14.6
 times. Its reading holds the data files too, since a door faster than LMDB that grows its file without bound is not the
 store claimed: the door's no longer than LMDB's and a quarter, after the load and after the steps, and the steps

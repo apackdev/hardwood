@@ -21,6 +21,8 @@ Every choice below is held to these eight rules. Each one names the class of bug
 7. **Every ordering, not a likely one.** Crash states, process deaths and schedules are enumerated where that is feasible and seeded where it isn't. A failure names its seed.
 8. **A dead process leaves nothing behind.** Every cross-process lock is one the kernel releases on death. No state needs a human to acknowledge it.
 
+**What the rules cost, and where.** Beside LMDB as elmdb v2 uses it, the kernel is claimed faster where a commit is made durable, no slower where it reads, and within twice LMDB's time where a write syncs nothing (`speed.durable-commit-faster`, `speed.reads-no-slower`, `speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). With nothing synced LMDB does nothing to a page but write it. The kernel sums each page where it writes it and where it first reads it, reads it by a copy out of a map it cannot write through, writes the journal's record and its chain at every commit, and hashes each row put. That is rules 3 and 5 and the checks under them, none of it an option, and it is why the claim that an unsynced step is faster than LMDB's was withdrawn (2026-12-14; the ledger has the readings).
+
 ## The kernel: file, pages and trees
 
 A database is one data file of fixed-size pages, a journal beside it, and a lock file for coordination. All mutable data lives in one kind of tree.

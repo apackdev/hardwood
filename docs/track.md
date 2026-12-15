@@ -142,20 +142,24 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 
 ## Where it stands
 
-2026-12-09.
+2026-12-14.
 
 **Gates.** Stages 0 and 1 are passed. Stages 2, 3 and 4 hold every claim and are not passed: `working_on` is 2
-until a whole nightly run started by hand is named. Stage 5 still needs two claims of speed and
-`tree.matches-lmdb` on Windows, and from this change four more, of cost
-([The bounds](#the-bounds)). `cargo xtask gate 5` lists them.
+until a whole nightly run started by hand is named. Stage 5 still needs seven, which `cargo xtask gate 5` lists:
+the two records of speed below; `open.writes-nothing`; and four of cost ([The bounds](#the-bounds)),
+`cost.write-begins-without-a-measure`, `cost.read-in-its-pages`, `cost.leaf-read-by-parts` and
+`cost.keys-in-one-descent`.
 
-**The three claims of speed.**
+**The claims of speed.** `speed.step-and-reply`, that the step and the reply are faster than LMDB's both made
+durable and with nothing synced, is withdrawn (2026-12-14, the owner's decision; the ledger has why, and
+[LMDB's own calls counted](#the-write-path) the reading under it). Two claims are in its place.
 
 | Claim | Stands | What is between it and held |
 | --- | --- | --- |
 | `speed.durable-commit-faster` | Held by its record: 0.45 of LMDB's time alone, 0.38 from four processes | Nothing |
 | `speed.reads-no-slower` | **Held by its record** (2026-12-11, `records/speed.reads-no-slower.md`): on the runner at master `e33edcf`, R7 to R17 merged (run 48827772442, load 0.58 on 3 cores), at the median a point read in a snapshot 0.89 of LMDB's, a snapshot around each read 0.56, a count 0.02, a scan of 100,000 rows 0.94. On the runner after #256 they were 6.31, 22.8 and 3.35 times LMDB's, and at `4562723`, before R9 to R17, a point read was 1.5 times and a scan 1.77 (run 48825788202) | [The read path](#the-read-path), R1 to R18 |
-| `speed.step-and-reply` | Not held. Read on an M1 Pro at master `dc948ec` (2026-12-13, one reading, the machine at a load of 7 to 11 of 10 cores): with nothing synced a step is 1.92 of LMDB's, a reply as the app writes one 2.84 and a reply appended to 2.80; made durable they are 0.61, 0.55 and 0.73. Read again there with W41 and W42 over master (`deb90a4c`, 2026-12-14, one reading, a load of 6 to 9): 1.33, 1.93 and 1.62 with nothing synced; 0.60, 0.55 and 0.46 made durable. Read at W46 another way, three sides by turns with LMDB one of them (2026-12-14, a load of 5; W48's entry has the table): 1.41, 1.43 to 1.91 and 1.69 to 1.74 with nothing synced. The two ways are not set beside each other: within one run each piece since W42 read faster than the one before | [The write path](#the-write-path): [where a step's time goes](#where-a-steps-time-goes-at-w31), and the pieces it names. It is the tightest of the three: [The step's budget](#the-steps-budget) |
+| `speed.step-and-reply-durable` | Not yet taken as a record. By the last reading of the gate's rows (`deb90a4c`, 2026-12-14, this Mac, one reading): a step 0.60 of LMDB's, a reply as the app writes one 0.55, a reply appended to 0.46 | Its record, taken where the machine is the run's own |
+| `speed.step-and-reply-unsynced` | Not yet taken as a record: no more than twice LMDB's. By the same reading: 1.33, 1.93 and 1.62. Three sides by turns with LMDB one of them have read a step at 1.4 to 1.75 by the run, the app's reply at 1.7 to 1.9 and a reply appended to at 1.65 to 1.75 (2026-12-14, five runs) | Its record. The app's reply is the row nearest the bound. What would bring the three down further is behind W26's second part, the owner's: [the write path](#the-write-path) |
 
 What is open and what is running are not kept here: `gh pr list` and the runs are the record of those. This file
 changes when a piece lands.
@@ -925,6 +929,10 @@ runs; LMDB's were readings. That is the correction, and the reading below is wha
 **What it does to the checkpoint.** design.md ("A commit's pages are taken in runs") has a checkpoint sync
 every page written since the one before, and that sync's cost turns on where the pages lie far more than on
 how many they are. Steps scattered over the file are paid for there as well as in calls.
+
+**The reading was taken on 2026-12-14** ("LMDB's own calls counted", below in this section's later entries):
+LMDB pays 31.5 calls a step's commit to the door's 25.6, so the calls are not what stands between the two, and
+the ways below are for hardwood's own sake. What was asked for, as written then:
 
 **The reading, before anything is decided.** At W3's head, with timers placed: the time a step spends in calls
 that write pages, and the time of the checkpoint that follows a thousand steps, on a database brought to its
@@ -1930,6 +1938,103 @@ block at a time, 127 ns for 64 bytes and 27.7 us for a reply's 18,800, which is 
 machine. No row of the table times a load. The piece that would move it is the hash of a long value taken four
 chunks at a time, as the hash is made to be; the rows' hashes are of a few blocks each (3.5 to 5.5 parts in 100
 of a row) and would not gain by it.
+
+**LMDB's own calls counted, and where the door's time is instead (2026-12-14, by the measurer).** W3a left a
+reading to be taken before anything was decided of where a commit's pages lie: the calls that write pages a
+commit, LMDB's beside the door's. "If LMDB pays what hardwood pays, the calls are not what stands between the
+two." It pays more.
+
+| A commit, over the timed rows | LMDB: calls | LMDB: 4 KiB of pages | The door: calls | The door: pages |
+| --- | --- | --- | --- | --- |
+| A step | 31.5 (18.1 in the first tenth, 36.5 in the last) | 136.1, which is 34 of its pages of 16 KiB | 25.6 | 53.3 |
+| A reply as the app writes one | 77.4 | 333.8 | 79.1 | 128.1 |
+| A reply appended to | 1,151.6 | 5,132.7 | 653.0 | 2,305 |
+
+LMDB's are counted by a library put between it and the system's `pwrite` and `pwritev`
+(`DYLD_INSERT_LIBRARIES`; run `ab-xx`, two LMDB sides, one counted), a commit being a write of its meta page.
+The counting side read 0.997 of the other's time on a step, 0.997 and 1.005 on the replies: the count costs
+nothing. Its pages lie 1.08 to a call on a step: what is free in its file is single pages too, as W3a said it
+would be.
+
+So the calls are not owed to the claim. Short-lived pages kept apart (W3a's first way) would be for the door's
+own sake, and by the door's count would not show on these rows, where a step's commit is still in 26 calls
+because the load left extents of some length. A map to write through would buy nothing LMDB has: it pays the
+calls, at two and a half times the bytes.
+
+**Where the door's time is.** A step is the door's 445 to 465 us against LMDB's 307. By the two figures
+measured above the system's part of LMDB's step is about 168 us (31.5 calls and 136 pages) and of the door's
+111 us: what is left is about 140 us of LMDB's own work and about 340 of the door's. W46's profile, read by
+who asks and not by function:
+
+| Parts in 100 of the row | A step | The app's reply | A reply appended to |
+| --- | --- | --- | --- |
+| The commit | 63.2 | 62.0 | 48.1 |
+| Puts inside the write | 18.2 | 12.5 | 22.6 |
+| Gets inside the write | 10.4 | 17.1 | 23.0 |
+| Of the gets: whole pages read (`read::believed`, `Store::page`) | 5.9 | 8.6 | 10.2 |
+| Of those: the copy out of the map; the sum; the room | 2.2; 1.6; 0.5 | 3.9; 2.2; 1.7 | 4.4; 2.5; 2.5 |
+| Of the gets: the search of branches and of the leaf (`Over::under`, `Buffer::find`, `cells::past`) | 1.4 | 4.8 | 8.1 |
+
+By function nothing is large but the calls that write: `pwrite` and `pwritev` 24.0, 20.2 and 11.3; the hash's
+compression 5.5, 3.5, 3.9; copies 5.4, 5.9, 7.9; the page sum 4.9, 4.1, 4.9; the copy out of the map 3.6, 4.1,
+4.5; the allocator about 8 on a step (before W48).
+
+**A trial not kept: a write's tree reads a leaf by parts** (`scratch/trial-parts-in-a-write`, its first commit).
+Only a reader whose slot holds its commit reads a leaf by parts (R13), and `by_parts.rs` holds the hold's own
+tree to whole pages. A write holds the writer lock, so nothing it reads of the commit before it is given out
+again while it reads. Written before: I did not know how many of a write's whole-page reads are of a leaf held
+to its structure under its present checksum, guessed half, and wrote a step 1.5 to 4 in 100 faster, the app's
+reply 2 to 5, a reply appended to 3 to 6.
+
+| Against master, `ab-xop` | Pair by pair | By whole blocks | Instructions | Cycles |
+| --- | --- | --- | --- | --- |
+| A step | 0.9992 give or take 0.0036 | 1.5 slower | the same | 0.1 more |
+| A reply as the app writes one | 1.0169 give or take 0.0052 | 0.8 faster | 0.2 more | the same |
+| A reply appended to | 0.9878 give or take 0.0028 | 0.4 faster | 0.2 more | 1.0 fewer |
+
+Nothing, where I wrote 1.5 to 6. Why: the trace's write gets a row and then puts it, so the leaf a get reads
+next was written by a commit since it was last read. A page the store laid is held to its structure without a
+walk (W26) and believed of nothing else until it is summed from the file, so its first read is whole, and a
+write's gets are first reads. What a write's gets pay for whole pages is behind W26's second part.
+
+**A trial of what is the owner's: a page the store laid believed as written** (the same branch's second commit,
+never to merge; plan.md keeps W26's second part for the owner, and this puts a figure beside it). A page laid is
+believed as its writer left it: not summed at its first read, held to its structure, and so read by parts by a
+get, the trial before it still on. Written before: a step 3 to 6 in 100 faster, the app's reply 4 to 8, a reply
+appended to 5 to 9; instructions 2 to 5 fewer.
+
+| Against master, `ab-xoq` | Pair by pair | By whole blocks | Instructions | Cycles |
+| --- | --- | --- | --- | --- |
+| A step | 0.9854 give or take 0.0037 | 1.7 faster | 1.4 fewer | 1.2 fewer |
+| A reply as the app writes one | 0.9774 give or take 0.0050 | 0.7 faster | 0.5 fewer | 0.7 fewer |
+| A reply appended to | 0.9884 give or take 0.0035 | 0.5 faster | 1.0 fewer | 0.9 fewer |
+
+A part or two in 100, where I wrote 3 to 9. It is about what the sum alone is of a write's gets (1.6, 2.2 and
+2.5 parts), so the copy stayed: the leaves were still read whole. I do not know which of a read by parts'
+conditions keeps them so, the leaf not being among those kept, not being the last read by parts, and its page
+beginning as its parent says; the profile read by level under this build would say, and was not taken. As a
+figure for the owner it is this: believing a page as written is worth 0.5 to 2 parts in 100 of each row, and
+does not bring one to LMDB's.
+
+**What stands, for the claim.** The calls are not owed, the two things kept for the owner are worth a part or
+two between them on these rows, and nothing else in the profile is more than a few parts. With nothing synced
+the door is at 1.4 to 1.75 of LMDB's on a step by the run, 1.7 to 1.9 on the app's reply and 1.65 to 1.75 on a
+reply appended to, and that is the design: a page summed, copied out of a map that is not written through, a
+record and its chain at every commit, and every row's content hashed. `speed.step-and-reply` is withdrawn for
+that, by the owner (2026-12-14), and the two claims in its place are what the store is for: made durable the
+rows are faster than LMDB's, and with nothing synced they are within twice.
+
+**Set down: BLAKE3's chunks four at once.** The side's load is 962 to 1,164 s against LMDB's 122 to 160, and 45
+parts in 100 of it are the hash of long values. The function written over N words at a place
+(`format/chunks-four-at-a-time`, local, with its count case: 16 runs of the function for four whole chunks where
+64, the blocks compressed as before) counts as written and is no faster: 6.8 us for 4,097 bytes, which go four
+at once, where 4,096, which do not, take 6.3. It was set down before it was taken through the official vectors. The compiler makes no vectors of it at four
+lanes or eight on this processor; at sixteen it does here (1,387 MiB a second over a megabyte) and does not for
+x86-64, and at thirty-two it is slower than one block at a time. The processor's own four-word vectors are to
+be had only through `unsafe`, which the workspace forbids outside `crates/sys`: the safe forms need the
+caller to be marked for the feature, and a trait's function cannot be. So the piece is the hash given to the
+kernel by the system, as the page sum is (W32), with its two forms held to this one: the kernel's writer's
+and the design's to weigh, for the load and for a long value read, and nothing for the three rows.
 
 **W48. A write takes the rooms of the write before it (2026-12-14, by the measurer).** From the profiles of W46
 and W47: filling a room asked for is 2.0 to 3.6 parts in 100 of the three rows by samples, giving rooms back 3.2
