@@ -270,3 +270,19 @@ fn a_write_and_its_commit_go_over_the_entries_the_write_read_and_no_other() {
     }
     holds(&mut db, 20_000, |n| Some(if n % 400 == 0 { vec![2; 100] } else { vec![n as u8; 100] }));
 }
+
+/// The first entry of a branch keeps its separator when those before it are taken out whole, and covers every key below
+/// it all the same: a key put there is counted, as it is got (the reviewer, on #471).
+#[test]
+fn a_key_put_before_what_is_left_of_a_branch_that_lost_its_first_entries_is_counted() {
+    let mut db = twenty_thousand();
+    db.begin().expect("no write is open");
+    let gone = (Bound::Unbounded, Bound::Excluded(row(10_000)));
+    assert_eq!(db.delete_range(b"t", &gone), Ok(10_000));
+    db.put(b"t", &row(5), b"value").expect("a write is open");
+    let below = (Bound::Unbounded, Bound::Excluded(row(10)));
+    assert_eq!(db.get(At::Writing, b"t", &row(5)), Ok(Some(b"value".to_vec())));
+    assert_eq!(db.count(At::Writing, b"t", &below), Ok(1));
+    db.commit().expect("it is committed");
+    assert_eq!(db.count(At::Newest, b"t", &below), Ok(1));
+}
