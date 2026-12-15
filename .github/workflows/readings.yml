@@ -32,12 +32,14 @@ jobs:
       - name: Build
         run: cargo build --release -p hardwood-measure
       - name: Wait for the build's load to pass
+        # The reading refuses at more than a quarter of the cores, by the load as the system keeps it. What is read
+        # here is rounded, and the reading begins a little after: so this waits for a fifth, and not for the quarter.
         run: |
           cores=$(sysctl -n hw.ncpu)
-          for minute in $(seq 1 15); do
+          for minute in $(seq 1 20); do
             load=$(sysctl -n vm.loadavg | awk '{print $2}')
             echo "minute $minute: load $load on $cores cores"
-            if awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load <= cores * 0.25) }'; then exit 0; fi
+            if awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load <= cores * 0.2) }'; then exit 0; fi
             sleep 60
           done
           echo "the runner did not come quiet: the next step refuses to record unless it was started with loaded"
