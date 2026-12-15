@@ -278,6 +278,40 @@ fn a_segment_another_made_longer_is_written_to_its_end_and_not_sealed_where_it_w
     assert_eq!(commits(&read), (1..=7).collect::<Vec<_>>());
 }
 
+/// What the feed's cap keeps is the segments behind the tail's, each counted at its own length: the oldest that so
+/// many bytes reach back to whole, where segments are of two lengths and where they are more than the bytes reach.
+#[test]
+fn the_segments_so_many_bytes_reach_back_to_are_counted_each_at_its_own_length() {
+    let machine = Machine::new();
+    let mut process = machine.process();
+    let value = vec![5; FIFTH];
+    let mut journal = Journal::make(&mut process, WHICH, LEAST).expect("it is made");
+    let mut n = 0;
+    let mut past = |journal: &mut Journal<_>, process: &mut Process, segment: u64| {
+        while journal.tail().segment < segment {
+            n += 1;
+            journal.append(process, commit(n), 1, Seq::NONE, &put(&value)).expect("it is appended");
+        }
+    };
+    past(&mut journal, &mut process, 3);
+    // From here by one that makes them twice as long.
+    let mut journal = Journal::open(&mut process, WHICH, 2 * LEAST).expect("it is there");
+    read_all(&mut journal, &mut process);
+    past(&mut journal, &mut process, 6);
+    let tail = journal.tail();
+    let behind = |segment: u64| journal.between(Place::head(segment), Place::head(tail.segment));
+    let lengths: Vec<u64> = (0..tail.segment).map(|segment| behind(segment) - behind(segment + 1)).collect();
+    assert!(lengths.iter().any(|len| *len != lengths[0]), "segments of two lengths: {lengths:?}");
+    assert_eq!(journal.back(0), tail.segment);
+    for segment in 0..tail.segment {
+        assert_eq!(journal.back(behind(segment)), segment, "{lengths:?}");
+        assert_eq!(journal.back(behind(segment) - 1), segment + 1, "{lengths:?}");
+    }
+    assert_eq!(journal.back(u64::MAX / 2), 0, "no further than the first");
+    assert!(journal.holds(tail.segment), "it appended there");
+    assert!(!journal.holds(tail.segment + 9), "there is none");
+}
+
 /// A segment whose making a process with longer segments cut short is made again no shorter by one whose segments
 /// are shorter (W22): the door makes them at 16 MiB, and a process given less, as a check's is, may be the next to
 /// seal into it. It is made again as long as it was, and filled to its end.
