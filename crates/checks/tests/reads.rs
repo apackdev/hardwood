@@ -239,11 +239,8 @@ impl Made {
     fn ends(&self, range: &Range) -> (u64, u64) {
         let mut ends: BTreeSet<u64> = bounded(range).flat_map(|key| self.path(key)).map(|page| page.page).collect();
         ends.insert(self.pages[0].page);
-        let between = self
-            .pages
-            .iter()
-            .filter(|page| !ends.contains(&page.page) && within(range, &page.from))
-            .count() as u64;
+        let between =
+            self.pages.iter().filter(|page| !ends.contains(&page.page) && within(range, &page.from)).count() as u64;
         (ends.len() as u64 + self.catalog, between)
     }
 
