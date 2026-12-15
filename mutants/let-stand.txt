@@ -184,10 +184,6 @@ crates/kernel/src/store.rs: replace << with >> in Store<F>::structure_held
     why: Equivalent. A page's structure is never both held and spared, so the second bit says nothing the first does
     not.
 
-crates/kernel/src/store.rs: replace Store<F>::believe with ()
-    why: A cost. No page is ever marked believed, so each is held to its checksum at every read from the file; and
-    none is ever marked unbelieved, which with none believed is the same.
-
 crates/kernel/src/store.rs: replace Store<F>::is_believed -> bool with false
     why: A cost. Each page is held to its checksum at every read from the file, believed or not.
 
