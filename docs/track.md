@@ -155,7 +155,7 @@ until a whole nightly run started by hand is named. Stage 5 still needs two clai
 | --- | --- | --- |
 | `speed.durable-commit-faster` | Held by its record: 0.45 of LMDB's time alone, 0.38 from four processes | Nothing |
 | `speed.reads-no-slower` | **Held by its record** (2026-12-11, `records/speed.reads-no-slower.md`): on the runner at master `e33edcf`, R7 to R17 merged (run 48827772442, load 0.58 on 3 cores), at the median a point read in a snapshot 0.89 of LMDB's, a snapshot around each read 0.56, a count 0.02, a scan of 100,000 rows 0.94. On the runner after #256 they were 6.31, 22.8 and 3.35 times LMDB's, and at `4562723`, before R9 to R17, a point read was 1.5 times and a scan 1.77 (run 48825788202) | [The read path](#the-read-path), R1 to R18 |
-| `speed.step-and-reply` | Not held. Read on an M1 Pro at master `dc948ec` (2026-12-13, one reading, the machine at a load of 7 to 11 of 10 cores): with nothing synced a step is 1.92 of LMDB's, a reply as the app writes one 2.84 and a reply appended to 2.80; made durable they are 0.61, 0.55 and 0.73. Read again there with W41 and W42 over master (`deb90a4c`, 2026-12-14, one reading, a load of 6 to 9): 1.33, 1.93 and 1.62 with nothing synced; 0.60, 0.55 and 0.46 made durable | [The write path](#the-write-path): [where a step's time goes](#where-a-steps-time-goes-at-w31), and the pieces it names. It is the tightest of the three: [The step's budget](#the-steps-budget) |
+| `speed.step-and-reply` | Not held. Read on an M1 Pro at master `dc948ec` (2026-12-13, one reading, the machine at a load of 7 to 11 of 10 cores): with nothing synced a step is 1.92 of LMDB's, a reply as the app writes one 2.84 and a reply appended to 2.80; made durable they are 0.61, 0.55 and 0.73. Read again there with W41 and W42 over master (`deb90a4c`, 2026-12-14, one reading, a load of 6 to 9): 1.33, 1.93 and 1.62 with nothing synced; 0.60, 0.55 and 0.46 made durable. Read at W46 another way, three sides by turns with LMDB one of them (2026-12-14, a load of 5; W48's entry has the table): 1.41, 1.43 to 1.91 and 1.69 to 1.74 with nothing synced. The two ways are not set beside each other: within one run each piece since W42 read faster than the one before | [The write path](#the-write-path): [where a step's time goes](#where-a-steps-time-goes-at-w31), and the pieces it names. It is the tightest of the three: [The step's budget](#the-steps-budget) |
 
 What is open and what is running are not kept here: `gh pr list` and the runs are the record of those. This file
 changes when a piece lands.
@@ -1814,6 +1814,98 @@ reply as the app writes one, 19,553 of a reply appended to; parts in 100 of each
   (`cells::find`), on the read path too.
 - **A page read from the file is 8 to 10 parts**: the copy out of the map and its sum. Not reading a page the
   store wrote is the owner's to decide (plan.md, W26's second part).
+
+**W48. A write takes the rooms of the write before it (2026-12-14, by the measurer).** From the profiles of W46
+and W47: filling a room asked for is 2.0 to 3.6 parts in 100 of the three rows by samples, giving rooms back 3.2
+to 4.6, and the allocator's own slow path is under both. A write read each leaf it changed into room asked for
+and gave it back when it ended; a commit laid each page it wrote out in room asked for and gave it back once
+written. One room was kept (W37), that of a page pushed out, for the page read next. Now up to 4 MiB of each kind
+are kept, 1,024 rooms of pages of 4 KiB, and are the next write's (`store::Rooms`). The bound is in bytes since
+the review of #460: a count of rooms kept sixteen times as much of pages of 64 KiB, 128 MiB by a database doing
+nothing.
+
+| | Written | Read |
+| --- | --- | --- |
+| Rooms asked for by three writes of 500 leaves, one after another (1,030, 1,029 and 1,018 before) | 1,000 to 1,100, then under 40 each | 519, 16 and 7 |
+| A reply flush's bytes asked of the allocator | not written | 40,107 to 74,291 where 81,771 to 139,899 |
+| A step, by the clock, pair by pair | 0.8 to 2 faster | 0.3, give or take 0.3 |
+| A reply as the app writes one | 0.8 to 2 | 0.9, give or take 0.4 |
+| A reply appended to | 0.8 to 2 | 0.2, give or take 0.3 |
+| Cycles, the three rows | within 1 of none | 0.1, 0.0 and 0.5 fewer |
+
+The first write's count is half of what I wrote: the load's commit had laid out more than five hundred pages and
+given their rooms back, and I had not counted it. Instructions are 0.6, 0.7 and 0.6 fewer.
+
+The time is not what I wrote, twice. Before the piece, a trial of it (`scratch/trial-rooms-kept`, `abf1bf6e`)
+was written at 2 to 4, 3 to 5 and 3 to 6 fewer cycles, from the samples under the fill and the giving back, and
+read 0.4 fewer, 0.1 more and 0.6 fewer, with the clock 1.4, 1.2 and 1.6 faster. From that I wrote 0.8 to 2 by
+the clock for the piece, and one row of three is there. Two things I had wrong. The samples under a fill are a
+room's bytes being brought near, which whoever touches the room first pays, kept or asked for. And the trial's
+other side was W47's code with its path turned off and not W46's with rooms alone, so what its clock read was
+not the rooms' alone. The piece is kept for its count, which is one of the floor's, and it costs no row
+anything; it is not a timing piece.
+
+**Tried and not kept: what a search learned of a branch kept from write to write.** A write that reads a branch
+reads every entry of the page once to hold it, and each search under it reads from the page the separators it
+comes to, since the numbers a write before it made went with that write (W41); a reply flush reads about one
+branch for each leaf it changes and looks in each a few times. The trial (`scratch/trial-numbers-kept`,
+`1f2119b0`) kept what is known of a branch by page number with the page's sum and stamp, and gave it to the page
+a branch is written over as. Written: 0.3 to 1, 1.5 to 3 and 2.5 to 4.5 fewer cycles, `Over::under` being 1.6,
+5.3 and 9.1 by samples. Read: instructions 0.7, 1.1 and 1.7 fewer, cycles 2.7, 1.9 and 1.1 more, the clock 1.9
+slower a step and 1.1 a reply appended to. What an earlier write learned is far from the processor when the next
+wants it, and reading seven separators again from a page just copied and summed is cheaper than fetching what
+was learned of them.
+
+**What W47 and the two trials say together.** Within a write, work over bytes just touched is nearly free, and
+nothing kept aside to spare it pays; a pass over a page removed moves its cost to the next pass unless it was
+the last. What is left to gain in a write is therefore work done on bytes nothing else touches, or not doing a
+whole act: a page not read, a page not written, a call not made.
+
+**Beside LMDB at W46** (`ab-xzn`, 2026-12-14, three sides by turns on this Mac at a load of 5: LMDB, W46, and
+the numbers trial), nothing synced:
+
+| | The door's time of LMDB's: by medians, pair by pair, by whole blocks | Its instructions | Its cycles |
+| --- | --- | --- | --- |
+| A step | 1.41, 1.41, 1.43 | 1.87 | 1.45 |
+| A reply as the app writes one | 1.43, 1.66, 1.91 | 2.42 | 1.76 |
+| A reply appended to | 1.69, 1.72, 1.74 | 2.20 | 1.59 |
+
+The app's reply has slow replies far slower than its median, so its three figures differ. The door retires more
+instructions a cycle than LMDB does (2.6 to 2.9 against 1.9 to 2.2): it is bound by what it computes, and LMDB
+by the bytes it moves, its pages being four times the size.
+
+**What of the door's time LMDB has no counterpart of**, by samples in W46's profile, parts in 100 of a step, a
+reply as the app writes one and a reply appended to:
+
+| What | A step | The app's reply | Appended to | Why it is there |
+| --- | --- | --- | --- | --- |
+| A page read back from the file and summed, where the store itself wrote it (`Store::page`) | 9.4 | 9.5 | 10.7 | A page is believed only once it is summed from the file (W26). LMDB searches its pages where they lie in the map |
+| The sum of each page written (the rest of `c6`) | 2.3 | 1.7 | 2.4 | Every page carries a checksum. LMDB's carry none |
+| A row's hash, at each put and delete (`lift`) | 5.3 | 3.6 | 5.2 | Every tree keeps what its rows hash to, for a tree compared in one look |
+| The commit's record (`append_commit`) | 4.8 | 2.7 | 2.3 | The record is what makes one sync enough, where LMDB makes two |
+| What waits under a commit made free (`release_young`) | 5.1 | 3.1 | 1.0 | A page is free only once no reader can hold it, and what a commit says of the space is in the file |
+| Together | 27 | 21 | 22 | |
+
+Without them a step would be at about 1.03 of LMDB's, the app's reply at 1.1 to 1.5 and a reply appended to at
+1.34. What is left over LMDB on the two replies is the tree's own work at pages of 4 KiB: half again as many
+pages for the same keys, and for each leaf a reply changes a branch over it read, changed in one entry, summed
+and written.
+
+**Where each of the three rows stands, and what would move it.** None of this is the measurer's to decide:
+
+- **A page the store wrote believed as written** (plan.md, W26's second part; the owner's). It is the first row
+  of the table above. The trial read (`scratch/trial-kept-as-laid`): with 4,096 pages kept, 2.1 more, 1.5 fewer
+  and 4.8 fewer cycles; with 256 kept, 1.2 more, 0.1 more and 0.1 more. So it pays only with more pages kept
+  than the 256 a database keeps, and then on the replies. It gives up finding a write the system lost at the next
+  read of the page, and finds it at the next checkpoint that verifies.
+- **Pages written through a map** (design.md's fifth principle, "no writable map"; the owner's). The calls that
+  write are 24, 20 and 11 parts of the three rows. The trial read (`scratch/trial-written-through-the-map`)
+  10.9, 13.3 and 10.3 fewer cycles and 8.0, 11.2 and 10.3 faster by the clock: the largest single thing
+  measured. It gives up
+  the file being out of reach of a stray write in the process, and a full disk becomes a fault where it is a
+  refusal. LMDB as elmdb opens it writes by the same calls the door does, so this would be the door ahead of it
+  on the calls and not level with it.
+- **A page larger than 4 KiB** (plan.md, Open questions) is decided: pages stay 4 KiB.
 
 **W46. While nothing is leased, what a commit says is free is what is free (2026-12-14, by the measurer).** From
 the profile of W41 and W42: making free what waits under a commit is 7.4 parts in 100 of a step by samples, 3.8
