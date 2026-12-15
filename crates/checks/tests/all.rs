@@ -83,5 +83,7 @@ mod tracked;
 mod units;
 #[path = "watched/mod.rs"]
 mod watched;
+#[path = "unlocked.rs"]
+mod unlocked;
 #[path = "written.rs"]
 mod written;
