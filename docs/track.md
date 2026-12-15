@@ -4626,14 +4626,15 @@ In this order.
 
 - **Stage 5's evidence beside the speed records** (the measurer, 2026-12-15). `open.writes-nothing` by seeded runs
   (`crates/checks/tests/unlocked.rs`): 60 of them, 527 opens, writers killed 105 times and the power lost 73, and
-  each read held to the commit it opened on, to expiry or to damage, each where it is due. A value too long for a
-  record is refused by the open's store; a shorter one put through the kernel's `Unlocked` changes what that open
-  holds in memory and nothing else, and the door's `ReadOnly` has no put. The three claims of what a read costs over
+  each read held to the commit it opened on, to expiry or to damage, each where it is due. A put through
+  the kernel's `Unlocked` had been answered, and changed what that open read next, since the commit it replayed was
+  kept as a write that is open (found by these runs' writer, and held to the claim by the reviewer, #468). It is kept
+  apart now: no write is open, so every change finds none, 27 kinds of it tried. The three claims of what a read costs over
   trees drawn from a seed (`crates/checks/tests/reads.rs`), what each may cost worked out from the data file's pages
   and not by the tree. And `cost.write-begins-without-a-measure` by `crates/models/src/room.rs`, which had left out
   a grow or cut refused and a take that unwound: a taker that forgets the length while it changes it is right
   through both. It is right, too, where it goes on trusting the count an unwound take left: forgetting that count is
-  caution, and no property needs it. 18 plants in the kernel, each caught.
+  caution, and no property needs it. 22 plants in the kernel, each caught.
 
 ## Merged, and not right yet
 
