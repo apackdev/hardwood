@@ -31,18 +31,37 @@ const IV: [u32; 8] =
 /// Where each word of the message goes for the next round.
 const PERMUTATION: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
 
-fn mix(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) {
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(x);
-    state[d] = (state[d] ^ state[a]).rotate_right(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(12);
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(y);
-    state[d] = (state[d] ^ state[a]).rotate_right(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(7);
+/// A word of each of `N` blocks compressed at once, block by block: the same word of each, side by side. Every step
+/// of the function is done to all of them alike, which is one instruction over a vector of words where `N` is four.
+#[derive(Clone, Copy)]
+struct Words<const N: usize>([u32; N]);
+
+impl<const N: usize> Words<N> {
+    fn plus(self, other: Self) -> Self {
+        Words(core::array::from_fn(|of| self.0[of].wrapping_add(other.0[of])))
+    }
+
+    fn crossed(self, other: Self, turned: u32) -> Self {
+        Words(core::array::from_fn(|of| (self.0[of] ^ other.0[of]).rotate_right(turned)))
+    }
 }
 
-fn round(state: &mut [u32; 16], words: &[u32; 16]) {
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the paper's names for the four words a mix is of, and its two of the block"
+)]
+fn mix<const N: usize>(state: &mut [Words<N>; 16], a: usize, b: usize, c: usize, d: usize, x: Words<N>, y: Words<N>) {
+    state[a] = state[a].plus(state[b]).plus(x);
+    state[d] = state[d].crossed(state[a], 16);
+    state[c] = state[c].plus(state[d]);
+    state[b] = state[b].crossed(state[c], 12);
+    state[a] = state[a].plus(state[b]).plus(y);
+    state[d] = state[d].crossed(state[a], 8);
+    state[c] = state[c].plus(state[d]);
+    state[b] = state[b].crossed(state[c], 7);
+}
+
+fn round<const N: usize>(state: &mut [Words<N>; 16], words: &[Words<N>; 16]) {
     // The columns, then the diagonals.
     mix(state, 0, 4, 8, 12, words[0], words[1]);
     mix(state, 1, 5, 9, 13, words[2], words[3]);
@@ -54,32 +73,67 @@ fn round(state: &mut [u32; 16], words: &[u32; 16]) {
     mix(state, 3, 4, 9, 14, words[14], words[15]);
 }
 
-/// The compression function: seven rounds over a chaining value, a block, where the block is and how it is used.
+/// The compression function over `N` blocks at once: seven rounds over a chaining value and a block of each, each
+/// at its own count, all of one length and used alike.
 ///
 /// It gives the eight words that are a chaining value and the first 32 bytes of output. BLAKE3 defines eight
 /// more, which only its extended output reads; the kernel has no extended output, so they are not made.
-fn compress(chaining: &[u32; 8], block: &[u32; 16], counter: u64, len: u32, flags: u32) -> [u32; 8] {
+fn compress_each<const N: usize>(
+    chaining: &[Words<N>; 8],
+    block: &[Words<N>; 16],
+    counters: [u64; N],
+    len: u32,
+    flags: u32,
+) -> [Words<N>; 8] {
     #[cfg(debug_assertions)]
     (
-        COMPRESSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+        COMPRESSED.fetch_add(N, core::sync::atomic::Ordering::Relaxed),
         PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
     );
-    let mut state = [0; 16];
+    let mut state = [Words([0; N]); 16];
     state[..8].copy_from_slice(chaining);
-    state[8..12].copy_from_slice(&IV[..4]);
-    (state[12], state[13], state[14], state[15]) = (counter as u32, (counter >> 32) as u32, len, flags);
+    for (word, iv) in state[8..12].iter_mut().zip(IV) {
+        *word = Words([iv; N]);
+    }
+    state[12] = Words(counters.map(|counter| counter as u32));
+    state[13] = Words(counters.map(|counter| (counter >> 32) as u32));
+    (state[14], state[15]) = (Words([len; N]), Words([flags; N]));
     let mut words = *block;
     for rounds_left in (0..7).rev() {
         round(&mut state, &words);
         if rounds_left > 0 {
-            let mut permuted = [0; 16];
-            for (to, from) in PERMUTATION.iter().enumerate() {
-                permuted[to] = words[*from];
-            }
-            words = permuted;
+            words = PERMUTATION.map(|from| words[from]);
         }
     }
-    core::array::from_fn(|word| state[word] ^ state[word + 8])
+    core::array::from_fn(|word| state[word].crossed(state[word + 8], 0))
+}
+
+/// The compression function over one block.
+fn compress(chaining: &[u32; 8], block: &[u32; 16], counter: u64, len: u32, flags: u32) -> [u32; 8] {
+    compress_each(&chaining.map(|word| Words([word])), &block.map(|word| Words([word])), [counter], len, flags)
+        .map(|Words([word])| word)
+}
+
+/// How many chunks are compressed at once: as many words as the narrowest vector every processor the kernel is built
+/// for has.
+const AT_ONCE: usize = 4;
+
+/// The chaining values of [`AT_ONCE`] whole chunks one after another, the first of them the `counter`th, a block of
+/// each compressed at once. None is the last of what is hashed, so none is the root.
+fn chunks_at_once(chunks: &[u8; AT_ONCE * CHUNK], counter: u64) -> [[u32; 8]; AT_ONCE] {
+    let mut chaining = IV.map(|word| Words([word; AT_ONCE]));
+    let counters = core::array::from_fn(|chunk| counter + chunk as u64);
+    for block in 0..CHUNK / BLOCK {
+        let words = core::array::from_fn(|word| {
+            Words(core::array::from_fn(|chunk| {
+                let at = chunk * CHUNK + block * BLOCK + 4 * word;
+                u32::from_le_bytes([chunks[at], chunks[at + 1], chunks[at + 2], chunks[at + 3]])
+            }))
+        });
+        let flags = if block == 0 { CHUNK_START } else { 0 } | if block + 1 == CHUNK / BLOCK { CHUNK_END } else { 0 };
+        chaining = compress_each(&chaining, &words, counters, BLOCK as u32, flags);
+    }
+    core::array::from_fn(|chunk| chaining.map(|word| word.0[chunk]))
 }
 
 /// How many blocks the program has compressed, in a build with checks. No other build keeps it.
@@ -223,22 +277,37 @@ impl Blake3 {
         Blake3 { chunk: Chunk::new(0), subtrees: [[0; 8]; 54], held: 0 }
     }
 
+    /// The chunk being filled is whole and more follows it: its chaining value is put with those before it, and
+    /// the next chunk begun.
+    fn closed(&mut self, mut chaining: [u32; 8]) {
+        let mut chunks = self.chunk.counter + 1;
+        // Each pair of subtrees of one size is joined into one of the next.
+        while chunks & 1 == 0 {
+            self.held -= 1;
+            chaining = Node::parent(&self.subtrees[self.held], &chaining).chaining_value();
+            chunks >>= 1;
+        }
+        self.subtrees[self.held] = chaining;
+        self.held += 1;
+        self.chunk = Chunk::new(self.chunk.counter + 1);
+    }
+
     /// Take `input` after everything given before.
     pub fn update(&mut self, mut input: &[u8]) {
         while !input.is_empty() {
             // A full chunk is closed only when more follows: the last chunk may be the root.
             if self.chunk.len() == CHUNK {
-                let mut chaining = self.chunk.node().chaining_value();
-                let mut chunks = self.chunk.counter + 1;
-                // Each pair of subtrees of one size is joined into one of the next.
-                while chunks & 1 == 0 {
-                    self.held -= 1;
-                    chaining = Node::parent(&self.subtrees[self.held], &chaining).chaining_value();
-                    chunks >>= 1;
+                self.closed(self.chunk.node().chaining_value());
+            }
+            // Whole chunks with more after them, from where a chunk begins, are compressed together.
+            while self.chunk.len() == 0
+                && let Some((chunks, rest)) = input.split_first_chunk::<{ AT_ONCE * CHUNK }>()
+                && !rest.is_empty()
+            {
+                for chaining in chunks_at_once(chunks, self.chunk.counter) {
+                    self.closed(chaining);
                 }
-                self.subtrees[self.held] = chaining;
-                self.held += 1;
-                self.chunk = Chunk::new(self.chunk.counter + 1);
+                input = rest;
             }
             let take = (CHUNK - self.chunk.len()).min(input.len());
             debug_assert!(take > 0, "what is full was closed, and there is more to take");
@@ -440,6 +509,31 @@ mod tests {
 
     /// However the bytes are cut into pieces, the hash is the one of them all at once: at every length around
     /// the end of a block and of one, two, three and four chunks.
+    /// Chunks compressed together come to what they come to one at a time. Pieces of no more than four chunks are
+    /// never compressed together, since the last of them may be the last of all; given at once, all but the last are.
+    /// From nothing, from within a chunk, and from a count of chunks at which the count's low word turns over
+    /// between two chunks compressed together.
+    #[test]
+    fn chunks_compressed_together_hash_as_they_do_one_at_a_time() {
+        let bytes: Vec<u8> = (0..20 * CHUNK + 77).map(|at| (at * 7 + at / 251) as u8).collect();
+        let before = [[0x5a; 32]; 31];
+        let begun = [Blake3::new(), Blake3::resumed((1 << 32) - 2, &before).expect("a value for each bit set")];
+        for begun in begun {
+            for within in [0, 1, 63, 64, 1000, CHUNK] {
+                for len in [0, 1, 4 * CHUNK, 4 * CHUNK + 1, 5 * CHUNK, 8 * CHUNK + 1, 9 * CHUNK + 64, 19 * CHUNK + 77] {
+                    let (first, rest) = bytes[..within + len].split_at(within);
+                    let (mut at_once, mut apart) = (begun.clone(), begun.clone());
+                    at_once.update(first);
+                    at_once.update(rest);
+                    for piece in bytes[..within + len].chunks(4 * CHUNK - 3) {
+                        apart.update(piece);
+                    }
+                    assert_eq!(at_once.finish(), apart.finish(), "{len} bytes after {within}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn bytes_given_in_pieces_hash_as_the_same_bytes_given_at_once() {
         let mut input = [0u8; 4 * CHUNK + 2];
