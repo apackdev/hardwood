@@ -105,9 +105,6 @@ crates/kernel/src/commit.rs: replace == with != in found
     whose own commit was trimmed is older than what is held before the newest, which nothing starts from, and a
     journal of one commit alone is trimmed of nothing, and replayed from the empty database to the same.
 
-crates/kernel/src/commit.rs: replace > with >= in Hold<S>::close
-    why: Equivalent in what it leaves: a sync asked for where everything is synced finds nothing to sync. A cost.
-
 crates/kernel/src/commit.rs: replace > with >= in Hold<S>::close (x2)
     why: Equivalent, both. Where the newest commit is checkpointed already, a checkpoint writes the copy again and
     returns at its sync, which has nothing to do, since a checkpoint is of a durable commit: no record is appended.
@@ -440,7 +437,8 @@ crates/kernel/src/tree/build.rs: replace += with -= in Db<F>::reached
     why: A count of a build with checks: how many entries of branches a write goes over, held only to be few.
 
 crates/kernel/src/tree/build.rs: replace - with + in Db<F>::key_part_keeping
-    why: A cost: the rest of a long key that could be kept where it lies is written again.
+    why: Equivalent. It parts only where a key has no rest, and what is kept is of keys that have one, each begun where
+    this key's would.
 
 crates/kernel/src/tree/build.rs: replace - with + in Db<F>::refence_if (x2)
     why: Equivalent: the level is asked only for whether the page is a leaf, at one, and what is loaded here is a
@@ -535,9 +533,6 @@ crates/kernel/src/tree/read.rs: replace + with - in Db<F>::many_on_page
 
 crates/kernel/src/tree/read.rs: replace < with > in Db<F>::covered
     why: A cost: the separator is ordered against the end where its place says the same.
-
-crates/kernel/src/tree/read.rs: replace == with != in Db<F>::count_in
-    why: A cost: an entry is gone into that its separator would have passed over, and the count is the same.
 
 crates/kernel/src/tree/read.rs: replace > with < in Db<F>::covered
     why: A cost: the separator is ordered against the start where its place says the same.

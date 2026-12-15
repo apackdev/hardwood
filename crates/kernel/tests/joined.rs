@@ -211,10 +211,8 @@ const SETTLED: [(u64, Keys); 6] = [
 const ONE_KEY: u64 = 1000;
 const PASSES: usize = 5;
 
-/// A commit of one key over a settled tree writes past its path only to even out what was left small, once: the
-/// same thousand commits made five times write past their paths in the first time only. And a commit that writes past its path leaves nothing it wrote small, which is what tells evening out
-/// from writing the same two pages again. By the old rule the last time still writes past, at leaves and at
-/// branches, and leaves what it wrote small: the waste came back at every touch.
+/// A tree of two leaves, the first of which comes to hold two rows: the one beside it is read to be joined to it, and
+/// is let be, being full. Once the second holds two as well they are one leaf, and the root gives way to it.
 #[test]
 fn a_small_leaf_of_two_is_joined_to_the_other_and_the_tree_is_one_leaf() {
     let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
@@ -268,6 +266,10 @@ fn what_a_write_leaves_small_is_joined_under_a_root_that_lost_branches_in_it() {
     db.verify(hardwood_format::seq::Seq::NONE).expect("the tree is whole");
 }
 
+/// A commit of one key over a settled tree writes past its path only to even out what was left small, once: the
+/// same thousand commits made five times write past their paths in the first time only. And a commit that writes past its path leaves nothing it wrote small, which is what tells evening out
+/// from writing the same two pages again. By the old rule the last time still writes past, at leaves and at
+/// branches, and leaves what it wrote small: the waste came back at every touch.
 #[test]
 fn a_commit_of_one_key_writes_past_its_path_only_to_even_out_what_was_small() {
     let mut at_branches = 0;
