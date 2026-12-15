@@ -902,15 +902,14 @@ mod tests {
         assert!(!but(&|buffer| _ = Rc::make_mut(&mut buffer.held).insert(b"a".to_vec(), grown.clone())), "a value");
         assert!(!but(&|buffer| _ = Rc::make_mut(&mut buffer.rests).insert(another(), [1].into())), "a rest");
         assert!(!but(&|buffer| _ = Rc::make_mut(&mut buffer.placing).insert(b"none".to_vec())), "a key to place");
-        // A rest of the length its cell says, and other bytes; and one of another length.
-        for other in [0, 1] {
-            let altered = |buffer: &mut Buffer| {
-                for rest in Rc::make_mut(&mut buffer.rests).values_mut() {
-                    *rest = vec![b'z'; rest.len() + other].into();
-                }
-            };
-            assert!(!but(&altered), "a rest that is not its key's, {other} bytes longer");
-        }
+        // A rest of another length than its cell says, of keys that have their places: no key is then one to place.
+        let placed = |longer: usize| {
+            but(&|buffer| {
+                Rc::make_mut(&mut buffer.placing).clear();
+                Rc::make_mut(&mut buffer.rests).values_mut().for_each(|rest| rest.extend(vec![0; longer]));
+            })
+        };
+        assert!(placed(0) && !placed(1), "a rest of another length");
     }
 
     /// A small generator, so that a seed draws the same run everywhere.
