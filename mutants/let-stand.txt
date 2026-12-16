@@ -104,11 +104,6 @@ crates/kernel/src/commit.rs: replace << with >>
 crates/kernel/src/commit.rs: replace == with != in Unlocked<S>::check
     why: A check of a build with checks, made weaker: two readings that end at one place are not held to each other.
 
-crates/kernel/src/commit.rs: replace == with != in found
-    why: Equivalent over a journal the kernel wrote. A checkpoint is then taken wherever another commit was read: one
-    whose own commit was trimmed is older than what is held before the newest, which nothing starts from, and a
-    journal of one commit alone is trimmed of nothing, and replayed from the empty database to the same.
-
 crates/kernel/src/commit.rs: replace > with >= in Hold<S>::close (x2)
     why: Equivalent, both. Where the newest commit is checkpointed already, a checkpoint writes the copy again and
     returns at its sync, which has nothing to do, since a checkpoint is of a durable commit: no record is appended.
@@ -211,9 +206,6 @@ crates/kernel/src/store.rs: replace << with >> in Store<F>::structure_held
 
 crates/kernel/src/store.rs: replace > with >= in Table::insert
     why: A cost: the table grows one page sooner.
-
-crates/kernel/src/store.rs: replace Store<F>::is_believed -> bool with false
-    why: A cost. Each page is held to its checksum at every read from the file, believed or not.
 
 crates/kernel/src/store.rs: replace match guard self.reading with true in Store<F>::part
     why: Equivalent. Only a reader's tree reads a page by parts (`Db::read_leaves_in_parts`), and its store is a

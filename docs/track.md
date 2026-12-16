@@ -142,13 +142,18 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 
 ## Where it stands
 
-2026-12-14.
+2026-12-16.
 
-**Gates.** Stages 0 and 1 are passed. Stages 2, 3 and 4 hold every claim and are not passed: `working_on` is 2
-until a whole nightly run started by hand is named. Stage 5 still needs seven, which `cargo xtask gate 5` lists:
-the two records of speed below; `open.writes-nothing`; and four of cost ([The bounds](#the-bounds)),
-`cost.write-begins-without-a-measure`, `cost.read-in-its-pages`, `cost.leaf-read-by-parts` and
-`cost.keys-in-one-descent`.
+**Gates.** Stages 0 and 1 are passed. Stages 2 to 5 hold every claim, and their gates pass: `working_on` is 2 until a
+whole nightly run started by hand is named. That run is started at master once what is open has landed, and nothing
+but the change that names it comes after.
+
+**The mutants.** All of the format's and the kernel's were run at `3d916942` (49631456604, 2026-12-15): 157 names
+missed or timed out on, each let stand with why, and none besides. Two that were let stand were caught, and are taken
+off. Their entries were written from a run of before the tests that catch them. `is_believed` answering no fails
+three tests of `store.rs`, in six runs of six. The `==` of `found` fails the read-only open's
+(`unlocked.rs`), which holds the records folded one at a time to the whole reading: the reason given, that no journal
+the kernel wrote tells them apart, was wrong.
 
 **The claims of speed.** `speed.step-and-reply`, that the step and the reply are faster than LMDB's both made
 durable and with nothing synced, is withdrawn (2026-12-14, the owner's decision; the ledger has why, and

@@ -7,11 +7,12 @@ what closes it.
 
 ## Where it stands
 
-Stages 0 and 1 have passed their gates. Stages 2, 3 and 4 hold every claim they need, and `cargo xtask gate 2`, `gate 3`
-and `gate 4` pass, but none is passed yet: `working_on` is still 2, since the only whole run the mutants stand on is the
-one of 2026-12-02 at d9fdd34, from before most of what stage 4 wrote. Each is passed by the change that raises
-`working_on` past it and names a whole run, started by hand, at a commit after #180, the nightly in 48 shards. Stage 5
-is being built meanwhile, and `cargo xtask gate 5` lists what its gate still needs. Of speed that is two records, of
+Stages 0 and 1 have passed their gates. Stages 2 to 5 hold every claim they need, and `cargo xtask gate 2` to `gate 5`
+pass, but none is passed yet: `working_on` is still 2. What is left is one whole run, started by hand at master once
+what is open has landed, and the change that raises `working_on` and names it. The run the mutants stand on now is of
+2026-12-15 at 3d916942 (49631456604): every mutant was run and none was missed that is not let stand, but its
+`survivors` job failed on two let stand that it caught, since taken off, so it is not a whole run as
+[said below](#how-a-gate-is-passed). Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
 take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
 claim they replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with
