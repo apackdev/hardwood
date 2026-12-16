@@ -1386,8 +1386,11 @@ impl Db {
         }
     }
 
-    /// One commit of what `write` does, answered with what it answered. An error from `write` gives the write
-    /// up, and is answered as it is. A write that did nothing, or rolled back all it did, commits nothing: it is
+    /// One commit of what `write` does, answered with what it answered. It is not durable yet: [`Db::wait_durable`]
+    /// makes it so. To fill a new tree with many rows, as an import or a restore does, [`Db::load`] is much faster than
+    /// putting them here.
+    ///
+    /// An error from `write` gives the write up, and is answered as it is. A write that did nothing, or rolled back all it did, commits nothing: it is
     /// answered with the newest commit, which it read, and takes no number, appends no record and wakes nobody.
     ///
     /// A session that needs it is recovered first, and the recovery may lose commits that were not durable. What the
@@ -1734,6 +1737,30 @@ impl Db {
     /// and its branches once the last row is given, into pages leased to this process outside the writer lock; the
     /// commit that plants it writes none of them again, and no row of it is in the journal. What is let go unplanted
     /// gives its pages back.
+    ///
+    /// It is the way to fill a tree: each page is written once, where rows put by [`Db::write`] go through the journal
+    /// and write the same pages again and again. The keys are given in order, so rows that are not are sorted first.
+    /// The tree is a new one. To replace a tree, drop it in the write that plants; rows that join a tree already there
+    /// are put.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), hardwood::Error> {
+    /// # let db = hardwood::Db::open("a-database")?;
+    /// # let mut imported = vec![(b"b".to_vec(), b"second".to_vec()), (b"a".to_vec(), b"first".to_vec())];
+    /// imported.sort();
+    /// let mut rows = db.load();
+    /// for (key, value) in &imported {
+    ///     rows.put(key, value)?;
+    /// }
+    /// let rows = rows.seal()?;
+    /// let (_, commit) = db.write(|tx| {
+    ///     tx.drop_tree(b"notes")?;
+    ///     tx.plant(b"notes", &rows)
+    /// })?;
+    /// db.wait_durable(commit.seq)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Panics
     ///
