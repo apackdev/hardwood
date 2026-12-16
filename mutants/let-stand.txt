@@ -120,9 +120,6 @@ crates/kernel/src/journal.rs: replace < with <= in Journal<F>::cut_past
     why: Timeout: where the looking reaches its end the piece is of no bytes, so the place does not move on and the
     loop never ends.
 
-crates/kernel/src/journal.rs: replace < with <= in Journal<F>::zero_past
-    why: As in `give_up`: a segment that ends where the tail is has no bytes zeroed, and is synced at close.
-
 crates/kernel/src/journal.rs: replace < with <= in write_zeros
     why: Timeout: once all is written the write is of no bytes, so the place does not move on and the loop never
     ends.

@@ -597,6 +597,18 @@ fn what_is_given_up_before_it_is_appended_zeroes_nothing() {
     assert!(!journal.has_zeros_unsynced(), "a segment is to be synced though nothing in it was zeroed");
 }
 
+/// A tail that goes back to the end of its segment, the last there is, has nothing past it to make zeros of, and leaves
+/// nothing to sync.
+#[test]
+fn a_tail_put_back_to_the_end_of_the_last_segment_zeroes_nothing() {
+    let machine = Machine::new();
+    let mut process = machine.process();
+    let mut journal = Journal::make(&mut process, WHICH, LEAST).expect("it is made");
+    let segment = journal.tail().segment;
+    journal.zero_past(&mut process, Place { segment, at: LEAST }).expect("nothing is there to zero");
+    assert!(!journal.has_zeros_unsynced(), "a segment is to be synced though nothing in it was zeroed");
+}
+
 /// What a write cut short left past where reading stopped is found wherever it lies within a record's most of it:
 /// past the first piece looked at, and in the last of a segment, shorter than the rest; and zeros there are not.
 #[test]

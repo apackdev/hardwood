@@ -11,7 +11,7 @@ Stages 0 and 1 have passed their gates. Stages 2 to 5 hold every claim they need
 is still 2. What is left is one whole run, started by hand, and the change that raises `working_on` and names it. The
 run the mutants stand on now is of 2026-12-15 at 3d916942 (49631456604), and is not a whole run as
 [said below](#how-a-gate-is-passed): its `survivors` job failed on two let stand that it caught. Tests written since kill
-six more that it missed, so `cargo xtask gate 2` to `gate 5` fail on those names, and on nothing else, until the next run
+seven more that it missed, so `cargo xtask gate 2` to `gate 5` fail on those names, and on nothing else, until the next run
 is recorded. Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
 take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
@@ -189,8 +189,10 @@ missed or timed out is let stand (`mutants/let-stand.txt`). The workflow runs on
 started by hand (`gh workflow run nightly.yml`), which takes a few hours. A gate, and done, stand on one started by
 hand at the commit that needs it; the scheduled nights only find faults to mend, with what they found kept as below.
 A mutant killed since the last run is off the list and still in that run's record, which is never written by hand, so
-the gate fails on its name until a run is recorded. Where that is all a gate fails on, the run is started there, and the
-commit that records it, and changes nothing a check or a mutant runs, is the one the gate passes at.
+the gate fails on its name until a run is recorded. Where that is all a gate fails on, the run is started there, once
+the same tree has passed every check with the list as that record has it. The gate then passes at the commit that records
+the run, which changes `mutants/missed.txt`, documents and `working_on`, and nothing else: with anything else changed,
+`mutants/let-stand.txt` among it, the run is of another commit.
 
 - **Done** is stage 5's gate passing on Linux, macOS and Windows, and one whole run at that commit, or at the one
   before it as just said, started by hand once nothing else of the gate is open. It is what v3's cutover goes ahead on. Nothing after it is counted.

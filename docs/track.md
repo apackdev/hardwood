@@ -148,14 +148,15 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 started by hand is named. Nothing but the change that records that run and names it comes after it.
 
 **The mutants.** All of the format's and the kernel's were run at `3d916942` (49631456604, 2026-12-15): 157 names
-missed or timed out on, each let stand with why, and none besides. Eight of the reasons were wrong, and the mutants under
-them are off the list, which is of 153 names now.
+missed or timed out on, each let stand with why, and none besides. The reasons given for nine mutants were wrong,
+and those are off the list, which is of 152 names now.
 
 - Two the run caught, their entries written from a run of before the tests that do. `is_believed` answering no fails
   three tests of `store.rs`, in six runs of six. The `==` of `found` fails the read-only open's (`unlocked.rs`), which
   holds the records folded one at a time to the whole reading.
-- Two the reviewer of #473 found, with a test for each: whether a commit is durable would wait behind a write another
-  process holds open, and a leaf left one row of three eighths of a page would be joined and cut back where it was.
+- Three the reviewer of #473 found, with a test for each: whether a commit is durable would wait behind a write another
+  process holds open, a leaf left one row of three eighths of a page would be joined and cut back where it was, and a
+  tail put back to the end of the last segment would have it synced.
 - Four found by going over the rest for what those showed, an "equivalent" that makes one call more. A close with
   nothing to do would sync the data file again, and poison the session for everybody if that were refused; it would
   append a vouch; a write given up before any of it was appended would have a segment synced; and a read-only open would
