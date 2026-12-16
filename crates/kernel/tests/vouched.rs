@@ -2,7 +2,7 @@
 //! that carries the durable number, between processes, and who leaves it to another. The count a reader that writes
 //! nothing reads by it is `unlocked.rs`'s.
 
-use hardwood_kernel::commit::Hold;
+use hardwood_kernel::commit::{Durability, Hold};
 use hardwood_kernel::journal::LEAST;
 use hardwood_kernel::lockfile::{Holder, LockFile};
 use hardwood_kernel::system::{How, Lock, System};
@@ -67,4 +67,19 @@ fn a_sync_that_finds_a_vouch_holding_the_lock_waits_for_it_and_gives_up_by_the_c
     assert_eq!(stopped.unlock(Lock::Writer), Ok(()));
     maker.sync().expect("it syncs");
     assert_eq!(maker.vouched(), vouched + 1, "the holder gone, it vouches");
+}
+
+/// Whether a commit of the session's own epoch is durable is answered without the writer lock, so a write another
+/// process holds open does not hold the answer off: the simulated machine refuses a wait that nobody can end.
+#[test]
+fn whether_a_commit_is_durable_is_answered_while_another_process_holds_a_write_open() {
+    let (machine, mut maker) = made(3);
+    let mut other = Hold::open(machine.process(), WHICH, LEAST).expect("it opens");
+    let durable = maker.lock_file().committed();
+    maker.transact(|db| db.put(b"t", b"new", b"row").map(|_| ())).expect("it is committed");
+    let not_yet = maker.lock_file().committed();
+    other.begin().expect("a write is open");
+    assert_eq!(maker.durable(durable), Ok(Durability::Durable));
+    assert_eq!(maker.durable(not_yet), Ok(Durability::NotYet));
+    other.give_up().expect("it is given up");
 }

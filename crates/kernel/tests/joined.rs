@@ -627,3 +627,25 @@ fn the_last_leaf_of_the_tree_is_left_small_where_the_branch_over_it_is_joined() 
     assert_eq!(joined[0].last(), Some(&last), "the tree's last leaf is as it was: {joined:?}");
     assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(rows - first + kept));
 }
+
+/// Two leaves whose even cut falls just where they meet are left as they are where the second holds one row: a row is
+/// up to three eighths of a page, a key of an eighth and a value of a quarter, so one can be a page of an even cut.
+#[test]
+fn a_leaf_left_one_large_row_is_not_joined_where_the_two_would_be_cut_back_where_they_met() {
+    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+    let row = |n: u8| vec![b'a' + n; PAGE / 8];
+    db.begin().expect("no write is open");
+    for n in 0..12 {
+        let len = if n == 0 { 580 } else { PAGE / 4 };
+        assert_eq!(db.put(TREE, &row(n), &vec![n; len]), Ok(false));
+    }
+    db.commit().expect("it is committed");
+    let before = shape(&db);
+    assert_eq!(before[0], [2; 6], "two rows to a leaf: {before:?}");
+    let read = db.neighbours_read();
+    db.begin().expect("no write is open");
+    assert_eq!(db.delete(TREE, &row(3)), Ok(true));
+    db.commit().expect("it is committed");
+    assert_eq!(shape(&db)[0], [2, 1, 2, 2, 2, 2], "the second leaf is left with its one row");
+    assert_eq!(db.neighbours_read() - read, 1, "the leaf before it was read, and nothing was joined");
+}
