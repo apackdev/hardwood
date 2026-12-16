@@ -111,11 +111,6 @@ crates/kernel/src/commit.rs: replace match guard self.commits.contains_key(&seq)
 crates/kernel/src/commit.rs: replace || with && in Hold<S>::vouch_under_the_lock
     why: A cost: a place is vouched for once more where the copy already says it.
 
-crates/kernel/src/journal.rs: replace + with * in Journal<F>::write
-    why: Equivalent. The furthest byte this process wrote is said further on in its segment, and a give-up zeroes
-    to that or the segment's end: past the tail are zeros wherever no write was cut short, and a cut one is zeroed
-    at open. A cost.
-
 crates/kernel/src/journal.rs: replace < with <= in Journal<F>::cut_past
     why: Timeout: where the looking reaches its end the piece is of no bytes, so the place does not move on and the
     loop never ends.

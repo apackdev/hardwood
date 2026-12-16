@@ -147,11 +147,12 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 **Gates.** Stages 0 and 1 are passed. Stages 2 to 5 hold every claim: `working_on` is 2 until a whole nightly run
 started by hand is named. Nothing but the change that records that run and names it comes after it.
 
-**The mutants.** All of the format's and the kernel's were run at `3d916942` (49631456604, 2026-12-15): 157 names
-missed or timed out on, each let stand with why, and none besides. The reasons given for nine mutants were wrong,
-and those are off the list, which is of 152 names now.
+**The mutants.** All of the format's and the kernel's were run at `60a699b6` (49775522382, 2026-12-16): 151 names
+missed or timed out on, each let stand with why, and none besides. One more was let stand and caught, and is off the
+list. Of the mutants run at `3d916942` the day before (49631456604), eight came out otherwise, each missed then and
+caught now by a test written between the two. The reasons given for ten mutants were wrong, and those are off the list.
 
-- Two the run caught, their entries written from a run of before the tests that do. `is_believed` answering no fails
+- Two the run at `3d916942` caught, their entries written from a run of before the tests that do. `is_believed` answering no fails
   three tests of `store.rs`, in six runs of six. The `==` of `found` fails the read-only open's (`unlocked.rs`), which
   holds the records folded one at a time to the whole reading.
 - Three the reviewer of #473 found, with a test for each: whether a commit is durable would wait behind a write another
@@ -161,6 +162,9 @@ and those are off the list, which is of 152 names now.
   nothing to do would sync the data file again, and poison the session for everybody if that were refused; it would
   append a vouch; a write given up before any of it was appended would have a segment synced; and a read-only open would
   say the wrong checkpoint is held before one taken twice of the same commit, which the reason said never is.
+- One the run at `60a699b6` caught. How far this process wrote, said further on than it is (`Journal::write`), has a
+  write given up before any of it was appended zero the rest of its segment and sync it. The test written for that
+  write kills this one too, and nobody had tried it against the rest of the list.
 
 **The claims of speed.** `speed.step-and-reply`, that the step and the reply are faster than LMDB's both made
 durable and with nothing synced, is withdrawn (2026-12-14, the owner's decision; the ledger has why, and

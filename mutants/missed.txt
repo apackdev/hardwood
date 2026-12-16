@@ -1,5 +1,5 @@
-commit: 3d9169422deb8d56f1a038cc098c7fd4947b061a
-run: https://github.com/spankyed/hardwood/actions/runs/49631456604
+commit: 60a699b6328848288cc5f837cb037b20e3ac1eb7
+run: https://github.com/spankyed/hardwood/actions/runs/49775522382
 crates/format/src/branch.rs: replace << with >>
 crates/format/src/catalog.rs: replace << with >>
 crates/format/src/catalog.rs: replace | with ^ in Entry<'s>::read
@@ -21,22 +21,16 @@ crates/format/src/space.rs: replace < with <= in Change<'c>::pages
 crates/format/src/space.rs: replace > with == in Change<'c>::pages
 crates/kernel/src/commit.rs: delete ! in Looking<'_, S>::look
 crates/kernel/src/commit.rs: delete match arm Kind::Commit{..} in Hold<S>::changes
-crates/kernel/src/commit.rs: replace != with == in Folded::fold
 crates/kernel/src/commit.rs: replace += with *= in Hold<S>::sealed
-crates/kernel/src/commit.rs: replace < with <= in Hold<S>::durable
 crates/kernel/src/commit.rs: replace < with <= in Hold<S>::give_back_if
 crates/kernel/src/commit.rs: replace < with <= in Hold<S>::sealed
 crates/kernel/src/commit.rs: replace << with >>
 crates/kernel/src/commit.rs: replace == with != in Unlocked<S>::check
-crates/kernel/src/commit.rs: replace > with >= in Hold<S>::close (x2)
 crates/kernel/src/commit.rs: replace > with >= in Hold<S>::joined
 crates/kernel/src/commit.rs: replace Hold<S>::room -> Result<(), Error> with Ok(())
 crates/kernel/src/commit.rs: replace match guard self.commits.contains_key(&seq) with true in Folded::fold
 crates/kernel/src/commit.rs: replace || with && in Hold<S>::vouch_under_the_lock
-crates/kernel/src/journal.rs: replace + with * in Journal<F>::write
 crates/kernel/src/journal.rs: replace < with <= in Journal<F>::cut_past
-crates/kernel/src/journal.rs: replace < with <= in Journal<F>::give_up
-crates/kernel/src/journal.rs: replace < with <= in Journal<F>::zero_past
 crates/kernel/src/journal.rs: replace < with <= in write_zeros
 crates/kernel/src/journal.rs: replace > with >= in zero
 crates/kernel/src/lockfile.rs: replace > with >= in LockFile<S>::raise_noted
@@ -78,7 +72,7 @@ crates/kernel/src/tree/build.rs: delete ! in Db<F>::reached
 crates/kernel/src/tree/build.rs: delete ! in Db<F>::write_branches
 crates/kernel/src/tree/build.rs: replace && with || in Db<F>::settle_under (x2)
 crates/kernel/src/tree/build.rs: replace && with || in Db<F>::write_laid
-crates/kernel/src/tree/build.rs: replace + with * in Db<F>::settle_under (x4)
+crates/kernel/src/tree/build.rs: replace + with * in Db<F>::settle_under (x3)
 crates/kernel/src/tree/build.rs: replace + with * in runs_of
 crates/kernel/src/tree/build.rs: replace + with - in Db<F>::settle_under
 crates/kernel/src/tree/build.rs: replace += with *= in Db<F>::leaves (x3)
