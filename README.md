@@ -21,7 +21,7 @@ where it stands and what closes each stage, and [docs/claims.md](docs/claims.md)
 | In LMDB | Here |
 | --- | --- |
 | Pages carry no checksum, so a damaged one is read as if it were whole | Every page has one, held by its parent as well, and a read that reaches a damaged page is refused |
-| Some options trade safety for speed: `MDB_NOSYNC` can leave a corrupt file after a crash, `MDB_NOLOCK` leaves locking to the caller, and `MDB_WRITEMAP` lets a stray write in the process reach the file | There are no such options |
+| Some options trade safety for speed: `MDB_NOSYNC` can leave a corrupt file after a crash, `MDB_NOLOCK` leaves locking to the caller, and `MDB_WRITEMAP` lets a stray write in the process reach the file | There is one, for tests: `Options::test_no_sync` does not sync, and a crash of the machine can cost the file. The file is marked as made with it, and an open without it refuses the file |
 | A read left open keeps the space freed after it from being used again, and the file grows | A read has a lease: once it runs out the space may be used, and the read is refused, never given other bytes. A running backup is the exception |
 | A reader that died keeps its slot until something calls `mdb_reader_check` | Its process's lock goes with it, and nobody has to clean up |
 | The map's size is chosen up front, and a write that needs more is refused | There is no size to choose |
