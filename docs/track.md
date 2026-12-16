@@ -144,16 +144,22 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 
 2026-12-16.
 
-**Gates.** Stages 0 and 1 are passed. Stages 2 to 5 hold every claim, and their gates pass: `working_on` is 2 until a
-whole nightly run started by hand is named. That run is started at master once what is open has landed, and nothing
-but the change that names it comes after.
+**Gates.** Stages 0 and 1 are passed. Stages 2 to 5 hold every claim: `working_on` is 2 until a whole nightly run
+started by hand is named. Nothing but the change that records that run and names it comes after it.
 
 **The mutants.** All of the format's and the kernel's were run at `3d916942` (49631456604, 2026-12-15): 157 names
-missed or timed out on, each let stand with why, and none besides. Two that were let stand were caught, and are taken
-off. Their entries were written from a run of before the tests that catch them. `is_believed` answering no fails
-three tests of `store.rs`, in six runs of six. The `==` of `found` fails the read-only open's
-(`unlocked.rs`), which holds the records folded one at a time to the whole reading: the reason given, that no journal
-the kernel wrote tells them apart, was wrong.
+missed or timed out on, each let stand with why, and none besides. Eight of the reasons were wrong, and the mutants under
+them are off the list, which is of 153 names now.
+
+- Two the run caught, their entries written from a run of before the tests that do. `is_believed` answering no fails
+  three tests of `store.rs`, in six runs of six. The `==` of `found` fails the read-only open's (`unlocked.rs`), which
+  holds the records folded one at a time to the whole reading.
+- Two the reviewer of #473 found, with a test for each: whether a commit is durable would wait behind a write another
+  process holds open, and a leaf left one row of three eighths of a page would be joined and cut back where it was.
+- Four found by going over the rest for what those showed, an "equivalent" that makes one call more. A close with
+  nothing to do would sync the data file again, and poison the session for everybody if that were refused; it would
+  append a vouch; a write given up before any of it was appended would have a segment synced; and a read-only open would
+  say the wrong checkpoint is held before one taken twice of the same commit, which the reason said never is.
 
 **The claims of speed.** `speed.step-and-reply`, that the step and the reply are faster than LMDB's both made
 durable and with nothing synced, is withdrawn (2026-12-14, the owner's decision; the ledger has why, and

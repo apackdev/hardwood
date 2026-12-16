@@ -585,6 +585,18 @@ fn what_is_given_up_across_a_seal_is_zeros_and_no_segment_grows() {
     assert!(next[head..].iter().all(|byte| *byte == 0), "past the next segment's header");
 }
 
+/// A write given up before any of it was appended has nothing there to make zeros of, and leaves nothing to sync.
+#[test]
+fn what_is_given_up_before_it_is_appended_zeroes_nothing() {
+    let machine = Machine::new();
+    let mut process = machine.process();
+    let mut journal = Journal::make(&mut process, WHICH, LEAST).expect("it is made");
+    journal.append(&mut process, commit(1), 1, Seq::NONE, &put(b"kept")).expect("it is appended");
+    let (from, chain) = (journal.tail(), journal.chain());
+    journal.give_up(&mut process, from, chain).expect("it is given up");
+    assert!(!journal.has_zeros_unsynced(), "a segment is to be synced though nothing in it was zeroed");
+}
+
 /// What a write cut short left past where reading stopped is found wherever it lies within a record's most of it:
 /// past the first piece looked at, and in the last of a segment, shorter than the rest; and zeros there are not.
 #[test]
