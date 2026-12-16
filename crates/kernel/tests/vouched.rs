@@ -83,3 +83,19 @@ fn whether_a_commit_is_durable_is_answered_while_another_process_holds_a_write_o
     assert_eq!(maker.durable(not_yet), Ok(Durability::NotYet));
     other.give_up().expect("it is given up");
 }
+
+/// A close where the newest commit is durable already appends nothing, though nothing vouches for that yet: a sync
+/// left the record to a write that then died without appending it.
+#[test]
+fn a_close_with_the_newest_commit_durable_vouches_for_nothing() {
+    let (machine, mut maker) = made(3);
+    maker.transact(|db| db.put(b"t", b"new", b"row").map(|_| ())).expect("it is committed");
+    let mut dies = machine.process();
+    assert_eq!(dies.lock(Lock::Writer, How::Exclusive, false), Ok(true), "it holds the writer lock");
+    let newest = maker.sync().expect("it syncs");
+    dies.unlock(Lock::Writer).expect("the system lets a dead process's lock go");
+    assert!(maker.lock_file().carried() != newest, "nothing vouches for it");
+    let (vouched, tail) = (maker.vouched(), maker.journal().tail());
+    maker.close(false);
+    assert_eq!((maker.vouched(), maker.journal().tail()), (vouched, tail), "the close appended nothing");
+}

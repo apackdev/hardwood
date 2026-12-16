@@ -568,6 +568,21 @@ fn a_process_that_wrote_closes_with_its_commits_checkpointed_and_durable() {
     assert_eq!((one.lock_file().checkpoints().0, one.lock_file().durable()), (committed, committed));
 }
 
+/// A process that wrote, and whose newest commit is checkpointed already, closes with nothing synced: a sync the
+/// system would refuse is not made, and the session is not poisoned by it for those still attached.
+#[test]
+fn a_process_whose_commits_are_checkpointed_already_closes_and_syncs_nothing() {
+    let machine = Machine::new();
+    let mut one = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    let mut other = Hold::join(machine.process(), WHICH, LEAST, 1).expect("it is laid out");
+    let committed = one.transact(|db| db.put(b"t", b"a", b"1")).map(|(seq, _)| seq).expect("it is committed");
+    assert_eq!(one.checkpoint(), Ok(Some(committed)));
+    machine.refuse_next_sync(Name::Data);
+    one.close(true);
+    assert!(!other.lock_file().generation().poisoned, "the data file was synced for nothing, and refused");
+    assert_eq!(other.transact(|db| db.put(b"t", b"b", b"2")).map(|(seq, _)| seq), Ok(Seq::new(1, 3)));
+}
+
 /// A process that wrote nothing takes no checkpoint as it closes, of what another committed; it makes it durable.
 #[test]
 fn a_process_that_wrote_nothing_closes_with_no_checkpoint_taken() {
