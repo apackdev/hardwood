@@ -1,0 +1,13 @@
+[package]
+name = "counted"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+hardwood-checks = { path = "../crates/checks" }
+[profile.release]
+debug = 1
+[profile.checked]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+[workspace]

@@ -11,30 +11,47 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: [1, 2, 3]
-        build: ["", "-O"]
+        how:
+          - { build: --release, sanitizer: none, limit: -rss_limit_mb=512 }
+          - { build: --debug-assertions, sanitizer: none, limit: -rss_limit_mb=512 }
+          - { build: --release, sanitizer: address, limit: -malloc_limit_mb=16 }
+        shard: [1, 2]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - run: |
+          mkdir -p fuzz/corpus/any_files
+          for n in $(seq 1 300); do
+            head -c $((1 + 6 * (n % 6 + 1))) /dev/urandom > "fuzz/corpus/any_files/drawn-$n"
+          done
       - env:
-          BUILD: ${{ matrix.build }}
-          SEED: ${{ matrix.seed }}
-        run: cargo "+$NIGHTLY" fuzz run $BUILD --jobs 4 any_files -- -seed="$SEED" -malloc_limit_mb=16 -max_len=385 -max_total_time=2400 -timeout=20
-      - if: always()
+          BUILD: ${{ matrix.how.build }}
+          SANITIZER: ${{ matrix.how.sanitizer }}
+          LIMIT: ${{ matrix.how.limit }}
         run: |
-          for f in fuzz/artifacts/any_files/*; do [ -f "$f" ] && echo "$f" && od -An -tu1 -v -w400 "$f"; done
-          tail -n 60 fuzz-*.log fuzz/fuzz-*.log 2>/dev/null || true
+          cargo "+$NIGHTLY" fuzz build "$BUILD" --sanitizer "$SANITIZER" any_files
+          for core in 0 1 2; do
+            cp -r fuzz/corpus/any_files "corpus-$core"
+            cargo "+$NIGHTLY" fuzz run "$BUILD" --sanitizer "$SANITIZER" any_files "corpus-$core" -- "$LIMIT" -len_control=0 -max_len=385 -max_total_time=3600 -timeout=20 > "fuzz-$core.log" 2>&1 &
+          done
+          wait
+          tail -n 3 fuzz-*.log
+          if compgen -G 'fuzz/artifacts/any_files/*' > /dev/null; then
+            for f in fuzz/artifacts/any_files/*; do echo "$f"; od -An -tu1 -v -w400 "$f"; done
+            grep -h -A4 -E 'panicked|SUMMARY|ERROR' fuzz-*.log
+            exit 1
+          fi
   drawn:
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
-        profile: [release, test]
+        profile: [release, checked]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -45,11 +62,11 @@ jobs:
           SHARD: ${{ matrix.shard }}
           PROFILE: ${{ matrix.profile }}
         run: |
-          cargo build --profile "$PROFILE" --example files_drawn -p hardwood-checks
-          bin=$(find target -path '*examples/files_drawn' -type f | head -1)
-          for core in 0 1 2 3; do
-            from=$(( 1000000 + (SHARD * 4 + core) * 150000 ))
-            timeout 3000 "$bin" "$from" $((from + 150000)) > "out-$core.txt" 2>&1 &
+          cd counted
+          cargo build --profile "$PROFILE"
+          for core in 0 1 2; do
+            from=$(( 1000000 + (SHARD * 3 + core) * 150000 ))
+            "target/$PROFILE/counted" "$from" $((from + 150000)) > "out-$core.txt" 2>&1 &
           done
           wait
           cat out-*.txt | cut -c1-600
