@@ -118,26 +118,22 @@ jobs:
           RUSTFLAGS: -Zsanitizer=address
           RUSTDOCFLAGS: -Zsanitizer=address
 
-  # Every mutant of the format and the kernel, each run against their own tests and the harness's
-  # (`crates/checks`). What is missed is listed in the job's output and kept whole as an artifact. Until the
-  # list of mutants that are let stand is in the repository, a mutant missed does not fail the night: a mutant
-  # that breaks the build of the tests, or tests that fail unmutated, do. `survivors` is what refuses a miss.
+  # Every mutant of the format and the kernel, in two steps: each against the two crates' own tests, and those that
+  # live, or run out of time, against the harness's (`crates/checks`). A mutant is missed when both miss it. Most are
+  # caught by the first, which builds without the harness: built and run with it, a mutant cost 161 seconds on a
+  # runner on 2026-12-15, three quarters of it the build, and eighteen of the 48 shards ran past their limit. What is
+  # missed is listed in the job's output and kept whole as an artifact. `survivors` is what refuses a miss: a shard
+  # fails only where the tests do not build or fail unmutated.
   #
-  # In 48 shards, of about 54 mutants each. A mutant costs its build and its tests. The build was 345 seconds on a
-  # runner, about 95% of a shard's time on 2026-12-10, while the kernel's and the harness's tests were 92 binaries,
-  # each compiling its own copy of the kernel they are generic over; with them one binary a crate it is 95 seconds
-  # (`crates/kernel/tests/all.rs`). Nextest runs the tests side by side under its `mutants` profile
-  # (`.config/nextest.toml`): the format's and the kernel's first, the harness's after, and everything stopped at
-  # the first that fails. 2,592 mutants in sixteen shards ran past their limit on 2026-12-04 with 1,422 tested, when
-  # the tests were run a binary at a time and took 560 seconds unmutated; a mutant caught by a test of the kernel
-  # waited out every binary before it. More shards than run at once wait their turn. Mutants are dealt to shards in turn (`--sharding round-robin`), not in
-  # runs of the list: on 2026-12-07 shard 29 of 48 was given 71 of the store's mutants in a row, most let stand and
-  # each costing every test, about eleven minutes, and ran past its limit with 15 tested.
+  # In 80 shards of some 82 mutants, dealt in turn (`--sharding round-robin`) and not in runs of the list, so that no
+  # shard is given many of one file's that live, which cost every test. More shards than run at once wait their turn.
+  # Nextest runs the tests side by side under its `mutants` profile (`.config/nextest.toml`), and everything stops at
+  # the first that fails.
   mutants:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79]
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -181,6 +177,9 @@ jobs:
           # everywhere, and shrinking under one is what a timeout was in this job's first run.
           HARDWOOD_NO_SHRINK: "1"
           NEXTEST_PROFILE: mutants
+          # What is built for a mutant is run and thrown away: nothing reads its debug information.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         # The limit on a mutant's tests is set and not taken from the baseline: a shard's baseline may test only
         # the packages its own mutants are in, which for a shard of the format's is a tenth of a second, and the
         # first run timed out 448 mutants whose tests were only still running. The three packages' tests, run by
@@ -188,17 +187,43 @@ jobs:
         # They have no doctests, which nextest would not run.
         run: |
           set +e
-          cargo mutants --package hardwood-format --package hardwood-kernel \
-            --test-package hardwood-format --test-package hardwood-kernel --test-package hardwood-checks \
-            --test-tool nextest --shard ${{ matrix.shard }}/48 --sharding round-robin --timeout 600 --no-shuffle
+          common=(--package hardwood-format --package hardwood-kernel --test-tool nextest --timeout 600 --no-shuffle)
+          # 2 is mutants missed and 3 is mutants timed out: listed below, and refused or not by `survivors`, which
+          # has every shard's. Anything else is a build or a baseline that fails, and fails the shard.
+          cargo mutants "${common[@]}" --test-package hardwood-format --test-package hardwood-kernel \
+            --shard ${{ matrix.shard }}/80 --sharding round-robin -o first
           code=$?
+          case $code in 0|2|3) ;; *) exit $code ;; esac
+          mkdir -p mutants.out
+          cp first/mutants.out/{caught,unviable}.txt mutants.out/
+          cp first/mutants.out/outcomes.json mutants.out/outcomes-first.json
+          : > mutants.out/missed.txt
+          : > mutants.out/timeout.txt
+          cat first/mutants.out/missed.txt first/mutants.out/timeout.txt > left.txt
+          echo "--- left by the format's and the kernel's own tests: $(wc -l < left.txt)"
+          if [ -s left.txt ]; then
+            # What is left is named by what is not: `--iterate` passes over every mutant an earlier run caught, so the
+            # rest are written down as caught. `--re` cannot name them: cargo-mutants 27.1.0 does not hold a mutant that
+            # deletes a field to it, so all 42 were tested again by every shard that named its own that way.
+            mkdir -p second/mutants.out
+            cargo mutants --list --package hardwood-format --package hardwood-kernel \
+              | grep -vxFf left.txt > second/mutants.out/caught.txt
+            cargo mutants "${common[@]}" --test-package hardwood-checks --iterate -o second
+            code=$?
+            case $code in 0|2|3) ;; *) exit $code ;; esac
+            tested=$(cat second/mutants.out/{caught,missed,timeout,unviable}.txt | wc -l)
+            if [ "$tested" -ne "$(wc -l < left.txt)" ]; then
+              echo "$tested tested again of $(wc -l < left.txt) left"
+              exit 1
+            fi
+            cat second/mutants.out/caught.txt >> mutants.out/caught.txt
+            cp second/mutants.out/{missed,timeout}.txt mutants.out/
+            cp second/mutants.out/outcomes.json mutants.out/outcomes-second.json
+          fi
           echo "--- missed"
           cat mutants.out/missed.txt
           echo "--- timed out"
           cat mutants.out/timeout.txt
-          # 2 is mutants missed and 3 is mutants timed out: listed above, and refused or not by `survivors`,
-          # which has every shard's.
-          case $code in 0|2|3) exit 0 ;; *) exit $code ;; esac
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -208,9 +233,10 @@ jobs:
             mutants.out/timeout.txt
             mutants.out/caught.txt
             mutants.out/unviable.txt
-            mutants.out/outcomes.json
+            mutants.out/outcomes-first.json
+            mutants.out/outcomes-second.json
 
-  # What the 48 shards missed or timed out on, as one list, held to the list of mutants that are let stand
+  # What the 80 shards missed or timed out on, as one list, held to the list of mutants that are let stand
   # (`mutants/let-stand.txt`): the night fails if the two are not the same names. A mutant's name is what
   # cargo-mutants prints for it with the line and the column taken out, so that it does not change when lines
   # move; a name that comes more than once ends ` (xN)`. The list is kept as an artifact in the form of
@@ -235,8 +261,8 @@ jobs:
         run: |
           export LC_ALL=C
           shards=$(find shards -name caught.txt | wc -l)
-          if [ "$shards" -ne 48 ]; then
-            echo "$shards of 48 shards gave their mutants: the list would not be whole"
+          if [ "$shards" -ne 80 ]; then
+            echo "$shards of 80 shards gave their mutants: the list would not be whole"
             exit 1
           fi
           mkdir -p out

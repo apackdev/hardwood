@@ -559,25 +559,93 @@ fn what_joins_made_of_the_second_of_two_is_not_weighed() {
 }
 
 /// The last leaf of a branch that is not the tree's last is joined as any other is when it is left small: only the end
-/// of the tree is left as it is.
+/// of the tree is left as it is. Its rows are taken out as a range, which holds the branches above it entry by entry,
+/// and one at a time, which holds them as their pages.
 #[test]
 fn the_last_leaf_of_a_branch_before_the_last_is_joined_where_it_is_left_small() {
-    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
-    db.begin().expect("no write is open");
     let row = |n: u64| n.to_be_bytes().repeat(2);
-    (0..20_000).for_each(|n| _ = db.put(TREE, &row(n), &[n as u8; 100]).expect("a write is open"));
-    db.commit().expect("it is committed");
+    for as_a_range in [true, false] {
+        let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+        db.begin().expect("no write is open");
+        (0..20_000).for_each(|n| _ = db.put(TREE, &row(n), &[n as u8; 100]).expect("a write is open"));
+        db.commit().expect("it is committed");
+        let levels = shape(&db);
+        assert_eq!(levels.len(), 3, "{levels:?}");
+        // The rows before the last leaf of the first branch, and those up to its end.
+        let leaves = usize::from(levels[1][0]);
+        let first: u64 = levels[0][..leaves - 1].iter().map(|rows| u64::from(*rows)).sum();
+        let past = first + u64::from(levels[0][leaves - 1]);
+        let small = small_pages(&db);
+        db.begin().expect("no write is open");
+        if as_a_range {
+            let all_but_one = (Bound::Included(row(first + 1)), Bound::Excluded(row(past)));
+            assert_eq!(db.delete_range(TREE, &all_but_one), Ok(past - first - 1));
+        } else {
+            (first + 1..past).for_each(|n| _ = db.delete(TREE, &row(n)).expect("a write is open"));
+        }
+        db.commit().expect("it is committed");
+        assert_eq!(small_pages(&db), small, "a leaf of one row is left as it was, as a range: {as_a_range}");
+        assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(20_001 + first - past));
+    }
+}
+
+/// Two branches joined where the second ends the tree: the last leaf under it is the tree's last still, and is left
+/// as small as it was, not joined to the one before it though the write changed it.
+#[test]
+fn the_last_leaf_of_the_tree_is_left_small_where_the_branch_over_it_is_joined() {
+    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+    let row = |n: u64| n.to_be_bytes().repeat(2);
+    let put = |db: &mut Db<Sim>, rows: std::ops::Range<u64>| {
+        db.begin().expect("no write is open");
+        rows.for_each(|n| _ = db.put(TREE, &row(n), &[n as u8; 100]).expect("a write is open"));
+        db.commit().expect("it is committed");
+    };
+    put(&mut db, 0..4_000);
+    // Rows until the last leaf has a few, and no more than that.
+    let mut rows = 4_000;
+    while shape(&db)[0].last().is_none_or(|last| *last > 3) {
+        put(&mut db, rows..rows + 1);
+        rows += 1;
+    }
     let levels = shape(&db);
-    assert_eq!(levels.len(), 3, "{levels:?}");
-    // The rows before the last leaf of the first branch, and those up to its end.
-    let leaves = usize::from(levels[1][0]);
-    let first: u64 = levels[0][..leaves - 1].iter().map(|rows| u64::from(*rows)).sum();
-    let past = first + u64::from(levels[0][leaves - 1]);
-    let small = small_pages(&db);
+    assert_eq!(levels[1].len(), 2, "two branches: {levels:?}");
+    let last = *levels[0].last().expect("it has leaves");
+    let under_the_first = usize::from(levels[1][0]);
+    let first: u64 = levels[0][..under_the_first].iter().map(|rows| u64::from(*rows)).sum();
+    // The first branch is left two leaves, and is joined to the second.
+    let read = db.neighbours_read();
+    let kept = u64::from(levels[0][0]) * 2;
     db.begin().expect("no write is open");
-    let all_but_one = (Bound::Included(row(first + 1)), Bound::Excluded(row(past)));
-    assert_eq!(db.delete_range(TREE, &all_but_one), Ok(past - first - 1));
+    let cut = (Bound::Included(row(kept)), Bound::Excluded(row(first)));
+    assert_eq!(db.delete_range(TREE, &cut), Ok(first - kept));
+    // A row of the last leaf put over, so that the write has the leaf in memory: what it has not read it never joins.
+    assert_eq!(db.put(TREE, &row(rows - 1), &[0; 100]), Ok(true));
     db.commit().expect("it is committed");
-    assert_eq!(small_pages(&db), small, "a leaf of one row is left as it was");
-    assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(20_000 - (past - first - 1)));
+    assert_eq!(db.neighbours_read() - read, 0, "a leaf was read to be joined with the tree's last");
+    let joined = shape(&db);
+    assert_eq!(joined.len(), 2, "one branch over them all: {joined:?}");
+    assert_eq!(joined[0].last(), Some(&last), "the tree's last leaf is as it was: {joined:?}");
+    assert_eq!(db.count(At::Newest, TREE, &(Bound::Unbounded, Bound::Unbounded)), Ok(rows - first + kept));
+}
+
+/// Two leaves whose even cut falls just where they meet are left as they are where the second holds one row: a row is
+/// up to three eighths of a page, a key of an eighth and a value of a quarter, so one can be a page of an even cut.
+#[test]
+fn a_leaf_left_one_large_row_is_not_joined_where_the_two_would_be_cut_back_where_they_met() {
+    let mut db = Db::create(Sim::new(), PAGE as u32, WHICH).expect("an empty file takes a database");
+    let row = |n: u8| vec![b'a' + n; PAGE / 8];
+    db.begin().expect("no write is open");
+    for n in 0..12 {
+        let len = if n == 0 { 580 } else { PAGE / 4 };
+        assert_eq!(db.put(TREE, &row(n), &vec![n; len]), Ok(false));
+    }
+    db.commit().expect("it is committed");
+    let before = shape(&db);
+    assert_eq!(before[0], [2; 6], "two rows to a leaf: {before:?}");
+    let read = db.neighbours_read();
+    db.begin().expect("no write is open");
+    assert_eq!(db.delete(TREE, &row(3)), Ok(true));
+    db.commit().expect("it is committed");
+    assert_eq!(shape(&db)[0], [2, 1, 2, 2, 2, 2], "the second leaf is left with its one row");
+    assert_eq!(db.neighbours_read() - read, 1, "the leaf before it was read, and nothing was joined");
 }

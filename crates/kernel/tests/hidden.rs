@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use hardwood_format::journal::Kind;
 use hardwood_format::seq::Seq;
-use hardwood_kernel::commit::{Error, Hold};
+use hardwood_kernel::commit::{Error, Hold, Unlocked};
 use hardwood_kernel::journal::{Journal, LEAST};
 use hardwood_kernel::system::{File, How, Lock, System};
 use hardwood_kernel::tree::{At, Db};
@@ -1035,6 +1035,9 @@ fn what_is_before_one_taken_again_is_what_its_own_record_says() {
             closed(&machine, again);
             let again = Hold::open(machine.process(), WHICH, LEAST).expect("it opens");
             assert_eq!(again.lock_file().checkpoints(), (newest, between), "call {call}");
+            // An open that writes nothing folds the records one at a time, and says the same of them.
+            let read = Unlocked::open(machine.process(), WHICH, LEAST).expect("it opens");
+            assert_eq!(read.on(), newest, "call {call}");
             reached += u32::from(begun);
         }
         if !died {

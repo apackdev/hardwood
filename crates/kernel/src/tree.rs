@@ -2378,6 +2378,13 @@ mod tests {
         }
     }
 
+    /// A separator is printed as its bytes are, whether it has them or shares the page they lie in: what a check that
+    /// fails on an entry says of it.
+    #[test]
+    fn a_separator_is_printed_as_its_bytes() {
+        assert_eq!(alloc::format!("{:?}", Sep::from(&b"row"[..])), alloc::format!("{:?}", &b"row"[..]));
+    }
+
     /// What a range misses of the keys from one separator up to the next, told from asking of every key there is.
     #[test]
     fn a_range_misses_what_lies_between_two_separators_only_where_it_has_no_key_there() {

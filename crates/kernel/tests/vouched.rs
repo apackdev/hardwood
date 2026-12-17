@@ -2,7 +2,7 @@
 //! that carries the durable number, between processes, and who leaves it to another. The count a reader that writes
 //! nothing reads by it is `unlocked.rs`'s.
 
-use hardwood_kernel::commit::Hold;
+use hardwood_kernel::commit::{Durability, Hold};
 use hardwood_kernel::journal::LEAST;
 use hardwood_kernel::lockfile::{Holder, LockFile};
 use hardwood_kernel::system::{How, Lock, System};
@@ -55,14 +55,47 @@ fn a_sync_that_finds_a_vouch_holding_the_lock_waits_for_it_and_gives_up_by_the_c
     let mut stopped = machine.process();
     assert_eq!(stopped.lock(Lock::Writer, How::Exclusive, false), Ok(true), "it holds the writer lock and stops");
     let words = stopped.shared(LockFile::<<Process as System>::Shared>::WORDS).expect("it is there");
-    assert!(!LockFile::new(words).mark(Holder::Vouch), "nobody waits yet");
+    let lock = LockFile::new(words);
+    assert!(!lock.mark(Holder::Vouch), "nobody waits yet");
     let (vouched, began) = (maker.vouched(), maker.system().now());
     maker.sync().expect("it syncs");
     let took = maker.system().now() - began;
     eprintln!("vouched: behind a vouch that never ends, {} waits and {took} ms", maker.vouched_waits());
     assert_eq!((maker.vouched(), maker.vouched_waits()), (vouched, 10), "it waited, and gave up");
     assert!((1_000..1_100).contains(&took), "{took} ms");
+    assert_eq!(lock.waiting(), 0, "it gave up, and is counted among those that wait no longer");
     assert_eq!(stopped.unlock(Lock::Writer), Ok(()));
     maker.sync().expect("it syncs");
     assert_eq!(maker.vouched(), vouched + 1, "the holder gone, it vouches");
+}
+
+/// Whether a commit of the session's own epoch is durable is answered without the writer lock, so a write another
+/// process holds open does not hold the answer off: the simulated machine refuses a wait that nobody can end.
+#[test]
+fn whether_a_commit_is_durable_is_answered_while_another_process_holds_a_write_open() {
+    let (machine, mut maker) = made(3);
+    let mut other = Hold::open(machine.process(), WHICH, LEAST).expect("it opens");
+    let durable = maker.lock_file().committed();
+    maker.transact(|db| db.put(b"t", b"new", b"row").map(|_| ())).expect("it is committed");
+    let not_yet = maker.lock_file().committed();
+    other.begin().expect("a write is open");
+    assert_eq!(maker.durable(durable), Ok(Durability::Durable));
+    assert_eq!(maker.durable(not_yet), Ok(Durability::NotYet));
+    other.give_up().expect("it is given up");
+}
+
+/// A close where the newest commit is durable already appends nothing, though nothing vouches for that yet: a sync
+/// left the record to a write that then died without appending it.
+#[test]
+fn a_close_with_the_newest_commit_durable_vouches_for_nothing() {
+    let (machine, mut maker) = made(3);
+    maker.transact(|db| db.put(b"t", b"new", b"row").map(|_| ())).expect("it is committed");
+    let mut dies = machine.process();
+    assert_eq!(dies.lock(Lock::Writer, How::Exclusive, false), Ok(true), "it holds the writer lock");
+    let newest = maker.sync().expect("it syncs");
+    dies.unlock(Lock::Writer).expect("the system lets a dead process's lock go");
+    assert!(maker.lock_file().carried() != newest, "nothing vouches for it");
+    let (vouched, tail) = (maker.vouched(), maker.journal().tail());
+    maker.close(false);
+    assert_eq!((maker.vouched(), maker.journal().tail()), (vouched, tail), "the close appended nothing");
 }

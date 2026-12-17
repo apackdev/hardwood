@@ -869,6 +869,49 @@ mod tests {
         assert_eq!(rooms.kept(), (0, 0), "a page laid in memory gives none");
     }
 
+    /// A key just as long as a cell holds past the prefix lies whole in its cell, and one a byte longer goes on
+    /// elsewhere and waits for a place.
+    #[test]
+    fn a_key_a_cell_just_holds_is_laid_whole() {
+        let limits = Limits::of(4096);
+        for (more, waits) in [(0, 0), (1, 1)] {
+            let long = [&b"k"[..], &vec![b'x'; limits.key + more]].concat();
+            let rows: Vec<Row> =
+                vec![(b"ka".to_vec(), Value::Here(vec![1].into())), (long, Value::Here(vec![2].into()))];
+            let buffer = Buffer::lay(&rows, 4096).expect("two rows fit a page");
+            assert_eq!((buffer.rests.len(), buffer.placing.len()), (waits, waits), "{more} past what a cell holds");
+        }
+    }
+
+    /// What a build with checks asks of each buffer it writes says no of one that holds a value or a rest no cell of it
+    /// names, a rest that is not its key's, or a key with a place to come that is none of its cells'.
+    #[test]
+    fn a_buffer_that_holds_what_no_cell_names_is_told() {
+        let long = |last: u8| [&[b'k'; 600][..], &[last]].concat();
+        let grown = Value::Here(vec![1; 8].into());
+        let rows: Vec<Row> = vec![(b"a".to_vec(), grown.clone()), (long(1), grown.clone()), (long(2), grown.clone())];
+        let buffer = Buffer::lay(&rows, 4096).expect("three rows fit a page");
+        assert!(buffer.names_what_it_holds(), "as it is laid");
+        assert_eq!((buffer.rests.len(), buffer.placing.len()), (2, 2), "both long keys wait for a place");
+        let but = |change: &dyn Fn(&mut Buffer)| {
+            let mut buffer = buffer.clone();
+            change(&mut buffer);
+            buffer.names_what_it_holds()
+        };
+        let another = || Blake3::of(b"another");
+        assert!(!but(&|buffer| _ = Rc::make_mut(&mut buffer.held).insert(b"a".to_vec(), grown.clone())), "a value");
+        assert!(!but(&|buffer| _ = Rc::make_mut(&mut buffer.rests).insert(another(), [1].into())), "a rest");
+        assert!(!but(&|buffer| _ = Rc::make_mut(&mut buffer.placing).insert(b"none".to_vec())), "a key to place");
+        // A rest of another length than its cell says, of keys that have their places: no key is then one to place.
+        let placed = |longer: usize| {
+            but(&|buffer| {
+                Rc::make_mut(&mut buffer.placing).clear();
+                Rc::make_mut(&mut buffer.rests).values_mut().for_each(|rest| rest.extend(vec![0; longer]));
+            })
+        };
+        assert!(placed(0) && !placed(1), "a rest of another length");
+    }
+
     /// A small generator, so that a seed draws the same run everywhere.
     struct Drawn(u64);
 

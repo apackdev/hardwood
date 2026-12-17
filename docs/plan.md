@@ -7,11 +7,12 @@ what closes it.
 
 ## Where it stands
 
-Stages 0 and 1 have passed their gates. Stages 2, 3 and 4 hold every claim they need, and `cargo xtask gate 2`, `gate 3`
-and `gate 4` pass, but none is passed yet: `working_on` is still 2, since the only whole run the mutants stand on is the
-one of 2026-12-02 at d9fdd34, from before most of what stage 4 wrote. Each is passed by the change that raises
-`working_on` past it and names a whole run, started by hand, at a commit after #180, the nightly in 48 shards. Stage 5
-is being built meanwhile, and `cargo xtask gate 5` lists what its gate still needs. Of speed that is two records, of
+Stages 0 to 4 have passed their gates: 2, 3 and 4 on the whole run of 2026-12-16 at c78a152d (49910918436), started by
+hand, in which all 92 jobs passed and the 151 names missed or timed out on are those let stand. Stage 5 holds every claim
+it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at. It is not passed: what is left is the
+part no check here computes, v3's design saying in elmdb's repository that the door and the format serve it as they are
+([below](#how-a-gate-is-passed)). On 2026-12-17 elmdb's `docs/v3/seam.md` (`feat/elmdb-v3` at f5e388c1) calls what it
+still asks for, #273, #274 and #275, no obstacle to its cutover, and does not say that. Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
 take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
 claim they replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with
@@ -177,8 +178,8 @@ review stands in for one.
 A check too long for every push is marked `#[ignore]` with what it takes said in the mark, and is run every night
 on master by the nightly tier (`.github/workflows/nightly.yml`), which also runs the fuzz target for twenty
 minutes from the corpus the nights before left, Miri over the format, the simulated file and the
-kernel, the crates that hold `unsafe` under AddressSanitizer, and every mutant of the format and the kernel
-against their tests and the harness's. A gate's pull request names the whole run it stands on. Some of those mutants are also run by hand
+kernel, the crates that hold `unsafe` under AddressSanitizer, and every mutant of the format and the kernel: each
+against their own tests, and what lives against the harness's. A gate's pull request names the whole run it stands on. Some of those mutants are also run by hand
 on a runner (`.github/workflows/mutants.yml`): one file's, or those a pattern names in it, against the same tests and
 limits. It is how a mutant a night missed is tried again, and a test written to kill it held to it, without a desk's
 machine running mutants for hours.

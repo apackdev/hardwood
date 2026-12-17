@@ -4,11 +4,14 @@
 //! that gives up wrote, what a mend writes over and what a session's first write reaches are zeroed, and an open syncs
 //! none of it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use hardwood_format::seq::Seq;
 use hardwood_kernel::commit::{Error, Hold};
-use hardwood_kernel::journal::{LEAST, LOOKED_PAST, Place};
+use hardwood_kernel::journal::{Journal, LEAST, LOOKED_PAST, Place};
 use hardwood_kernel::system::{File as _, System as _};
-use hardwood_sim::machine::{Machine, Name, Process};
+use hardwood_sim::machine::{Machine, Name, Process, Turns};
 use hardwood_sim::schedule::{self, Deaths, Ended, Part};
 
 const WHICH: [u8; 16] = *b"a database's own";
@@ -320,4 +323,33 @@ fn a_session_s_first_write_zeros_past_its_tail() {
     assert!(past(&machine, tail), "an open that found nothing cut zeroed");
     put(&mut opened, 1);
     assert!(!past(&machine, opened.journal().tail()));
+}
+
+/// The calls made, counted: one process at a time, run by whoever called it.
+struct Calls(Arc<AtomicU64>);
+
+impl Turns for Calls {
+    fn turn(&self, _machine: &Machine, _process: u64) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn sleep(&self, machine: &Machine, _process: u64, ready: &dyn Fn(&Machine) -> bool) {
+        assert!(ready(machine), "nobody else runs");
+    }
+}
+
+/// What lies past the tail is looked at in pieces of 64 KiB, a call for each: the sixteen a record's most is, a megabyte,
+/// and no more than two besides, to open the segment and to say how long it is.
+#[test]
+fn what_lies_past_the_tail_is_looked_at_in_large_pieces() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let machine = Machine::scheduled(Arc::new(Calls(Arc::clone(&calls))));
+    let mut process = machine.process();
+    let mut journal = Journal::make(&mut process, WHICH, LEAST).expect("it is made");
+    let tail = journal.tail();
+    let before = calls.load(Ordering::Relaxed);
+    assert_eq!(journal.cut_past(&mut process, tail), Ok(false), "zeros to the end");
+    let asked = calls.load(Ordering::Relaxed) - before;
+    let pieces = LOOKED_PAST.div_ceil(64 << 10);
+    assert!((pieces..=pieces + 2).contains(&asked), "{asked} calls to look at {pieces} pieces");
 }

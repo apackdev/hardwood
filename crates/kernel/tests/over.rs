@@ -326,3 +326,37 @@ fn a_key_put_before_what_is_left_of_a_branch_that_lost_its_first_entries_is_foun
     let far = (Bound::Included(row(15_000)), Bound::Excluded(row(15_010)));
     assert_eq!(db.changed_since(At::Newest, b"t", &far, since), Ok(false));
 }
+
+/// Where a write has cut the first branch of the tree away, the branch after it comes to have every key below its own
+/// first separator too, and a row put there lies under its first entry, before where its page said that entry begins.
+/// A cut reads the branch entry by entry for this, so none held as its page has a key before its first separator. Each
+/// read that ends or begins at that separator is held to it here: the tree is cut up to each row in turn, for two of
+/// which what is left begins where a branch did, and each range ends or begins at a part of the first row left, or at
+/// the whole of it, one of which the separator is.
+#[test]
+fn a_row_put_below_the_first_separator_of_a_branch_is_in_the_ranges_it_is_in() {
+    let mut db = twenty_thousand();
+    db.begin().expect("no write is open");
+    for end in 2_000..6_000 {
+        let mark = db.savepoint().expect("a write is open");
+        let key = row(end);
+        let up_to = (Bound::Included(Vec::new()), Bound::Excluded(key.clone()));
+        assert_eq!(db.delete_range(b"t", &up_to), Ok(end));
+        db.put(b"t", b"a", b"low").expect("a write is open");
+        for len in 4..=key.len() {
+            let at = key[..len].to_vec();
+            let below = (Bound::Unbounded, Bound::Excluded(at.clone()));
+            assert_eq!(db.count(At::Writing, b"t", &below), Ok(1), "{end}: {below:?}");
+            let mut walked = Vec::new();
+            db.scan_with(At::Writing, b"t", &below, false, &mut |key, _| {
+                walked.push(key.to_vec());
+                true
+            })
+            .expect("it is read");
+            assert_eq!(walked, [b"a".to_vec()], "{end}: {below:?}");
+            let from = (Bound::Included(at), Bound::Unbounded);
+            assert_eq!(db.count(At::Writing, b"t", &from), Ok(20_000 - end), "{end}: {from:?}");
+        }
+        db.rollback(mark).expect("the mark is there");
+    }
+}
