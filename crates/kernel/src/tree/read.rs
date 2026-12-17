@@ -815,14 +815,16 @@ impl<F: File> Db<F> {
         }
         let branch = Branch::open(&bytes)?;
         let within = self.entries_within(&branch, range)?;
-        let mut count = 0;
+        let mut count = 0u64;
         for nth in within.clone() {
             let under = branch.entry(nth)?.child;
             // A page all of whose keys are in the range is counted by what the branch says of it, and not read.
-            count += match self.covered(&branch, nth, &within, range, covered)? {
+            let within_it = match self.covered(&branch, nth, &within, range, covered)? {
                 (true, true) => under.count,
                 covered => self.count_on_page(&under, level - 1, range, covered)?,
             };
+            // A page may be forged to say any count: the sum wraps, as any answer about such a file does.
+            count = count.wrapping_add(within_it);
         }
         Ok(count)
     }
@@ -1082,14 +1084,14 @@ impl<F: File> Db<F> {
             }
             Node::Laid(..) | Node::Over(..) => self.count_in(&node.clone().by_rows(), level, range, low, high),
             Node::Branch(entries, _) => {
-                let mut count = 0;
+                let mut count = 0u64;
                 for (at, (separator, child)) in entries.iter().enumerate() {
                     let below = if at == 0 { low } else { separator.as_slice() };
                     let above = entries.get(at + 1).map(|(separator, _)| separator.as_slice()).or(high);
                     if misses(range, below, above) {
                         continue;
                     }
-                    count += self.count_in(child, level - 1, range, below, above)?;
+                    count = count.wrapping_add(self.count_in(child, level - 1, range, below, above)?);
                 }
                 Ok(count)
             }
@@ -1190,10 +1192,15 @@ impl<F: File> Db<F> {
         let mut names: Vec<Bytes> = Vec::new();
         if let Some(catalog) = commit.catalog {
             let all = (Bound::Unbounded, Bound::Unbounded);
+            let mut in_order = true;
             self.walk(&Node::Page(catalog), commit.height, &all, false, &mut |name, _| {
-                names.push(name.to_vec());
-                true
+                in_order = names.last().is_none_or(|before| before.as_slice() < name);
+                if in_order {
+                    names.push(name.to_vec());
+                }
+                in_order
             })?;
+            rising(in_order)?;
         }
         if let Some(write) = self.written().filter(|_| at == At::Writing) {
             names.retain(|name| !write.trees.contains_key(name));
@@ -1425,10 +1432,19 @@ impl<F: File> Db<F> {
             self.reading(at, tree, |_, _| Ok(()))?;
             return Ok(rows);
         }
+        let mut in_order = true;
         self.scan_with(at, tree, range, backward, &mut |key, value| {
-            rows.push((key.to_vec(), value.to_vec()));
-            rows.len() < limit
+            in_order = rows.last().is_none_or(
+                |(before, _): &(Bytes, Bytes)| {
+                    if backward { key < before.as_slice() } else { before.as_slice() < key }
+                },
+            );
+            if in_order {
+                rows.push((key.to_vec(), value.to_vec()));
+            }
+            in_order && rows.len() < limit
         })?;
+        rising(in_order)?;
         Ok(rows)
     }
 
@@ -1497,10 +1513,13 @@ impl<F: File> Db<F> {
             Node::Page(under) => under.count,
             Node::Leaf(rows, _) => rows.len() as u64,
             Node::Laid(laid, _) => laid.len() as u64,
-            Node::Branch(entries, _) => entries.iter().map(|(_, child)| Self::count_of(child)).sum(),
+            // What a page says may be forged: the sums wrap.
+            Node::Branch(entries, _) => {
+                entries.iter().map(|(_, child)| Self::count_of(child)).fold(0, u64::wrapping_add)
+            }
             Node::Over(over, _) => {
-                let read: u64 = over.read().iter().map(|(_, child)| Self::count_of(child)).sum();
-                read + over.unread().map(|(_, under)| under.count).sum::<u64>()
+                let read = over.read().iter().map(|(_, child)| Self::count_of(child));
+                read.chain(over.unread().map(|(_, under)| under.count)).fold(0, u64::wrapping_add)
             }
         }
     }

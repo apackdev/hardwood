@@ -1,5 +1,7 @@
 //! `file.any-bytes-safe`, for what lies behind a root, run on every push: what the fuzz target `any_files` runs, on
-//! changes drawn from seeds, and every input that ever failed.
+//! changes drawn from seeds, and every input that ever failed. In a build without checks, as `hardwood_checks::files` says:
+//! `.github/workflows/ci.yml` runs it in release on every system, and the nightly its long run.
+#![cfg(not(debug_assertions))]
 
 use hardwood_checks::Drawn;
 use hardwood_checks::files::any_files;
@@ -9,7 +11,7 @@ use hardwood_checks::files::any_files;
 fn drawn(seed: u64) -> Vec<u8> {
     let mut drawn = Drawn::new(seed);
     let sealed = !drawn.once_in(8);
-    let mut bytes = vec![drawn.below(3) as u8 | u8::from(!sealed) << 2];
+    let mut bytes = vec![drawn.below(4) as u8 | u8::from(!sealed) << 2];
     for _ in 0..[1, 1, 2, 3, 8][drawn.below(5) as usize] {
         let after = u8::from(drawn.once_in(10)) << 3;
         bytes.push(drawn.below(8) as u8 | after);
@@ -57,8 +59,8 @@ fn files_not_changed_and_no_input_are_opened() {
     }
 }
 
-/// What made it panic, or take memory without end, before it was mended: each input found by the runs above or by the
-/// fuzzer, and what it met. An input is changes to files this kernel makes, so what one of them meets moves where the
+/// What made it panic, or take memory without end, before it was mended: each input found by the runs above, by the
+/// fuzzer or in review, and what it met. An input is changes to files this kernel makes, so what one of them meets moves where the
 /// kernel comes to write those files another way; each thing it met is held where it was mended too.
 const KEPT: &[&[u8]] = &[
     // A leaf's hash held to what the page said it hashes to, where a write changed it (a build with checks).
@@ -98,14 +100,21 @@ const KEPT: &[&[u8]] = &[
     // every entry is gone into to hold what a commit stops using (a build with checks).
     &[80, 35, 67, 215, 9, 226, 236, 52, 91, 65, 237, 37, 195, 207],
     // The same, over two other changes.
-    &[91, 52, 27, 102, 102, 102, 102, 102, 102, 102, 6, 91, 149, 211, 102],
-    &[179, 100, 221, 88, 40, 100, 168, 153, 221, 88, 40],
+    &[88, 52, 27, 102, 102, 102, 102, 102, 102, 102, 6, 91, 149, 211, 102],
+    &[176, 100, 221, 88, 40, 100, 168, 153, 221, 88, 40],
     // A branch with no entries, read and written into: a search of it said that no key was there.
-    &[171, 101, 248, 99, 167, 153, 118, 83, 30, 1, 0, 0, 0, 238, 66, 141, 250, 0, 101, 112, 111, 99, 104, 115, 74, 255],
+    &[168, 101, 248, 99, 167, 153, 118, 83, 30, 1, 0, 0, 0, 238, 66, 141, 250, 0, 101, 112, 111, 99, 104, 115, 74, 255],
     &[
         144, 130, 110, 227, 219, 118, 0, 40, 180, 169, 0, 0, 0, 0, 117, 78, 231, 77, 167, 114, 158, 1, 0, 0, 0, 0, 0,
         29, 246,
     ],
+    // A page named by two entries of one branch (builds with checks, each at another of what they assert).
+    &[0, 3, 22, 158, 15, 21, 0],
+    &[0, 3, 22, 57, 15, 13, 0],
+    &[0, 3, 22, 143, 13, 19, 0],
+    // Counts as large as there are, summed (a build that checks its sums).
+    &[0, 3, 22, 184, 15, 0, 1],
+    &[0, 3, 22, 125, 14, 0, 1],
 ];
 
 #[test]
