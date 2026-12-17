@@ -420,6 +420,15 @@ impl<F: File> Db<F> {
                 #[cfg(debug_assertions)]
                 let stands = stands.filter(|_| !had.every_entry);
                 let Some(page) = stands else {
+                    // A page of a commit before names none by the write's number, in a file the kernel wrote. In another,
+                    // the entry would be taken here for a page the write spilled, and it is passed over where the
+                    // commit finds what it stops using: so nothing is held of that.
+                    #[cfg(debug_assertions)]
+                    if page::Header::read(over.page()).is_ok_and(|header| header.stamp != seq)
+                        && over.unread().any(|(_, under)| under.stamp == seq)
+                    {
+                        return Err(Error::NotTheTree(Malformed::Reserved));
+                    }
                     for (_, under) in over.unread() {
                         self.reached(&Node::Page(under), level - 1, seq, had, live)?;
                     }

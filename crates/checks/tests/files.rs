@@ -94,6 +94,12 @@ const KEPT: &[&[u8]] = &[
     ],
     // A link in the journal of a value far longer than the file, every page of which was listed: gigabytes.
     &[2, 5, 235, 187, 216, 27, 170],
+    // A page of a commit before that names a child by the open write's number, taken for a page the write spilled where
+    // every entry is gone into to hold what a commit stops using (a build with checks).
+    &[80, 35, 67, 215, 9, 226, 236, 52, 91, 65, 237, 37, 195, 207],
+    // The same, over two other changes.
+    &[91, 52, 27, 102, 102, 102, 102, 102, 102, 102, 6, 91, 149, 211, 102],
+    &[179, 100, 221, 88, 40, 100, 168, 153, 221, 88, 40],
 ];
 
 #[test]
