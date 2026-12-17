@@ -13,8 +13,9 @@ it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at.
 built first, and everything else that was marked for it comes after it (the owner, 2026-12-17;
 [Decisions](#decisions-made-in-this-repository)). In the order they are built:
 
-1. **Damaged files.** A `Db` opened over a fuzzer's files, and a build with checks that stops at no forged page.
-   Built (2026-12-17): `hardwood_checks::files`, the target `any_files`, and what it found mended.
+1. **Damaged files.** A `Db` opened over a fuzzer's files. Built (2026-12-17): `hardwood_checks::files`, the target
+   `any_files`, and what it found mended. Of a build without checks: what a build with checks asserts of itself is true
+   of files the kernel wrote alone ([Owed](#owed)).
 2. **The format's open questions.** Neither the vacuum nor a read of a part of a long value takes anything of the file,
    and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
    design.md, What a later version may add. The format stays at version 8.
@@ -659,7 +660,9 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   (2026-12-17): `hardwood_checks::files` changes the files of a database and then makes right what holds them together,
   from the leaves' checksums up to the journal's chain, so that a changed page is reached and believed. Each is opened,
   asked every read, written into, committed, checkpointed and opened again, through the kernel and over the simulated
-  system. It is a fuzz target of its own, `any_files`, and is run from seeds on every push.
+  system. It is a fuzz target of its own, `any_files`, and is run from seeds on every push. It holds that nothing
+  panics and that memory is bounded; that what goes through such a file ends is held by what a walk is refused
+  (`file.a-walk-ends`), and what a forged page is answered by `crates/kernel/tests/forged.rs`.
 
 - **A reader maps the lock file again and starts with nothing in memory.** A hold's readers share one store, opened by the first read of an attachment (design.md, Readers; track.md, R1), so a second snapshot opens no data file, and what one reader summed another is spared where its parent names it. Each `Hold::read` still maps the lock file and finds a free slot by looking at each of its process's slots in turn, so `cost.snapshot-opens-nothing` is not held: that is R4's. Stage 5, where reads are measured. Built (R4): the claim is held by `crates/checks/tests/snapshots.rs`.
 - **The tree as first written is right before it is fast.** A point read searches each page on its path in its
@@ -1152,17 +1155,22 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
       durable condition removed, a kept number is answered lost. `a_number_of_a_history_lost_whole_is_lost_once_the_next_epoch_s_commit_is_durable`
       holds it in the kernel.
 - **A build with checks asserts on content a file can be forged to.** Found by W26's forged page (2026-12-12): a
-  write into a leaf whose bytes were changed in the file and brought back to its checksum, well formed or not,
-  stopped at `a leaf's hash is moved by its changes to what its rows hash to` (`tree/build.rs`), in a store that
-  laid the page and in one that did not. A build without checks answered. Built (2026-12-17): a check a build makes of
-  itself is of what the write did, and not of what the file said: a leaf's hash is held to move by just what its rows'
-  do, and a branch written over is held to what a writer lays where the page read was what a writer lays. Drawn files
-  found more of the kind, and some that stopped a build without checks too, each refused now as not the tree's
-  (`Malformed::Reserved`): a value shorter than the field its tree sums, and keys out of order across two pages joined or
-  within a branch written. A space no reader would take is refused where it is written, and counts wrap and do not stop.
-  One took memory without end: the pages a value lies in were held to how many were given out, which a record says and
-  can be forged to say, so a link of a value of any length had each of its pages listed. What is reached is held to the
-  file's own length now (`Store::holds`), as what is free need not be.
+  write into a leaf whose bytes were changed in the file and brought back to its checksum, well formed or not, stops at
+  `a leaf's hash is moved by its changes to what its rows hash to` (`tree/build.rs`), in a store that laid the page and
+  in one that did not. A build without checks answers. Settled (2026-12-17): it stays so, and `file.any-bytes-safe` is of a build without checks.
+  Such a build compares what a short way came to with what the long way does, and each comparison rests on some truth of
+  the files the kernel writes: that no page is named twice, that a count is its rows', that a page is laid as the writer
+  lays it. Drawn files broke six of them and the review two more. Making each see that the file was not the kernel's, and
+  pass it by, was begun and is undone: it had no end, and a walk at each leaf read for it moved four counts of what a
+  write asks for. A page damaged and not forged is refused by its checksum in either build.
+
+  What stopped or misled a build without checks is refused now as not the tree's (`Malformed::Reserved`): a value shorter
+  than the field its tree sums; keys out of order across two pages joined or within a branch written; a branch with no
+  entries; a space no reader would take, where it is written; and a list of names, or of any rows asked for together, at
+  the first that does not come after the one before, since a page named over and over gives more of them than any file's
+  length bounds. Counts wrap. And the pages a value lies in are held to the file's own length (`Store::holds`), as what is
+  free need not be: they were held to how many were given out, which a record says, so that a link of a value of any
+  length had each of its pages listed.
 - **A feed reads the whole journal after its cursor each time.** `changes` takes no limit and gives each commit's
   ranges, not its rows, and reads the journal from its head every time it is asked: a consumer taking 500 at a
   time reads all that follows its cursor for each batch. Stage 5, where what a watch and a feed cost is read.
@@ -1332,7 +1340,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A long value is held to its hash at every read, the write that put it among the readers (2026-12-15, the owner's: not now, and not refused) | What is read back is held to what was put for the same reason as a page is. Not hashing it is up to 19 in 100 of a fill by ordinary puts (#464) and nothing read elsewhere | Large stores filled by ordinary puts, where `Db::load` does not serve, as not-building.md says |
 | The default page stays 4 KiB, and the format stays as it is: no branch page of its own size, no thinner child (2026-12-17, the owner, on hardwood#275; [track.md](track.md), E2 has the reading) | At 2 million rows of 8-byte keys a page of 16 KiB takes one level of four off, so a cold point read is 4 pages where 5. A settled commit of one key then writes 80 KiB where 24, one of a hundred spread 2.3 MB where 0.9. The file is 343 MB where 197 there, and at 500 thousand rows the other way round, 62 where 87: which is shorter turns on the rows. At 500 thousand rows 8 KiB takes the level off as 16 does, for 1.6 times the bytes a commit; it was not timed. Timed with every page at 16 KiB, a step and both replies were slower. Whoever wants the level can make a database at 16 KiB | Trees read mostly from the disk and little written, at a size where the level is had; the two changes of the format as [not-building.md](not-building.md) says |
 | Stage 5 is passed once five things are built: files drawn and opened as a database, the format settled for the vacuum and for a part of a long value, the map's handler run inside Node and Electron, the format's specification, and `stat` and `verify` at the door. The rest that was marked for it comes after it (2026-12-17, the owner's decision) | Every claim was held and the list was still some twenty pieces long, most of them costs and conveniences that v3 does without and that change nothing a file holds. These five are what cannot be put right later or must be known before v3 ships on it: a format is frozen by its first file kept, a damaged file or a fault in the host must not take the process down, and a file nobody can look into or describe cannot be mended | v3 finding one of the others needed before it can ship; it is then built first |
-| The format is left at version 8 for the vacuum and for a part of a long value, and a later version adds to it without refusing older files: the journal's segments say the version, a database is raised by a process alone in it before anything new is written, and a build reads every version back to the one v3 ships (2026-12-17) | Laid in now, the reach #194 gave each branch entry is one branch page in twelve more on every commit, and a list of chaining values is written with every long value. Neither makes possible what the file does not already allow: each saves the first walk, or the first whole reading. Both can be added by a bit that is refused today. Two things were in the way of that: the door told a segment of a later version as another refusal, and an open to read told a data file's as bad data. Both name the version now | The vacuum's first walk, or a value's first whole reading, measured to be what a user waits on |
+| The format is left at version 8 for the vacuum and for a part of a long value, and a later version adds to it without refusing older files: the journal's segments say the version, a database is raised by a process alone in it before anything new is written, and a build reads every version back to the one v3 ships (2026-12-17, its writer; the last binds every later release, and the owner has not been asked for it, so it can be taken back until v3 ships) | Laid in now, the reach #194 gave each branch entry is one branch page in twelve more on every commit, and a list of chaining values is written with every long value. Neither makes possible what the file does not already allow: each saves the first walk, or the first whole reading. Both can be added by a bit that is refused today. Two things were in the way of that: the door told a segment of a later version as another refusal, and an open to read told a data file's as bad data. Both name the version now | The vacuum's first walk, or a value's first whole reading, measured to be what a user waits on |
 
 ## Decisions reversed from the earlier design
 

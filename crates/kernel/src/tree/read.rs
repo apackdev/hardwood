@@ -319,6 +319,9 @@ impl<F: File> Db<F> {
             }
             (Kind::Branch, 2..) => {
                 let branch = Branch::open(&bytes)?;
+                if branch.is_empty() {
+                    return Err(Error::NotTheTree(Malformed::Reserved));
+                }
                 // Every separator whole, one after another in one buffer (W24): where each ends, and what its
                 // entry says of its child.
                 // No more than the page holds beside what each entry says of its child, and the prefix once an
@@ -478,7 +481,7 @@ impl<F: File> Db<F> {
             }
             let branch = Branch::open(&bytes)?;
             if branch.is_empty() {
-                return Ok(None);
+                return Err(Error::NotTheTree(Malformed::Reserved));
             }
             // The last entry whose separator is not past the key, and the first if none is: the first's separator
             // is the branch's fence, and not looked at.
@@ -623,8 +626,9 @@ impl<F: File> Db<F> {
     /// next one's, the first from wherever the branch does and the last to wherever it does, so they lie together and
     /// each end is searched for. The first entry's separator is the branch's fence, and not looked at.
     fn entries_within(&mut self, branch: &Branch<'_>, range: &Range) -> Result<core::ops::Range<usize>, Error> {
+        // Held to its structure, it had entries; changed since, it may have none, and is no branch.
         if branch.is_empty() {
-            return Ok(0..0);
+            return Err(Error::NotTheTree(Malformed::Reserved));
         }
         // How many entries after the first have a separator before `key`, or before it or at it.
         let mut below = |key: &[u8], or_at: bool| -> Result<usize, Error> {
@@ -693,6 +697,7 @@ impl<F: File> Db<F> {
         each: &mut dyn FnMut(&[u8], &[u8]) -> bool,
         key: &mut Bytes,
     ) -> Result<bool, Error> {
+        self.goes_into(1)?;
         if level == 1
             && let Some(more) = self.walk_in_parts(child, range, backward, each, key)?
         {
@@ -806,20 +811,23 @@ impl<F: File> Db<F> {
     /// [`Db::count_in`], of the page `child` and those under it, each searched where the store has it (R8). `covered`
     /// is whether the page's keys begin in the range, and whether they end in it.
     fn count_on_page(&mut self, child: &Child, level: u8, range: &Range, covered: (bool, bool)) -> Result<u64, Error> {
+        self.goes_into(1)?;
         let (bytes, is_leaf) = self.believed(child, level)?;
         if is_leaf {
             return Ok(self.cells_within(&Leaf::open(&bytes)?, range)?.len() as u64);
         }
         let branch = Branch::open(&bytes)?;
         let within = self.entries_within(&branch, range)?;
-        let mut count = 0;
+        let mut count = 0u64;
         for nth in within.clone() {
             let under = branch.entry(nth)?.child;
             // A page all of whose keys are in the range is counted by what the branch says of it, and not read.
-            count += match self.covered(&branch, nth, &within, range, covered)? {
+            let within_it = match self.covered(&branch, nth, &within, range, covered)? {
                 (true, true) => under.count,
                 covered => self.count_on_page(&under, level - 1, range, covered)?,
             };
+            // A page may be forged to say any count: the sum wraps, as any answer about such a file does.
+            count = count.wrapping_add(within_it);
         }
         Ok(count)
     }
@@ -833,6 +841,7 @@ impl<F: File> Db<F> {
         range: &Range,
         covered: (bool, bool),
     ) -> Result<Summary, Error> {
+        self.goes_into(1)?;
         let (bytes, is_leaf) = self.believed(child, level)?;
         let mut summary = Summary::NONE;
         if is_leaf {
@@ -933,7 +942,8 @@ impl<F: File> Db<F> {
     }
 
     /// Hold a branch to what turning it into entries holds it to, as [`Db::believe_leaf`] a leaf: each entry to the
-    /// page, and the rest of a separator that lies elsewhere read and held to its hash.
+    /// page, and the rest of a separator that lies elsewhere read and held to its hash. That it has an entry is held
+    /// where it is searched, every time: a page believed once is not summed again, and may have none since.
     fn believe_branch(&mut self, branch: &Branch<'_>) -> Result<(), Error> {
         let mut before: Option<Held<'_>> = None;
         for (nth, entry) in branch.entries().enumerate() {
@@ -956,6 +966,20 @@ impl<F: File> Db<F> {
             None => None,
         };
         Ok(Held { here: key.here, whole })
+    }
+
+    /// A walk sets out, of a tree or of every tree there is: none has gone into a page yet.
+    pub(super) fn sets_out(&mut self) {
+        self.pages_walked = 0;
+    }
+
+    /// The walk goes into `pages` more. A tree has each of its pages once, and no page is of two trees, so a walk that
+    /// goes into more than the file has is of no tree a writer made: a branch may be forged that names one page sixty
+    /// times over, and a few of them one under another would be walked for years. The file is asked how long it is only
+    /// where that many is more than it is known to be.
+    pub(super) fn goes_into(&mut self, pages: u64) -> Result<(), Error> {
+        self.pages_walked = self.pages_walked.saturating_add(pages);
+        if self.store.is_as_long_as(self.pages_walked) { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) }
     }
 
     /// Every row of `node` that is in `range`, in order or backward, until `each` says to stop. Whether it went
@@ -1075,14 +1099,14 @@ impl<F: File> Db<F> {
             }
             Node::Laid(..) | Node::Over(..) => self.count_in(&node.clone().by_rows(), level, range, low, high),
             Node::Branch(entries, _) => {
-                let mut count = 0;
+                let mut count = 0u64;
                 for (at, (separator, child)) in entries.iter().enumerate() {
                     let below = if at == 0 { low } else { separator.as_slice() };
                     let above = entries.get(at + 1).map(|(separator, _)| separator.as_slice()).or(high);
                     if misses(range, below, above) {
                         continue;
                     }
-                    count += self.count_in(child, level - 1, range, below, above)?;
+                    count = count.wrapping_add(self.count_in(child, level - 1, range, below, above)?);
                 }
                 Ok(count)
             }
@@ -1156,6 +1180,7 @@ impl<F: File> Db<F> {
         // Whatever keys it asks of, a read's answer is of the tree being there and of its layout: its name in the
         // catalog, which a make, a drop, a rename and a swap change.
         self.record(|ranges| ranges.name(tree));
+        self.sets_out();
         let commit = self.commit_at(at)?;
         let seen = if at == At::Writing { self.fetch_written(tree)? } else { self.committed(commit, tree)? };
         read(self, seen.as_ref())
@@ -1183,10 +1208,16 @@ impl<F: File> Db<F> {
         let mut names: Vec<Bytes> = Vec::new();
         if let Some(catalog) = commit.catalog {
             let all = (Bound::Unbounded, Bound::Unbounded);
+            let mut in_order = true;
+            self.sets_out();
             self.walk(&Node::Page(catalog), commit.height, &all, false, &mut |name, _| {
-                names.push(name.to_vec());
-                true
+                in_order = names.last().is_none_or(|before| before.as_slice() < name);
+                if in_order {
+                    names.push(name.to_vec());
+                }
+                in_order
             })?;
+            rising(in_order)?;
         }
         if let Some(write) = self.written().filter(|_| at == At::Writing) {
             names.retain(|name| !write.trees.contains_key(name));
@@ -1370,8 +1401,7 @@ impl<F: File> Db<F> {
         }
         let branch = Branch::open(&bytes)?;
         if branch.is_empty() {
-            (0..keys.len()).for_each(|nth| each(first + nth, None));
-            return Ok(());
+            return Err(Error::NotTheTree(Malformed::Reserved));
         }
         let mut from = 0;
         while from < keys.len() {
@@ -1419,10 +1449,19 @@ impl<F: File> Db<F> {
             self.reading(at, tree, |_, _| Ok(()))?;
             return Ok(rows);
         }
+        let mut in_order = true;
         self.scan_with(at, tree, range, backward, &mut |key, value| {
-            rows.push((key.to_vec(), value.to_vec()));
-            rows.len() < limit
+            in_order = rows.last().is_none_or(
+                |(before, _): &(Bytes, Bytes)| {
+                    if backward { key < before.as_slice() } else { before.as_slice() < key }
+                },
+            );
+            if in_order {
+                rows.push((key.to_vec(), value.to_vec()));
+            }
+            in_order && rows.len() < limit
         })?;
+        rising(in_order)?;
         Ok(rows)
     }
 
@@ -1491,10 +1530,13 @@ impl<F: File> Db<F> {
             Node::Page(under) => under.count,
             Node::Leaf(rows, _) => rows.len() as u64,
             Node::Laid(laid, _) => laid.len() as u64,
-            Node::Branch(entries, _) => entries.iter().map(|(_, child)| Self::count_of(child)).sum(),
+            // What a page says may be forged: the sums wrap.
+            Node::Branch(entries, _) => {
+                entries.iter().map(|(_, child)| Self::count_of(child)).fold(0, u64::wrapping_add)
+            }
             Node::Over(over, _) => {
-                let read: u64 = over.read().iter().map(|(_, child)| Self::count_of(child)).sum();
-                read + over.unread().map(|(_, under)| under.count).sum::<u64>()
+                let read = over.read().iter().map(|(_, child)| Self::count_of(child));
+                read.chain(over.unread().map(|(_, under)| under.count)).fold(0, u64::wrapping_add)
             }
         }
     }

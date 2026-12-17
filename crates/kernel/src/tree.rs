@@ -1005,6 +1005,8 @@ pub struct Db<F: File> {
     parts: Bytes,
     /// Where a walk of a leaf held as its bytes puts each key together (W45): asked for once, and lent to each walk.
     key_walked: Bytes,
+    /// How many pages the walk under way has gone into ([`Db::goes_into`]).
+    pages_walked: u64,
     /// The leaf last read by parts: read again before another is, it is read whole and kept.
     parted: Option<u64>,
     /// What each handle holds: the commit's place among the commits.
@@ -1452,6 +1454,13 @@ fn misses(range: &Range, low: &[u8], high: Option<&[u8]>) -> bool {
     below || above
 }
 
+/// What is collected from a walk came in order, or the walk is of a file the kernel did not write: nothing holds a page's
+/// keys to the separators over it, so one such can lead to the same page sixty times over, and again at each level, and
+/// what a walk gives is then bounded by nothing. A list of it ends at the first that does not come after the one before.
+fn rising(in_order: bool) -> Result<(), Error> {
+    if in_order { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) }
+}
+
 /// The store, to be changed through: only a tree's own is. One readers share is read and never written, so whatever
 /// would write it, or move the tree to another commit, is refused.
 fn own<F: File>(store: &mut Access<F>) -> Result<&mut Store<F>, Error> {
@@ -1529,6 +1538,7 @@ impl<F: File> Db<F> {
             in_parts: false,
             parts: Vec::new(),
             key_walked: Vec::new(),
+            pages_walked: 0,
             parted: None,
             held: BTreeMap::new(),
             handles: 0,

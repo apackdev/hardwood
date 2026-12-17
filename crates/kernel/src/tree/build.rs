@@ -334,6 +334,7 @@ impl<F: File> Db<F> {
     ) -> Result<(), Error> {
         match node {
             Node::Page(child) if child.stamp == seq => {
+                self.goes_into(1)?;
                 live.insert(child.page.get());
                 let (spills, children) = self.parts(child, level)?;
                 for spill in &spills {
@@ -420,15 +421,6 @@ impl<F: File> Db<F> {
                 #[cfg(debug_assertions)]
                 let stands = stands.filter(|_| !had.every_entry);
                 let Some(page) = stands else {
-                    // A page of a commit before names none by the write's number, in a file the kernel wrote. In another,
-                    // the entry would be taken here for a page the write spilled, and it is passed over where the
-                    // commit finds what it stops using: so nothing is held of that.
-                    #[cfg(debug_assertions)]
-                    if page::Header::read(over.page()).is_ok_and(|header| header.stamp != seq)
-                        && over.unread().any(|(_, under)| under.stamp == seq)
-                    {
-                        return Err(Error::NotTheTree(Malformed::Reserved));
-                    }
                     for (_, under) in over.unread() {
                         self.reached(&Node::Page(under), level - 1, seq, had, live)?;
                     }
@@ -508,6 +500,7 @@ impl<F: File> Db<F> {
             left.dropped.push((*child, level));
             return Ok(());
         }
+        self.goes_into(1)?;
         // Of a branch that stands in memory over this page, only the children the write read are asked after: the
         // rest the write has as this page names them (W38b), and none of its separators goes on elsewhere. Of any
         // other page read, every child is, and what it spilled.
@@ -609,6 +602,8 @@ impl<F: File> Db<F> {
         }
         let _ = every_entry;
         let mut left = Left::default();
+        // No page is gone into twice: what the write spilled is in none of what it left, and a page it left is in one tree.
+        self.sets_out();
         for tree in write.trees.values().flatten() {
             if let Some(root) = &tree.root {
                 self.reached(root, tree.height, write.seq, &mut had, &mut left.live)?;
@@ -903,15 +898,12 @@ impl<F: File> Db<F> {
         debug_assert_eq!(page::checksum(&page), Ok(checksum), "a page is sealed with its sum");
         // What its rows hash to is carried with it, each change moving it by the rows it took out and put in; the sum
         // over its rows is what it is held to, each row's value as the write holds it, not read back from where it was
-        // just placed, and as far from it as it was read: a page whose parent says another hash than its rows' is
-        // carried on as it is said, and only a walk of the whole tells it ([`Db::verify`] does not). What they are
-        // summed to is summed again, where the tree keeps a summary.
+        // just placed. What they are summed to is summed again, where the tree keeps a summary.
         let hash = laid.hash();
-        #[cfg(debug_assertions)]
-        assert_eq!(
-            hash.wrapping_sub(laid.off()),
+        debug_assert_eq!(
+            hash,
             buffer.rows().iter().fold(0u128, |hash, (key, value)| hash.wrapping_add(value.lift(key))),
-            "a leaf's hash is moved by its changes as what its rows hash to is"
+            "a leaf's hash is moved by its changes to what its rows hash to"
         );
         let mut summary = Summary::NONE;
         if !self.plan.counting && layout.summary() > 0 {
@@ -979,7 +971,7 @@ impl<F: File> Db<F> {
                 let mut parts = Vec::with_capacity(to - from);
                 for (separator, child) in &entries[from..to] {
                     parts.push(self.key_part(separator.as_ref(), prefix, limits)?);
-                    count += child.count;
+                    count = count.wrapping_add(child.count);
                     hash = hash.wrapping_add(u128::from_le_bytes(child.hash));
                     summary = summary.with(Summary::read(layout, &child.summary));
                 }
@@ -1113,12 +1105,23 @@ impl<F: File> Db<F> {
         // page is under the fence it was given. So the writer, given what was written, lays this page.
         #[cfg(debug_assertions)]
         {
+            let size = self.store.page_size();
             assert_eq!(below.len(), entries.len(), "each entry of a branch written over came to one page");
-            if Self::as_a_writer_lays(was, layout).is_some() {
-                let (laid, ..) = Self::laid_whole(below, seq, layout, was.len())
-                    .expect("a branch written over its separators is one page as a writer cuts it");
-                assert!(laid == page, "a branch written over its separators is the branch a writer lays");
+            let cuts = branch_cuts(below.len(), |at| below[at].0.as_ref(), wide, size, false);
+            assert_eq!(cuts.len(), 1, "a branch written over its separators is one page as a writer cuts it");
+            let (from, to, prefix) = cuts[0];
+            assert_eq!((from, to), (0, below.len()), "and all of its entries are in it");
+            let mut laid = vec![0; size];
+            let mut writer = branch::Writer::new(&mut laid, seq, &below[0].0.as_ref()[..prefix], wide as u8)
+                .expect("a prefix a page had is one a page may have");
+            for (key, under) in below {
+                let key = Part::whole(&key.as_ref()[prefix..]);
+                writer
+                    .push(&branch::Entry { key, child: under.child, summary: &under.summary[..wide] })
+                    .expect("what a page held, a page holds");
             }
+            writer.finish();
+            assert!(laid == page, "a branch written over its separators is the branch a writer lays");
             self.plan.nodes += 1;
             self.plan.laid_out += 1;
         }
@@ -1282,15 +1285,29 @@ impl<F: File> Db<F> {
         {
             let size = self.store.page_size();
             let separators = over.separators();
-            if Self::as_a_writer_lays(over.page(), layout).is_some_and(|came| came == over.said()) {
-                let below = Self::below_over(over, &separators, came, None, fence, seq);
-                assert_eq!(below.len(), over.len(), "each entry of a branch written over came to one page");
-                let (laid, counted, hashed, summed) = Self::laid_whole(&below, seq, layout, size)
-                    .expect("a branch written over its separators is one page as a writer cuts it");
-                assert!(laid == page, "a branch written over at the children read is the branch a writer lays");
-                assert_eq!((count, hash), (counted, hashed), "and what is under it is what its entries say, summed");
-                assert_eq!(summary.bytes(layout), summed.bytes(layout), "and its summary is theirs");
+            let below = Self::below_over(over, &separators, came, None, fence, seq);
+            assert_eq!(below.len(), over.len(), "each entry of a branch written over came to one page");
+            let cuts = branch_cuts(below.len(), |at| below[at].0.as_ref(), wide, size, false);
+            assert_eq!(cuts.len(), 1, "a branch written over its separators is one page as a writer cuts it");
+            let (from, to, prefix) = cuts[0];
+            assert_eq!((from, to), (0, below.len()), "and all of its entries are in it");
+            let mut laid = vec![0; size];
+            let mut writer = branch::Writer::new(&mut laid, seq, &below[0].0[..prefix], wide as u8)
+                .expect("a prefix a page had is one a page may have");
+            let (mut counted, mut hashed, mut summed) = (0u64, 0u128, Summary::NONE);
+            for (key, under) in &below {
+                let key = Part::whole(&key[prefix..]);
+                writer
+                    .push(&branch::Entry { key, child: under.child, summary: &under.summary[..wide] })
+                    .expect("what a page held, a page holds");
+                counted += under.count;
+                hashed = hashed.wrapping_add(u128::from_le_bytes(under.hash));
+                summed = summed.with(Summary::read(layout, &under.summary));
             }
+            writer.finish();
+            assert!(laid == page, "a branch written over at the children read is the branch a writer lays");
+            assert_eq!((count, hash), (counted, hashed), "and what is under it is what its entries say, summed");
+            assert_eq!(summary.bytes(layout), summed.bytes(layout), "and its summary is theirs");
             self.plan.nodes += 1;
             self.plan.laid_out += 1;
         }
@@ -1298,52 +1315,6 @@ impl<F: File> Db<F> {
         self.out_node(number, page);
         let child = Child { page: number, checksum, stamp: seq, interval: seq, count, hash: hash.to_le_bytes() };
         Ok(Some(Under { child, summary: summary.bytes(layout) }))
-    }
-
-    /// Whether `page` is the branch the writer lays of its entries: what they come to then, how many keys and what
-    /// those hash to. One that is not, or of which its parent says another count or hash, is one the kernel did not
-    /// write, since each branch it writes is held to both where it is made. It is written over as it lies, and there is
-    /// nothing to hold what that comes to to.
-    #[cfg(debug_assertions)]
-    fn as_a_writer_lays(page: &[u8], layout: Layout) -> Option<(u64, u128)> {
-        let branch = Branch::open(page).ok()?;
-        let mut entries = Vec::new();
-        for entry in branch.entries() {
-            let entry = entry.ok().filter(|entry| entry.key.rest.is_none())?;
-            let separator = [branch.prefix(), entry.key.here].concat();
-            entries.push((Fence::Owned(separator), Under::new(entry.child, entry.summary)));
-        }
-        let (laid, count, hash, _) = Self::laid_whole(&entries, branch.header().stamp, layout, page.len())?;
-        (laid == page).then_some((count, hash))
-    }
-
-    /// The page the writer lays of `entries`, if they are in order, it cuts them as one and it refuses none; and what
-    /// they come to: how many keys, what they hash to and their summary.
-    #[cfg(debug_assertions)]
-    fn laid_whole(
-        entries: &[(Fence<'_>, Under)],
-        seq: Seq,
-        layout: Layout,
-        size: usize,
-    ) -> Option<(Vec<u8>, u64, u128, Summary)> {
-        let wide = layout.summary();
-        if entries.is_empty() || !entries.is_sorted_by(|(one, _), (next, _)| one < next) {
-            return None;
-        }
-        let cuts = branch_cuts(entries.len(), |at| entries[at].0.as_ref(), wide, size, false);
-        let &[(_, _, prefix)] = &cuts[..] else { return None };
-        let mut laid = vec![0; size];
-        let mut writer = branch::Writer::new(&mut laid, seq, &entries[0].0[..prefix], wide as u8).ok()?;
-        let (mut count, mut hash, mut summary) = (0u64, 0u128, Summary::NONE);
-        for (key, under) in entries {
-            let key = Part::whole(&key[prefix..]);
-            writer.push(&branch::Entry { key, child: under.child, summary: &under.summary[..wide] }).ok()?;
-            count = count.wrapping_add(under.count);
-            hash = hash.wrapping_add(u128::from_le_bytes(under.hash));
-            summary = summary.with(Summary::read(layout, &under.summary));
-        }
-        writer.finish();
-        Some((laid, count, hash, summary))
     }
 
     /// Write what of a node is in memory, the lowest first, and say what it is to its parent: nothing, if it

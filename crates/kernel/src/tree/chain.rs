@@ -759,6 +759,11 @@ impl<F: File> Db<F> {
             return Err(Error::NotTheTree(Malformed::Reserved));
         }
         let count = spill.len / size;
+        // Each page names the one before it and is not itself before it, so there are no more of them than the file has:
+        // one may be forged that names itself.
+        if !self.store.is_as_long_as(count) {
+            return Err(Error::NotTheTree(Malformed::Reserved));
+        }
         let has = self.said.as_ref().and_then(|said| Some((said.seq, *said.chain.last()?)));
         // Newest first.
         let mut read: Vec<(Before, Vec<u8>)> = Vec::new();

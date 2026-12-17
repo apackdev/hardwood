@@ -285,9 +285,10 @@ fn version_refused<T>(opened: Result<T, Error>) -> Option<u32> {
 }
 
 /// A database is refused by the version of any one of its files: the data file, and each segment of the journal, the
-/// newest and the oldest among them, and a newest with no record in it, which is how raising one begins. So is one whose every process is gone, by each way of opening it, and by a making
-/// over it, which is what an open does that reads no header; and the data file and every segment are as they were. A
-/// version older than any this build reads is refused as a later one is.
+/// newest and the oldest among them, and a newest with no record in it, which is how raising one begins. So is one whose
+/// every process is gone, by each way of opening it, and by a making over it, which is what an open does that reads no
+/// header; and the data file and every segment are as they were. A version older than any this build reads is refused as a
+/// later one is.
 // holds: format.a-later-version-is-named
 #[test]
 fn a_database_is_refused_by_the_version_of_any_one_file_of_it() {
@@ -349,5 +350,162 @@ fn a_database_is_refused_by_the_version_of_any_one_file_of_it() {
             }
             assert!(files(&machine) == raised, "{name:?} of version {version}: a file was changed");
         }
+    }
+}
+
+/// A reader without a lock is open as the database is raised, which nothing can know of it. From its first read after, it
+/// is refused by the version the journal goes on in, whatever it reads, or expires once that segment is deleted, and is
+/// never given its rows, nor told that the database is damaged; whether or not it knows that version's first record. So
+/// is a process that joins one still there. Not raised, the same reader has its rows or expires.
+// holds: format.a-later-version-is-named
+#[test]
+fn a_reader_open_as_a_database_is_raised_is_refused_by_its_version() {
+    use hardwood_format::VERSION;
+    use hardwood_format::hash::crc32c;
+
+    // What is made of the segment the journal went on in, beneath the process that writes it.
+    let raise = |machine: &Machine, number: u64, known: bool| {
+        let mut file = machine.process().segment(number, false).expect("it is asked for").expect("it is there");
+        let mut header = [0; 44];
+        file.copy_out(0, &mut header).expect("it is read");
+        header[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
+        let sum = crc32c(0, &header[..40]);
+        header[40..].copy_from_slice(&sum.to_le_bytes());
+        file.write(0, &header).expect("it is written");
+        if !known {
+            let mut len = [0; 4];
+            file.copy_out(44, &mut len).expect("it is read");
+            let mut record = vec![0; u32::from_le_bytes(len) as usize];
+            file.copy_out(44, &mut record).expect("it is read");
+            record[4..8].fill(0);
+            record[8] = 200;
+            let sum = crc32c(0, &record);
+            record[4..8].copy_from_slice(&sum.to_le_bytes());
+            file.write(44, &record).expect("it is written");
+        }
+    };
+    for raised in [None, Some(false), Some(true)] {
+        for (rows, len) in [(200u64, 900), (60, 6_000)] {
+            let machine = Machine::new();
+            let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+            let round = |hold: &mut Hold<Process>, round: u64| {
+                for of in 0..4 {
+                    hold.transact(|db| {
+                        (0..rows)
+                            .filter(|n| n % 4 == of)
+                            .try_for_each(|n| db.put(b"t", &n.to_be_bytes(), &vec![(n + round) as u8; len]).map(drop))
+                    })
+                    .expect("it is committed");
+                }
+                hold.checkpoint().expect("it is taken");
+            };
+            round(&mut hold, 0);
+            let mut reader = Unlocked::open(machine.process(), WHICH, LEAST).expect("it opens");
+            let segments = |machine: &Machine| machine.process().segments().expect("they are listed");
+            let before = *segments(&machine).last().expect("there is one");
+            // Enough of it that the journal goes on into the next segment, before the first checkpoint since.
+            for n in 0..4u8 {
+                hold.transact(|db| db.put(b"more", &[n], &vec![n; 300_000])).expect("it is committed");
+            }
+            let (mut upto, mut refused, mut expired) = (before, 0, 0);
+            for nth in 1..=8 {
+                round(&mut hold, nth);
+                // Each segment the journal went on into, with a record in it, as a later version makes them.
+                let last = *segments(&machine).last().expect("there is one");
+                assert!(last > before, "the journal went on into another segment");
+                if let Some(known) = raised {
+                    (upto + 1..=last).for_each(|number| raise(&machine, number, known));
+                    upto = last;
+                }
+                let is_raised = raised.is_some();
+                let at = format!("raised {raised:?}, {rows} rows of {len}, {nth} checkpoints since it opened");
+                let read = reader.read(|db| {
+                    db.keep_pages(1);
+                    (0..rows).try_for_each(|n| {
+                        let has = db.get(tree::At::Writing, b"t", &n.to_be_bytes())?;
+                        assert_eq!(has, Some(vec![n as u8; len]), "{at}: row {n}");
+                        Ok(())
+                    })
+                });
+                match read {
+                    Ok(()) => assert!(!is_raised, "{at}: it is not told"),
+                    // Raised, once the segment it would go on into is deleted, as any reader left behind.
+                    Err(Error::Expired) if !is_raised || refused > 0 => expired += 1,
+                    refusal => {
+                        let said = format!("{at}: {refusal:?}");
+                        assert!(is_raised, "{said}");
+                        assert_eq!(version_refused(refusal), Some(VERSION + 1), "{said}");
+                        refused += 1;
+                    }
+                }
+                if is_raised {
+                    let joined = Hold::join(machine.process(), WHICH, LEAST, 1);
+                    assert_eq!(version_refused(joined), Some(VERSION + 1), "{at}: joined");
+                    let opened = Hold::open(machine.process(), WHICH, LEAST);
+                    assert_eq!(version_refused(opened), Some(VERSION + 1), "{at}: opened {:?}", segments(&machine));
+                }
+            }
+            let told = if raised.is_some() { refused > 1 && refused + expired == 8 } else { expired == 7 };
+            assert!(told, "{raised:?}, {rows} rows of {len}: {refused} refused, {expired} expired");
+        }
+    }
+}
+
+/// The last record of a journal, with a kind no build has or with something after its end, its checksum made its own: it
+/// follows the record before it, so it was written whole, and an open of either kind refuses the database by it, where it
+/// would otherwise open without the commit and say nothing. The same record following another is what a session before
+/// left past the end, and the journal ends at it.
+// holds: journal.a-whole-record-is-no-end
+#[test]
+fn a_record_written_whole_that_no_build_knows_is_refused_and_is_no_end() {
+    use hardwood_format::hash::crc32c;
+    use hardwood_format::journal::Record;
+    let machine = Machine::new();
+    let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    for n in 0..3u8 {
+        hold.transact(|db| db.put(b"t", &[n], &[n; 100])).expect("it is committed");
+    }
+    // As a process killed leaves it: the last record is the last commit's.
+    let files: Vec<_> = [Name::Data, Name::Segment(0)]
+        .map(|name| (name, machine.bytes(name).expect("it is there")))
+        .into_iter()
+        .collect();
+    let segment = &files[1].1;
+    let (mut last, mut at) = (44, 44);
+    while let Ok(record) = Record::read(&segment[at..]) {
+        (last, at) = (at, at + record.bytes());
+    }
+    let left = |change: &dyn Fn(&mut [u8])| {
+        let mut files = files.clone();
+        let record = &mut files[1].1[last..at];
+        change(record);
+        record[4..8].fill(0);
+        let sum = crc32c(0, record);
+        record[4..8].copy_from_slice(&sum.to_le_bytes());
+        Machine::left_with(files, None, 64 << 20)
+    };
+    let opened = |machine: &Machine| {
+        let read = Unlocked::open(machine.process(), WHICH, LEAST).map(|unlocked| unlocked.seq());
+        (read, Hold::open(machine.process(), WHICH, LEAST).map(|hold| hold.lock_file().committed()))
+    };
+    let newest = opened(&left(&|_| {})).0.expect("as it was left, it opens");
+    let refusal = |opened: Result<_, Error>| matches!(opened, Err(Error::Journal(journal::Error::Record { .. })));
+    let len = at - last;
+    for (what, change) in [
+        ("a kind there is not", &(|record: &mut [u8]| record[8] = 200) as &dyn Fn(&mut [u8])),
+        ("a byte that is zero", &|record| record[9] = 1),
+        ("an operation there is not", &|record| record[64] = 99),
+        ("an operation cut short", &|record| record[65..69].copy_from_slice(&u32::MAX.to_le_bytes())),
+    ] {
+        assert!(len > 69, "it has an operation");
+        let (read, hold) = opened(&left(change));
+        assert!(refusal(read), "{what}, opened to read: {read:?}");
+        assert!(refusal(hold), "{what}, opened to write");
+        let (read, hold) = opened(&left(&|record| {
+            change(record);
+            record[24] ^= 1;
+        }));
+        assert!(read.is_ok_and(|seq| seq < newest), "{what}, after another record: {read:?}");
+        assert!(hold.is_ok(), "{what}, after another record, opened to write");
     }
 }

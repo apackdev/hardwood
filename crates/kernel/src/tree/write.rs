@@ -248,6 +248,7 @@ impl<F: File> Db<F> {
         high: Option<&[u8]>,
     ) -> Result<u64, Error> {
         if let Node::Page(child) = node {
+            self.goes_into(1)?;
             *node = self.load_noted(child, level)?;
         }
         // A cut changes a leaf's rows as a whole, and may take entries from a branch.
@@ -268,7 +269,7 @@ impl<F: File> Db<F> {
             }
             Node::Branch(entries, read) => {
                 let entries = Rc::make_mut(entries);
-                let (mut gone, mut at) = (0, 0);
+                let (mut gone, mut at) = (0u64, 0);
                 while at < entries.len() {
                     let below = if at == 0 { low.to_vec() } else { entries[at].0.to_vec() };
                     let above =
@@ -278,7 +279,7 @@ impl<F: File> Db<F> {
                     let all = covers(range, &below, above.as_deref());
                     match &entries[at].1 {
                         Node::Page(child) if all => {
-                            gone += child.count;
+                            gone = gone.wrapping_add(child.count);
                             entries.remove(at);
                             // The branch has an entry fewer than its page, and is not that page written over.
                             read.was = None;
@@ -308,7 +309,10 @@ impl<F: File> Db<F> {
                             continue;
                         }
                         _ if misses(range, &below, above.as_deref()) => {}
-                        _ => gone += self.cut(&mut entries[at].1, level - 1, range, &below, above.as_deref())?,
+                        _ => {
+                            let cut = self.cut(&mut entries[at].1, level - 1, range, &below, above.as_deref())?;
+                            gone = gone.wrapping_add(cut);
+                        }
                     }
                     at += 1;
                 }
@@ -838,6 +842,7 @@ impl<F: File> Db<F> {
     ///
     /// As [`Db::put`].
     pub fn delete_range(&mut self, tree: &[u8], range: &Range) -> Result<u64, Error> {
+        self.sets_out();
         let gone = self.changing(tree, false, |db, held| {
             let height = held.height;
             match &mut held.root {

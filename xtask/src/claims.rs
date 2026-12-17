@@ -369,8 +369,15 @@ const CLAIMS: &[Claim] = &[
     ),
     claim(
         "file.any-bytes-safe",
-        "No file contents cause a panic, undefined behaviour or an allocation the file's size does not bound.",
+        "No file contents cause a panic, undefined behaviour or an allocation the file's size does not bound, in a build \
+         without checks.",
         &[by(1, Fuzz)],
+    ),
+    claim(
+        "file.a-walk-ends",
+        "Whatever goes through a tree's leaves and branches, or the chain its space is said in, goes into no more pages \
+         than its file has, whatever the file says: a file that leads it into more is refused.",
+        &[by(5, Sim)],
     ),
     claim(
         "format.golden",
@@ -392,7 +399,8 @@ const CLAIMS: &[Claim] = &[
         "format.a-later-version-is-named",
         "A database whose data file, or any one segment of whose journal, is of a version this build does not read is \
          refused with that version, by an open to write and by one to read, and nothing that was in its directory is \
-         changed.",
+         changed. A reader without a lock that was open as it was raised is refused so at its next read, or expires \
+         where the segment that says the version is deleted by then.",
         &[by(5, Sim)],
     ),
     claim(
@@ -406,6 +414,12 @@ const CLAIMS: &[Claim] = &[
         "format.the-examples-are-the-kernel-s",
         "Each example of the format's specification is byte for byte what the kernel writes of the rows it is said to be \
          of, and the database shown whole there opens, from what is shown alone, to the rows said.",
+        &[by(5, Sim)],
+    ),
+    claim(
+        "journal.a-whole-record-is-no-end",
+        "A record that comes to its checksum and follows the one before it, and is not one this build knows, is refused \
+         by every open, and never taken for where the journal ends; one that follows another record is taken for it.",
         &[by(5, Sim)],
     ),
     claim(

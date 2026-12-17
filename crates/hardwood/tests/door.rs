@@ -824,6 +824,11 @@ fn an_open_tells_a_file_not_hardwood_s_one_of_another_version_and_one_damaged() 
     assert!(matches!(refused("damaged-header", &flipped), Err(Error::Damaged(_))));
     let cut = |bytes: &mut Vec<u8>| bytes.truncate(bytes.len() - 100);
     assert!(matches!(refused("cut-short", &cut), Err(Error::Damaged(_))));
+    for len in [0, 1, 20, 35, 36, 4095] {
+        let name = format!("cut-to-{len}");
+        let answer = refused(&name, &|bytes| bytes.truncate(len));
+        assert!(matches!(answer, Err(Error::Damaged(_))), "{len} bytes left: {answer:?}");
+    }
 }
 
 /// A database of a later version is refused as that, whichever of its files says so, by an open to write and by one to
@@ -909,6 +914,19 @@ fn an_open_to_read_tells_a_file_not_hardwood_s_from_one_damaged() {
     let not_ours = |bytes: &mut Vec<u8>| bytes.iter_mut().for_each(|byte| *byte = b'x');
     assert_eq!(refused("read-not-hardwood", &not_ours), Err(Error::NotHardwood));
     assert!(matches!(refused("read-damaged", &|bytes| bytes[20] ^= 1), Err(Error::Damaged(_))));
+    // Cut short anywhere, in its header or with nothing left of it, it is what an open to write says it is.
+    for len in [0, 1, 20, 35, 36, 4095, 5000] {
+        let name = format!("read-cut-{len}");
+        let answer = refused(&name, &|bytes| bytes.truncate(len));
+        assert!(matches!(answer, Err(Error::Damaged(_))), "{len} bytes left: {answer:?}");
+    }
+    // One with nothing in it whose journal has nothing either is no database yet, and is not made one.
+    let dir = fresh("read-nothing");
+    std::fs::create_dir_all(&dir).expect("it is made");
+    std::fs::write(dir.join("data"), []).expect("it is written");
+    assert_eq!(ReadOnly::open(&dir).map(|_| ()), Err(Error::Io(std::io::ErrorKind::NotFound)));
+    assert_eq!(std::fs::read_dir(&dir).expect("it is there").count(), 1, "nothing is made");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Whether a commit is durable is a read, which syncs nothing: a process a recovery expired attaches again and is

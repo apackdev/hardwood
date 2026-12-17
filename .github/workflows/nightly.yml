@@ -39,21 +39,21 @@ jobs:
       # One test at a time: each says in its mark what it takes, and the model runs take gigabytes each, more than
       # a runner holds if several run at once.
       - run: cargo test --workspace -- --ignored --test-threads=1
+      # Files drawn and opened are of a build without checks (`crates/checks/src/files.rs`).
+      - run: cargo test --release -p hardwood-checks --test all -- --ignored files
 
   # `file.any-bytes-safe`, by the fuzzer: twenty minutes a night for each of these from the corpus the nights before left.
-  # `any_files` is run in a build without checks and in one with them, as each can stop where the other does not, both
-  # without the address sanitizer: nothing it runs is `unsafe`, and it tries ten inputs without it for each with it. What
-  # they take in all is limited. It is run with the sanitizer too, which limits any one allocation, touched or not, as
-  # `any_bytes` is. An input that fails is kept as an artifact, and is then a case in `crates/checks/tests/bytes.rs` or
-  # `files.rs` for ever.
+  # `any_files` is run in a build without checks, as `crates/checks/src/files.rs` says. Without the address sanitizer, since
+  # nothing it runs is `unsafe` and it tries ten inputs without it for each with it: what it takes in all is limited. And
+  # with the sanitizer, which limits any one allocation, touched or not, as `any_bytes` is. An input that fails is kept as
+  # an artifact, and is then a case in `crates/checks/tests/bytes.rs` or `files.rs` for ever.
   fuzz:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: bytes, target: any_bytes, build: --debug-assertions, sanitizer: address, limit: -malloc_limit_mb=16, longest: 65600 }
-          - { name: files, target: any_files, build: --release, sanitizer: none, limit: -rss_limit_mb=512, longest: 385 }
-          - { name: files-checked, target: any_files, build: --debug-assertions, sanitizer: none, limit: -rss_limit_mb=512, longest: 385 }
+          - { name: any-bytes, target: any_bytes, build: --debug-assertions, sanitizer: address, limit: -malloc_limit_mb=16, longest: 65600 }
+          - { name: any-files, target: any_files, build: --release, sanitizer: none, limit: -rss_limit_mb=512, longest: 385 }
           - { name: files-limited, target: any_files, build: --release, sanitizer: address, limit: -malloc_limit_mb=16, longest: 385 }
     runs-on: ubuntu-latest
     timeout-minutes: 60

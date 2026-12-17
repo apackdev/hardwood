@@ -53,6 +53,7 @@ impl<F: File> Db<F> {
         }
         // With no catalog there is no tree: one there was at `since` was dropped.
         let Some(catalog) = commit.catalog else { return Ok(true) };
+        self.sets_out();
         // The catalog's root's interval is the commit that last had it give way (`Db::build`), as a tree's root's is
         // its swapped: one that gave way since covers names its other entries covered, which its entries do not say.
         self.changed_under(&Node::Page(catalog), commit.height, names, since)
@@ -74,6 +75,7 @@ impl<F: File> Db<F> {
         if level <= 1 {
             return Ok(true);
         }
+        self.goes_into(1)?;
         let Node::Branch(entries, _) = self.load(child, level)? else { return Ok(true) };
         let first = match &range.0 {
             Bound::Included(key) | Bound::Excluded(key) => Self::under(&entries, key),

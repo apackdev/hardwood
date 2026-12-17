@@ -5,14 +5,20 @@
 //! checkpoint the journal records, whose record is held to a checksum and to the chain hash of the one before. So
 //! files of bytes drawn at random are turned away at the first record and nothing behind it is run. [`any_files`]
 //! takes the files of a database that was made, changes them where its input says, and then makes right what holds
-//! them together, from the leaves up ([`Sealing`]): so that a recovery takes the changed files for a database's, and
+//! them together, from the leaves up (`Sealing`): so that a recovery takes the changed files for a database's, and
 //! what was changed is met by whatever reads it. A change may also be made after that, and is then damage.
 //!
 //! What it holds is that nothing panics, whatever the files are, in anything a database is asked: an open with the
 //! journal replayed, and one that writes nothing; every read, of the newest commit and of a snapshot; every kind of
 //! write, committed and rolled back; a checkpoint, giving space back, a close, and the open after it; and a recovery
-//! of a session whose sync failed. What each answers is not looked at: of files that are nobody's, no answer is
+//! of a session whose sync failed; and a second process on the database beside the first, each following the other. What
+//! each answers is not looked at: of files that are nobody's, no answer is
 //! wrong. That no allocation is one the files' size does not bound is the fuzzer's to hold, as it is there.
+//!
+//! **It is of a build without checks.** What a build with checks asserts of itself is true of files the kernel wrote, and
+//! a page that is sealed and was not laid by it can break any of it: a page named twice, a count that is not its rows'. So
+//! what is held is what a program that uses the kernel is given, and [`any_files`] refuses to be run in the other. A page
+//! damaged and not sealed is refused by its checksum, and in either build.
 //!
 //! The lock file is drawn as it lies when nobody has the database open, which is when a file of it is found. While
 //! processes have it open it is memory they share, and what one of them writes there is the kernel's own.
@@ -45,9 +51,22 @@ const SUMMED: Layout =
 #[derive(Clone)]
 struct Files {
     data: Vec<u8>,
-    /// Each segment's number, its bytes up to the last that is not zero, and how many it is with the zeros.
+    /// Each segment's number, its bytes up to the end of its last record, and how many it is with the zeros after it.
     segments: Vec<(u64, Vec<u8>, u64)>,
     words: Vec<u64>,
+}
+
+/// Where the last record of a segment ends. A record may end in zeros, as a checkpoint's does where none was newest
+/// before it, so that is not where the zeros begin.
+fn end_of_records(segment: &[u8]) -> usize {
+    let mut at = journal::Segment::BYTES;
+    while let Some(len) = segment.get(at..at + 4).map(|four| u32::from_le_bytes(four.try_into().expect("4"))) {
+        if len < 40 {
+            break;
+        }
+        at += len as usize;
+    }
+    at.min(segment.len())
 }
 
 impl Files {
@@ -59,7 +78,7 @@ impl Files {
                 Name::Data => files.data = bytes,
                 Name::Segment(number) => {
                     let len = bytes.len() as u64;
-                    bytes.truncate(bytes.iter().rposition(|byte| *byte != 0).map_or(0, |at| at + 1));
+                    bytes.truncate(end_of_records(&bytes));
                     files.segments.push((number, bytes, len));
                 }
                 Name::Own(_) => {}
@@ -352,9 +371,11 @@ fn every_row(db: &mut Db<hardwood_sim::machine::Descriptor>, tree: &[u8], rows: 
 }
 
 /// The databases whose files are changed. One whose newest checkpoint is all there is to replay; one with every kind of
-/// operation after it, and its process gone without a word; and a small one of few pages, where a change drawn at
-/// random lands in something.
-static MADE: LazyLock<[Files; 3]> = LazyLock::new(|| {
+/// operation after it, and its process gone without a word; a small one of few pages, where a change drawn at random
+/// lands in something; and one as small with nothing to replay. A commit replayed is held to the hash of what there is as
+/// of it, so a changed row under one that a replay changes is refused there, and what comes after an open is run over such
+/// rows only where nothing is replayed.
+static MADE: LazyLock<[Files; 4]> = LazyLock::new(|| {
     let made = |rows: u32, tail: bool| {
         let machine = Machine::new();
         let mut hold = Hold::make(machine.process(), PAGE as u32, WHICH, LEAST, 1).expect("it is made");
@@ -383,7 +404,7 @@ static MADE: LazyLock<[Files; 3]> = LazyLock::new(|| {
         }
         Files::of(&machine)
     };
-    [made(400, false), made(400, true), made(8, true)]
+    [made(400, false), made(400, true), made(8, true), made(8, false)]
 });
 
 /// Keep going where something is refused: of files that are nobody's, a refusal is an answer.
@@ -461,6 +482,20 @@ fn written_every_way(hold: &mut Hold<Process>, one: &[u8], other: &[u8]) {
         db.delete_range(other, &(Bound::Included(key(200)), Bound::Unbounded))?;
         db.release(mark)
     }));
+    goes_on(hold.transact(|db| {
+        // Where what is there is what is expected, and where it is not.
+        let was = db.get(At::Writing, one, &key(8))?;
+        db.compare_and_put(one, &key(8), was.as_deref(), Some(&value(8, 50)))?;
+        db.compare_and_put(one, &key(9), Some(b"another"), None)?;
+        db.insert_if_absent(one, &key(8), &value(9, 40))?;
+        db.insert_if_absent(one, b"not there", &value(9, 40))
+    }));
+    goes_on(hold.transact(|db| {
+        let cursors = db.cursors(At::Writing)?;
+        let Some((name, seq)) = cursors.into_iter().next() else { return Ok(()) };
+        db.advance(&name, Some(seq), Seq::new(seq.epoch(), seq.place() + 1))?;
+        db.end_cursor(&name, Seq::new(seq.epoch(), seq.place() + 1))
+    }));
     goes_on(hold.transact(|db| db.delete_range(one, &(Bound::Unbounded, Bound::Excluded(key(30))))));
     goes_on(hold.transact(|db| db.swap(one, other)));
     goes_on(hold.transact(|db| {
@@ -519,6 +554,17 @@ fn opened(machine: &Machine, database: file::Database) {
     };
     read(&mut hold);
     written_every_way(&mut hold, b"t", b"summed");
+    // Another process on it, which follows what this one did, and is followed.
+    if let Some(mut other) = goes_on(Hold::open(machine.process(), database, LEAST)) {
+        goes_on(other.transact(|db| db.put(b"t", b"of another", b"process")));
+        goes_on(hold.transact(|db| db.put(b"t", b"of this one", b"after it")));
+        read(&mut other);
+        goes_on(other.transact(|db| every_row(db, b"summed", 20)));
+        goes_on(other.checkpoint());
+        goes_on(hold.catch_up());
+        read(&mut hold);
+        other.close(true);
+    }
     goes_on(hold.sync());
     goes_on(hold.checkpoint());
     goes_on(hold.give_back(1));
@@ -544,8 +590,11 @@ fn opened(machine: &Machine, database: file::Database) {
 ///
 /// # Panics
 ///
-/// If something that opens, reads or writes a database does what the module says it never does.
+/// If something that opens, reads or writes a database does what the module says it never does, and in a build with
+/// checks, of which it is not held.
 pub fn any_files(data: &[u8]) {
+    let with_checks = cfg!(debug_assertions);
+    assert!(!with_checks, "what a build with checks asserts is of files the kernel wrote: run it in release");
     let Some((how, changes)) = data.split_first() else { return };
     let mut files = MADE[usize::from(how & 3) % MADE.len()].clone();
     let changes = || changes.as_chunks::<6>().0.iter().take(64);
@@ -582,5 +631,135 @@ mod tests {
             let (_, trees) = hold.transact(|db| db.trees(At::Newest)).expect("it is read");
             assert!(trees.len() >= 3, "{trees:?}");
         }
+    }
+
+    /// The checkpoint a recovery of the files stands on, if it stands on one.
+    fn stands_on(files: &Files) -> Option<Seq> {
+        match Unlocked::open(files.machine().process(), WHICH, LEAST) {
+            Ok(unlocked) => Some(unlocked.on()),
+            // Refused past it, for what a commit after it comes to over the changed page.
+            Err(Error::Replayed { .. }) => Some(Seq::new(1, 5)),
+            Err(_) => None,
+        }
+    }
+
+    /// A changed page is believed once it is sealed, and is not where it is not: else what the drawn files hold is of
+    /// nothing but checksums. Each leaf the newest checkpoint reaches, its last byte changed, which is of its first row's
+    /// value: a recovery stands on that checkpoint with the files sealed, and without goes back to the one before.
+    #[test]
+    fn a_changed_page_is_believed_where_it_is_sealed_and_only_there() {
+        for files in MADE.iter() {
+            let newest = stands_on(files).expect("it opens");
+            assert_eq!(newest, Seq::new(1, 5), "it is of the last commit before it was taken");
+            let (mut reached, mut believed) = (0, 0);
+            for page in 1..files.data.len() / PAGE {
+                let mut changed = files.clone();
+                changed.data[page * PAGE + PAGE - 1] ^= 1;
+                if changed.data[page * PAGE] != 1 || stands_on(&changed) == Some(newest) {
+                    continue;
+                }
+                reached += 1;
+                changed.seal();
+                believed += usize::from(stands_on(&changed) == Some(newest));
+            }
+            // One is the catalog's, whose last byte is of a root's entry, and that is no entry once it is changed.
+            assert!(
+                reached >= 4 && believed + 1 >= reached,
+                "{believed} of the {reached} leaves it reads were believed"
+            );
+        }
+    }
+
+    /// A page named by every entry of the branch over it, and that by every entry of the one over it, and so on: the
+    /// names a catalog has are then as many as the paths to them, which no file's length bounds. The list of them is
+    /// refused where a name does not come after the one before, and a recovery, which lists them, stands on no such
+    /// checkpoint.
+    // holds: file.a-walk-ends
+    #[test]
+    fn a_catalog_whose_pages_are_named_over_and_over_lists_no_more_names_than_it_has() {
+        use hardwood_format::leaf;
+        let files = &MADE[0];
+        // What the newest checkpoint's record carries.
+        let (nth, at) = {
+            let mut newest = None;
+            for (nth, (_, segment, _)) in files.segments.iter().enumerate() {
+                let mut at = journal::Segment::BYTES;
+                while let Some(len) =
+                    segment.get(at..at + 4).map(|four| u32::from_le_bytes(four.try_into().expect("4")))
+                {
+                    if segment[at + 8] == 3 {
+                        newest = Some((nth, at + 40));
+                    }
+                    at += len as usize;
+                }
+            }
+            newest.expect("it has a checkpoint")
+        };
+        let root = u48_at(&files.segments[nth].1, at + 25).expect("it has a catalog");
+        let stamp = page::Header::read(&files.data[root as usize * PAGE..][..PAGE]).expect("a page").stamp;
+        // Leaves an open reads nothing of, written over: nothing here reads the trees they may be of.
+        let unread = |page: &u64| {
+            let mut changed = files.clone();
+            changed.data[*page as usize * PAGE + PAGE - 1] ^= 1;
+            files.data[*page as usize * PAGE] == 1 && stands_on(&changed) == Some(Seq::new(1, 5))
+        };
+        let over: Vec<u64> = (2..(files.data.len() / PAGE) as u64).filter(unread).take(4).collect();
+        assert_eq!(over.len(), 4);
+        // Over the catalog as it was, whose names named again are out of order. And over a leaf of no rows, where nothing
+        // is out of order and nothing is found, and what ends the walk is how many pages the file has.
+        for (wide, empty) in [(1, false), (60, false), (60, true)] {
+            let (mut files, mut root, mut over) = (files.clone(), root, &over[..]);
+            if empty {
+                (root, over) = (over[0], &over[1..]);
+                let page = &mut files.data[root as usize * PAGE..][..PAGE];
+                page.fill(0);
+                leaf::Writer::new(page, stamp, &[]).expect("a page holds it").finish();
+            }
+            let files = over_and_over(files, (nth, at), (root, stamp), over, wide);
+            let opened = Unlocked::open(files.machine().process(), WHICH, LEAST);
+            match opened {
+                Ok(mut unlocked) if wide == 1 => {
+                    let names = unlocked.read(|db| db.trees(At::Writing)).expect("the catalog is as it was");
+                    assert!(names.len() >= 3, "{names:?}");
+                }
+                opened => {
+                    assert_eq!(opened.map(|_| wide).err(), Some(Error::NoCheckpoint), "{wide} entries, empty: {empty}")
+                }
+            }
+        }
+    }
+
+    /// The files with the pages `over` written over as branches of `wide` entries, all of the first leading to `root`, of
+    /// the next to the first, and the last named the catalog's root by what the checkpoint's record at `carries` says.
+    fn over_and_over(
+        mut files: Files,
+        (nth, at): (usize, usize),
+        (root, stamp): (u64, Seq),
+        over: &[u64],
+        wide: u16,
+    ) -> Files {
+        use hardwood_format::PageNumber;
+        use hardwood_format::branch::{self, Child};
+        use hardwood_format::leaf::Part;
+        let mut below = root;
+        for &number in over {
+            let mut page = vec![0; PAGE];
+            let mut writer = branch::Writer::new(&mut page, stamp, &[], 0).expect("a page holds it");
+            for n in 0..wide {
+                let page = PageNumber::new(below).expect("a page");
+                let child = Child { page, checksum: 0, stamp, interval: stamp, count: 1, hash: [0; 16] };
+                let key = n.to_be_bytes();
+                writer.push(&branch::Entry { key: Part::whole(&key), child, summary: &[] }).expect("there is room");
+            }
+            writer.finish();
+            files.data[number as usize * PAGE..][..PAGE].copy_from_slice(&page);
+            below = number;
+        }
+        let carries = &mut files.segments[nth].1[at..];
+        carries[25..31].copy_from_slice(&below.to_le_bytes()[..6]);
+        carries[75] += over.len() as u8;
+        files.words = Vec::new();
+        files.seal();
+        files
     }
 }
