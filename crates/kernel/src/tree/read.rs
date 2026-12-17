@@ -31,6 +31,11 @@ impl<F: File> Db<F> {
         for run in &runs {
             self.store.holds(run.page, run.pages * size)?;
         }
+        // No page is in two of its runs, so together they are no longer than the file, and neither is the value.
+        let pages = runs.iter().fold(0u64, |pages, run| pages.saturating_add(run.pages));
+        if !self.store.is_as_long_as(pages) {
+            return Err(Error::NotTheTree(Malformed::Reserved));
+        }
         Ok((runs, Some(head.resumed())))
     }
 

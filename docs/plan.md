@@ -9,37 +9,36 @@ what closes it.
 
 Stages 0 to 4 have passed their gates: 2, 3 and 4 on the whole run of 2026-12-16 at c78a152d (49910918436), started by
 hand, in which all 92 jobs passed and the 151 names missed or timed out on are those let stand. Stage 5 holds every claim
-it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at. It is not passed. What is left:
+it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at. It is not passed: five things are
+built first, and everything else that was marked for it comes after it (the owner, 2026-12-17;
+[Decisions](#decisions-made-in-this-repository)). In the order they are built:
 
-- **v3's word**, the part no check here computes: v3's design saying in elmdb's repository that the door and the
-  format serve it as they are ([below](#how-a-gate-is-passed)). elmdb's #382 says it, and is not merged (2026-12-17).
-  What v3 still asked for is answered: #273 and #274 are built ([track.md](track.md), E4 and E3), and on #275 the page
-  stays 4 KiB and the format as it is (the owner, 2026-12-17; E2).
-- **Seven things the table below says stage 5 builds**: the format's specification as a document; `verify`, `stat`,
-  `dump` and `export` at the door; a reading past memory; and every baseline read again, of which dropping an index
-  (`baseline.drop-index`) has been read of LMDB alone.
-- **What [Owed](#owed) marks stage 5 and is not built.** At the door: a database shared across threads; a unit that
-  passes over a commit that maintains; the trees and the cursors listed; what a kept read holds back, and reads put
-  off, reported (both with `stat`). Of reads: a part of a long value read without the whole; a feed read from its
-  cursor and not from the journal's head. Of commits: a checkpoint in the background; one sync for all the long values
-  and loads of a write; what a write did let go of before it commits; the bound on its nodes measured; a commit cut
-  once; a leaf cut or joined not hashed again whole; a free extent punched once; the catalog's pages joined, and the
-  two limits of joining read. Of systems: the map on Windows, and what a cut does there; the map's fault handler run
-  on Linux on Arm and macOS on x86, and inside Node and Electron; a page cut off inside a system page named for what
-  it is; the wake on macOS before 14.4.
+1. **Damaged files.** A `Db` opened over a fuzzer's files, and a build with checks that stops at no forged page.
+   Built (2026-12-17): `hardwood_checks::files`, the target `any_files`, and what it found mended.
+2. **The format's open questions.** Whether the vacuum, and reading a part of a long value, take anything of the file:
+   the format is frozen when v3 ships, so what they need of it is in it by then.
+3. **Node and Electron.** The map's fault handler run inside each, a fault in the copy and one outside it.
+4. **The format's specification**, written once those questions are answered.
+5. **`stat` and `verify` at the door.**
 
-No claim asks for anything in the last two, so `cargo xtask gate 5` does not say so. Two more are marked for gates
-already passed and are not built:
+Then the stage is passed, on one whole run started by hand at the commit that holds them. v3's word is given: elmdb's
+#382, merged 2026-12-17, says the door and the format serve it as they are ([below](#how-a-gate-is-passed)). What v3
+asked for and has not been given, it does without; elmdb's `docs/v3/seam.md`, §4.2, says how.
 
-- **A `Db` opened over a fuzzer's bytes**, stage 2's. `file.any-bytes-safe` is due by gate 1 and the ledger has it as
-  held, and it says more than is shown: the fuzz target reaches the format's readers and the store, and no drawn bytes
-  reach a `Db`. A build with checks is known to panic on a forged page (Owed, "A build with checks asserts on content a
-  file can be forged to"); a build without them answers.
-- **The vacuum**, stage 4's, which no claim asks for.
+**After stage 5**, and not part of what "done" means. An entry of [Owed](#owed) that says "Stage 5" and is not built is
+one of these, unless it is one of the five:
 
-Whether a stage passes with what is marked for its gate still owed is the owner's to say, and is not said
-(2026-12-17). v3 does without what it asked of the door and has not been given; elmdb's `docs/v3/seam.md`, §4.2, says
-how.
+- At the door: `dump` and `export`; a database shared across threads; a unit that passes over a commit that maintains;
+  the trees and the cursors listed.
+- Of reads: a part of a long value read without the whole, past what the second of the five settles of the format; a
+  feed read from its cursor and not from the journal's head; a reading past memory; every baseline read again, of which
+  dropping an index (`baseline.drop-index`) has been read of LMDB alone.
+- Of commits: a checkpoint in the background; one sync for all the long values and loads of a write; what a write did
+  let go of before it commits; the bound on its nodes measured; a commit cut once; a leaf cut or joined not hashed again
+  whole; a free extent punched once; the catalog's pages joined, and the two limits of joining read.
+- Of space: the vacuum, past what the second of the five settles of the format.
+- Of systems: the map on Windows, and what a cut does there; the map's handler run on Linux on Arm and macOS on x86; a
+  page cut off inside a system page named for what it is; the wake on macOS before 14.4.
 
 Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
@@ -155,7 +154,7 @@ Six stages. No stage starts until the one before it has passed its gate, and a g
 | 2 · Commit protocol | Journal, checkpoints, recovery, locks, reader slots and leases, wake, `durable(seq)`, the door | Every crash ordering opens to a durable prefix. `kill -9` at every commit step on three systems. A step, an output gate and several processes each work as an exemplar |
 | 3 · Reads that know what they read | Tracked reads, changed-since, the journal as a feed with cursors | Tracked reads shown to miss nothing. A stamp never hides a change. A watch and a feed consumer each work as an exemplar |
 | 4 · Staged values and space | Leased extents, stream-in and append; bulk load, root swap, maintenance commits; restore and reset as commits; giving space back by punching holes and by the vacuum | Replay never allocates over a staged value. The probes for punching a hole under a live mapping pass on macOS and Windows. A streamed reply and a text index each work as an exemplar |
-| 5 · The kernel, whole | Reads: a page searched in its bytes and not turned into rows, then the mapped door, each page copied out of it as `pread` copies one now, both before any speed is recorded, and kernels that search the map in place only if a speed record asks for them; a reading past memory; the door's interface settled against v3's design; the format specification and golden files; `verify`, `stat`, `dump` and `export`; every baseline read again | Every claim held. Reads no slower and durable commits faster than LMDB's baselines |
+| 5 · The kernel, whole | Reads: a page searched in its bytes and not turned into rows, then the mapped door, each page copied out of it as `pread` copies one now, both before any speed is recorded, and kernels that search the map in place only if a speed record asks for them; the door's interface settled against v3's design; the format specification and golden files; `verify` and `stat`; what of this is left for after it is said above | Every claim held. Reads no slower and durable commits faster than LMDB's baselines |
 
 - **Stages 0 to 2 need nothing from elmdb.** A tree and a commit protocol are right or wrong on their own.
 - **Stages 3 and 4 are where a consumer shapes the kernel**, and they are the ones v3's design reads while they are
@@ -205,7 +204,7 @@ one that builds it. The first design passed an adversarial review and then faile
 review stands in for one.
 
 A check too long for every push is marked `#[ignore]` with what it takes said in the mark, and is run every night
-on master by the nightly tier (`.github/workflows/nightly.yml`), which also runs the fuzz target for twenty
+on master by the nightly tier (`.github/workflows/nightly.yml`), which also runs each fuzz target for twenty
 minutes from the corpus the nights before left, Miri over the format, the simulated file and the
 kernel, the crates that hold `unsafe` under AddressSanitizer, and every mutant of the format and the kernel: each
 against their own tests, and what lives against the harness's. A gate's pull request names the whole run it stands on. Some of those mutants are also run by hand
@@ -222,7 +221,7 @@ hand at the commit that needs it; the scheduled nights only find faults to mend,
   once the gate passes. It is what v3's cutover goes ahead on. Nothing after it is counted.
 
 **What ever failed is kept.** A fuzz input that fails is kept as the night's artifact and becomes a case in
-`crates/checks/tests/bytes.rs`; a seed of the harness that fails becomes a case, with the operations it shrank
+`crates/checks/tests/bytes.rs` or `files.rs`, by its target; a seed of the harness that fails becomes a case, with the operations it shrank
 to, in the test file of the claim it failed (`crates/checks/tests/`). Both are then run on every push, and so
 every night.
 
@@ -648,12 +647,13 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   reading says what the read costs. Since 2026-12-11 a join is weighed against every page what it joins was read
   as, where joins made the first, and not the last two alone, and the separator falls on the entry the join gives it;
   a group of one page is never left alone (the night's long test found both, `docs/notebook.md`).
-- **No bytes of a file reach the tree yet.** `file.any-bytes-safe` is held for the format's readers and the
-  store (`hardwood_checks::bytes`, and the target in `fuzz/`). A `Db` reads a page only if its checksum is what
-  its parent says, up to a root the kernel holds in memory, so nothing a fuzzer writes reaches a load, a
-  spilled value, a scan or a commit's reads: for the tree the claim holds of nothing. Stage 2, where the
-  journal gives a root from the file: the target then has a second arm, a `Db` opened over such bytes and asked
-  every read.
+- **No bytes of a file reach the tree yet.** `file.any-bytes-safe` was held for the format's readers and the store
+  (`hardwood_checks::bytes`). A `Db` reads a page only if its checksum is what its parent says, up to a root the journal
+  names, so nothing a fuzzer wrote reached a load, a spilled value, a scan or a commit's reads. Stage 2. Built
+  (2026-12-17): `hardwood_checks::files` changes the files of a database and then makes right what holds them together,
+  from the leaves' checksums up to the journal's chain, so that a changed page is reached and believed. Each is opened,
+  asked every read, written into, committed, checkpointed and opened again, through the kernel and over the simulated
+  system. It is a fuzz target of its own, `any_files`, and is run from seeds on every push.
 
 - **A reader maps the lock file again and starts with nothing in memory.** A hold's readers share one store, opened by the first read of an attachment (design.md, Readers; track.md, R1), so a second snapshot opens no data file, and what one reader summed another is spared where its parent names it. Each `Hold::read` still maps the lock file and finds a free slot by looking at each of its process's slots in turn, so `cost.snapshot-opens-nothing` is not held: that is R4's. Stage 5, where reads are measured. Built (R4): the claim is held by `crates/checks/tests/snapshots.rs`.
 - **The tree as first written is right before it is fast.** A point read searches each page on its path in its
@@ -1147,10 +1147,16 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
       holds it in the kernel.
 - **A build with checks asserts on content a file can be forged to.** Found by W26's forged page (2026-12-12): a
   write into a leaf whose bytes were changed in the file and brought back to its checksum, well formed or not,
-  stops at `a leaf's hash is moved by its changes to what its rows hash to` (`tree/build.rs`), in a store that
-  laid the page and in one that did not, so it is older than W26. A build without checks answers. Open: whether
-  that assertion becomes a refusal. `crates/checks/tests/laid.rs` writes into the forged page only in a build
-  without checks, and says why.
+  stopped at `a leaf's hash is moved by its changes to what its rows hash to` (`tree/build.rs`), in a store that
+  laid the page and in one that did not. A build without checks answered. Built (2026-12-17): a check a build makes of
+  itself is of what the write did, and not of what the file said: a leaf's hash is held to move by just what its rows'
+  do, and a branch written over is held to what a writer lays where the page read was what a writer lays. Drawn files
+  found more of the kind, and some that stopped a build without checks too, each refused now as not the tree's
+  (`Malformed::Reserved`): a value shorter than the field its tree sums, and keys out of order across two pages joined or
+  within a branch written. A space no reader would take is refused where it is written, and counts wrap and do not stop.
+  One took memory without end: the pages a value lies in were held to how many were given out, which a record says and
+  can be forged to say, so a link of a value of any length had each of its pages listed. What is reached is held to the
+  file's own length now (`Store::holds`), as what is free need not be.
 - **A feed reads the whole journal after its cursor each time.** `changes` takes no limit and gives each commit's
   ranges, not its rows, and reads the journal from its head every time it is asked: a consumer taking 500 at a
   time reads all that follows its cursor for each batch. Stage 5, where what a watch and a feed cost is read.
@@ -1319,6 +1325,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A page a store wrote is read from the file and summed before that store believes it (2026-12-15, refused by the owner; it was owed here as W26's second part) | It is the file that is believed, not what was meant (`Store::write`): a write the system took and did not store as given is found at the next read. Believing the page as written was 1.5, 2.3 and 1.2 in 100 of the same rows by its trial | As not-building.md says |
 | A long value is held to its hash at every read, the write that put it among the readers (2026-12-15, the owner's: not now, and not refused) | What is read back is held to what was put for the same reason as a page is. Not hashing it is up to 19 in 100 of a fill by ordinary puts (#464) and nothing read elsewhere | Large stores filled by ordinary puts, where `Db::load` does not serve, as not-building.md says |
 | The default page stays 4 KiB, and the format stays as it is: no branch page of its own size, no thinner child (2026-12-17, the owner, on hardwood#275; [track.md](track.md), E2 has the reading) | At 2 million rows of 8-byte keys a page of 16 KiB takes one level of four off, so a cold point read is 4 pages where 5. A settled commit of one key then writes 80 KiB where 24, one of a hundred spread 2.3 MB where 0.9. The file is 343 MB where 197 there, and at 500 thousand rows the other way round, 62 where 87: which is shorter turns on the rows. At 500 thousand rows 8 KiB takes the level off as 16 does, for 1.6 times the bytes a commit; it was not timed. Timed with every page at 16 KiB, a step and both replies were slower. Whoever wants the level can make a database at 16 KiB | Trees read mostly from the disk and little written, at a size where the level is had; the two changes of the format as [not-building.md](not-building.md) says |
+| Stage 5 is passed once five things are built: files drawn and opened as a database, the format settled for the vacuum and for a part of a long value, the map's handler run inside Node and Electron, the format's specification, and `stat` and `verify` at the door. The rest that was marked for it comes after it (2026-12-17, the owner's decision) | Every claim was held and the list was still some twenty pieces long, most of them costs and conveniences that v3 does without and that change nothing a file holds. These five are what cannot be put right later or must be known before v3 ships on it: a format is frozen by its first file kept, a damaged file or a fault in the host must not take the process down, and a file nobody can look into or describe cannot be mended | v3 finding one of the others needed before it can ship; it is then built first |
 
 ## Decisions reversed from the earlier design
 
