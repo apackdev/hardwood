@@ -50,6 +50,7 @@ use core::cell::RefCell;
 use core::fmt;
 use core::ops::Bound;
 
+use hardwood_format::branch::Child;
 use hardwood_format::file::Database;
 use hardwood_format::hash::{Blake3, Hash128};
 use hardwood_format::journal::{Kind, Op, Record};
@@ -434,6 +435,83 @@ impl Loading {
     pub fn into_leases(self) -> Vec<Lease> {
         self.leases
     }
+}
+
+/// What a database's files hold as of a commit ([`Hold::stat`]): how the data file's pages are used, how much journal
+/// is kept, and who reads. Every page given out is the file's own first page, or kept, free, leased or waiting, and
+/// one of those alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Stat {
+    /// The commit it is of: the newest there was.
+    pub seq: Seq,
+    /// How many bytes a page is.
+    pub page_size: u32,
+    /// How many bytes the data file is, as this process last knew it: as many pages as have been given out, and room
+    /// grown and not yet given out.
+    pub file_bytes: u64,
+    /// How many pages have been given out, the file's own first page among them.
+    pub given_out: u64,
+    /// The pages the commit reaches, its trees', its values' and those that say where its space is; and those under a
+    /// subtree a commit stopped using whole that has not been taken apart since ([`Stat::dropped`]).
+    pub kept: u64,
+    /// The pages free to be given out.
+    pub free: u64,
+    /// The pages leased to values staged and trees loaded aside, and not yet in a commit.
+    pub leased: u64,
+    /// The pages a commit stopped using, which are given out again once no read and no checkpoint a recovery may
+    /// start from wants them.
+    pub waiting: u64,
+    /// Of those, the pages a read holds back: those that commits after the oldest snapshot read stopped using.
+    pub held_by_reads: u64,
+    /// Of those, the pages a kept read holds back, a running backup being one.
+    pub held_by_kept: u64,
+    /// How many subtrees commits stopped using whole and have not taken apart: their pages are counted as kept,
+    /// and wait once taken apart.
+    pub dropped: u64,
+    /// How many times a commit could not read a subtree it was taking apart, and left it for the next: in this
+    /// process, since it opened.
+    pub put_off: u64,
+    /// The bytes of the journal's segments up to its tail, their headers among them: each before the tail's, as long as
+    /// this process knows it to be, and the tail's up to the tail.
+    pub journal_bytes: u64,
+    /// How many segments of the journal there are.
+    pub segments: u64,
+    /// How many reads have a slot: starting, given a snapshot or holding one, and not marked expired.
+    pub reads: u64,
+    /// How many of them are kept: no writer marks them expired.
+    pub kept_reads: u64,
+    /// The oldest snapshot a read holds.
+    pub oldest_read: Option<Seq>,
+    /// The oldest snapshot a kept read holds.
+    pub oldest_kept: Option<Seq>,
+}
+
+/// What [`Hold::verify`] read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Verified {
+    /// The commit whose pages it read.
+    pub seq: Seq,
+    /// How many pages it read, those of values and of long keys among them.
+    pub pages: u64,
+}
+
+/// Read every page commit `seq` reaches from `file`, each held to what names it, as a recovery holds a checkpoint's
+/// but all of it: a tree of its own, followed to the commit as the lock file or the journal says it, its catalog's root
+/// held to its checksum, stamp, count and hash there and the newest page of its space to its hash; and say how many
+/// pages it read.
+fn verify_commit<F: File>(
+    file: F,
+    seq: Seq,
+    catalog: Option<(Child, u8)>,
+    space: Option<Spill>,
+) -> Result<u64, tree::Error> {
+    let mut tree = Db::open(file)?;
+    tree.follow(seq, catalog, space)?;
+    tree.verify(Seq::NONE)?;
+    tree.verify_space()?;
+    Ok(tree.pages_walked())
 }
 
 /// One process's hold on a database for writing: its system, the lock file, its journal and its tree.
@@ -1255,6 +1333,72 @@ impl<S: System> Hold<S> {
         }
     }
 
+    /// What the database's files hold as of the newest commit, which it catches up to first: how the data file's
+    /// pages are used, how much journal is kept, and who reads (`docs/design.md`, What ships with it). It catches up as
+    /// a write's beginning does, under the writer lock, mending what a writer that died in a write left; but it does
+    /// not look at the readers as a writer does: it reads their slots, and gives nothing to one starting and marks none
+    /// expired.
+    ///
+    /// # Errors
+    ///
+    /// As [`Hold::catch_up`]; and what the system refuses of listing the readers and the journal's segments.
+    pub fn stat(&mut self) -> Result<Stat, Error> {
+        let seq = self.locked(|hold| {
+            hold.ready_to(false)?;
+            Ok(hold.tree.seq(At::Newest)?)
+        })?;
+        let others = readers::list(&mut self.system)?;
+        let counted = readers::count(others.iter().chain(self.own.iter().map(Rc::as_ref)), seq);
+        let numbers = self.system.segments()?;
+        let tail = self.journal.tail();
+        let first = numbers.iter().copied().min().unwrap_or(tail.segment);
+        let (space, store) = (self.tree.space(), self.tree.store());
+        let (free, leased, waiting) = (space.free_pages(), space.held_out_pages(), space.waiting_pages());
+        let given_out = store.end();
+        let held =
+            |oldest: Option<Seq>| oldest.map_or(0, |oldest| space.waiting_after(u64::from_le_bytes(oldest.to_bytes())));
+        Ok(Stat {
+            seq,
+            page_size: u32::try_from(store.page_size()).expect("a page is at most 64 KiB"),
+            file_bytes: store.file().len(),
+            given_out,
+            kept: given_out.saturating_sub(1 + free + leased + waiting),
+            free,
+            leased,
+            waiting,
+            held_by_reads: held(counted.oldest),
+            held_by_kept: held(counted.oldest_kept),
+            dropped: self.tree.dropped().count() as u64,
+            put_off: self.tree.put_off(),
+            journal_bytes: self.journal.between(Place { segment: first, at: 0 }, tail),
+            segments: numbers.len() as u64,
+            reads: counted.reading,
+            kept_reads: counted.kept,
+            oldest_read: counted.oldest,
+            oldest_kept: counted.oldest_kept,
+        })
+    }
+
+    /// Read every page the newest commit reaches, its catalog's, its trees' and those that say where its space is, and
+    /// every key or value in pages of its own, from the file and not from what this process has read before, each held
+    /// to what names it: what `verify` says (`docs/design.md`, What ships with it). A kept read is begun first, and
+    /// then the commit is the one the lock file's words name under the writer lock, which is that read's or a newer
+    /// one: what a commit after the read stops using waits while the read is held, so nothing the walk reads is given
+    /// out again while it reads, however long that is. It writes nothing but that read's slot.
+    ///
+    /// # Errors
+    ///
+    /// What [`Hold::read_kept`] refuses; what a page or a value that is not what names it answers,
+    /// [`tree::Error::Store`] with what the store found and [`tree::Error::NotTheTree`]; and [`Error::Expired`] if
+    /// the read was marked expired or a recovery moved the generation on while it read.
+    pub fn verify(&mut self) -> Result<Verified, Error> {
+        let reader = self.read_kept()?;
+        let words = self.locked(|hold| Ok(hold.lock.words(hold.lock.state().in_use)))?;
+        let read = verify_commit(self.system.data()?, words.committed, words.catalog, words.space);
+        reader.check()?;
+        Ok(Verified { seq: words.committed, pages: read? })
+    }
+
     /// The journal, as this process has it.
     pub fn journal(&self) -> &Journal<S::File> {
         &self.journal
@@ -1747,9 +1891,16 @@ impl<S: System> Hold<S> {
         Ok(unlocked?)
     }
 
-    /// Under the writer lock: refuse a poisoned session, mend what a dead writer left, and follow the commit the
-    /// copy in use names. Say what that copy says.
+    /// Under the writer lock: refuse a poisoned session, mend what a dead writer left, follow the commit the copy in use
+    /// names, and look at the readers. Say what that copy says.
     fn ready(&mut self) -> Result<Words, Error> {
+        self.ready_to(true)
+    }
+
+    /// [`Hold::ready`], looking at the readers or not. Not looked at, what is held back is what the last look found, or
+    /// older: a reader that started since holds a commit no older than the one that look was for, and what that commit
+    /// reaches waits under none it holds back.
+    fn ready_to(&mut self, looks: bool) -> Result<Words, Error> {
         let generation = self.lock.generation();
         if generation.poisoned {
             return Err(Error::Poisoned);
@@ -1787,7 +1938,9 @@ impl<S: System> Hold<S> {
         // or before, but for what a dead writer left, which nothing reaches.
         self.journal.since(copy.committed);
         self.opened_after = self.opened_after.min(copy.committed);
-        self.look(copy.committed)?;
+        if looks {
+            self.look(copy.committed)?;
+        }
         Ok(copy)
     }
 
@@ -3151,6 +3304,8 @@ pub struct Unlocked<S: System> {
     on: Seq,
     /// The newest commit it replayed, or its checkpoint's: the commit it reads.
     seq: Seq,
+    /// What the record of the checkpoint it stands on says of its catalog's root and of its space.
+    standing: (Option<(Child, u8)>, Option<Spill>),
     db: Db<S::File>,
     /// The journal as it read it, and where the last reading ended and the chain hash there.
     journal: Journal<S::File>,
@@ -3193,22 +3348,22 @@ impl<S: System> Unlocked<S> {
             if *seq < before {
                 break;
             }
-            let Kind::Checkpoint { root, .. } = *kind else { unreachable!("it is a checkpoint's record") };
+            let Kind::Checkpoint { root, space, .. } = *kind else { unreachable!("it is a checkpoint's record") };
             let since = if at == 0 { before } else { Seq::NONE };
             let mut tree = Db::shared(Rc::clone(&store));
             if tree.follow_root(*seq, root.map(|(child, levels)| (child.page, levels))).is_ok()
                 && tree.verify(since).is_ok()
             {
-                taken = Some((tree, *seq));
+                taken = Some((tree, *seq, (root, space)));
                 break;
             }
         }
-        let (mut tree, on) = match taken {
+        let (mut tree, on, standing) = match taken {
             Some(taken) => taken,
             None if begins == Place::head(0) && before == Seq::NONE => {
                 let mut tree = Db::shared(store);
                 tree.follow_root(Seq::NONE, None)?;
-                (tree, Seq::NONE)
+                (tree, Seq::NONE, (None, None))
             }
             None => return Err(Error::NoCheckpoint),
         };
@@ -3243,7 +3398,19 @@ impl<S: System> Unlocked<S> {
             newest = seq;
         }
         tree.end_replay()?;
-        Ok(Unlocked { system, database, segment, on, seq: newest, db: tree, journal, tail, folded, read_before: 0 })
+        Ok(Unlocked {
+            system,
+            database,
+            segment,
+            on,
+            seq: newest,
+            standing,
+            db: tree,
+            journal,
+            tail,
+            folded,
+            read_before: 0,
+        })
     }
 
     /// The checkpoint it stands on.
@@ -3271,6 +3438,21 @@ impl<S: System> Unlocked<S> {
         let answer = read(&mut self.db);
         self.check()?;
         Ok(answer?)
+    }
+
+    /// Read every page of the checkpoint it stands on as [`Hold::verify`] reads the newest commit's, held to what the
+    /// checkpoint's record says, and write nothing. What it replayed on top was held to each record's content hash as
+    /// it opened, and is in memory.
+    ///
+    /// # Errors
+    ///
+    /// What [`Hold::verify`] answers of a page or a value that is not what names it; and as [`Unlocked::read`],
+    /// [`Error::Expired`] if the checkpoint is no longer the newest the journal records or the one before it.
+    pub fn verify(&mut self) -> Result<Verified, Error> {
+        let (catalog, space) = self.standing;
+        let read = verify_commit(self.system.data()?, self.on, catalog, space);
+        self.check()?;
+        Ok(Verified { seq: self.on, pages: read? })
     }
 
     /// How many bytes of the journal it has read, its open's reading among them.

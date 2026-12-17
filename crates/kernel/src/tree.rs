@@ -1927,6 +1927,13 @@ impl<F: File> Db<F> {
         self.dropped.iter().copied()
     }
 
+    /// How many pages the last walk went into, a page of a value or a long key among them: of [`Db::verify`], every
+    /// page it read.
+    #[must_use]
+    pub fn pages_walked(&self) -> u64 {
+        self.pages_walked
+    }
+
     /// How many times a commit, once made, could not read a page of what was dropped and left it for the next:
     /// the one refusal a commit does not answer. Each time, the subtree is still among [`Db::dropped`].
     #[must_use]

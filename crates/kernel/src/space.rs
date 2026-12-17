@@ -703,6 +703,31 @@ impl Space {
         self.free.values().inspect(|_| self.look(1)).sum()
     }
 
+    /// How many pages are held out: free, and leased.
+    #[must_use]
+    pub fn held_out_pages(&self) -> u64 {
+        self.out.iter().inspect(|_| self.look(1)).map(|(_, pages)| pages).sum()
+    }
+
+    /// How many pages wait, under any commit, young or not.
+    #[must_use]
+    pub fn waiting_pages(&self) -> u64 {
+        self.queued_pages.values().inspect(|_| self.look(1)).sum()
+    }
+
+    /// How many pages wait under the commits after `after`, young or not: those a read of `after` holds back, since
+    /// what waits is let go of by the number of the commit that stopped using it, and none after a read's is while
+    /// the read is held.
+    #[must_use]
+    pub fn waiting_after(&self, after: u64) -> u64 {
+        self.queued_pages
+            .iter()
+            .inspect(|_| self.look(1))
+            .filter(|(commit, _)| **commit & !YOUNG > after)
+            .map(|(_, pages)| pages)
+            .sum()
+    }
+
     /// What changed since the space was last said.
     #[must_use]
     pub fn changed(&self) -> &Changed {
