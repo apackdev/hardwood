@@ -18,19 +18,28 @@ it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at.
 - **Seven things the table below says stage 5 builds**: the format's specification as a document; `verify`, `stat`,
   `dump` and `export` at the door; a reading past memory; and every baseline read again, of which dropping an index
   (`baseline.drop-index`) has been read of LMDB alone.
-- **What [Owed](#owed) marks stage 5 and is not built.** At the door: a database shared across threads; what a kept
-  read holds back, and reads put off, reported (both with `stat`). Of reads: a part of a long value read without the
-  whole; a feed read from its cursor and not from the journal's head. Of commits: a checkpoint in the background; one
-  sync for all the long values and loads of a write; what a write did let go of before it commits; the bound on its
-  nodes measured; a commit cut once; a leaf cut or joined not hashed again whole; a join cut again where it met left
-  unmade; a free extent punched once; the catalog's pages joined, and the two limits of joining read. Of systems: the
-  map on Windows, and what a cut does there; the map's fault handler run on Linux on Arm and macOS on x86, and inside
-  Node and Electron; a page cut off inside a system page named for what it is; the wake on macOS before 14.4.
+- **What [Owed](#owed) marks stage 5 and is not built.** At the door: a database shared across threads; a unit that
+  passes over a commit that maintains; the trees and the cursors listed; what a kept read holds back, and reads put
+  off, reported (both with `stat`). Of reads: a part of a long value read without the whole; a feed read from its
+  cursor and not from the journal's head. Of commits: a checkpoint in the background; one sync for all the long values
+  and loads of a write; what a write did let go of before it commits; the bound on its nodes measured; a commit cut
+  once; a leaf cut or joined not hashed again whole; a free extent punched once; the catalog's pages joined, and the
+  two limits of joining read. Of systems: the map on Windows, and what a cut does there; the map's fault handler run
+  on Linux on Arm and macOS on x86, and inside Node and Electron; a page cut off inside a system page named for what
+  it is; the wake on macOS before 14.4.
 
 No claim asks for anything in the last two, so `cargo xtask gate 5` does not say so. Two more are marked for gates
-already passed and are not built: the vacuum, stage 4's, and a `Db` opened over a fuzzer's bytes, stage 2's. Whether a
-stage passes with what is marked for its gate still owed is the owner's to say, and is not said (2026-12-17). v3 does
-without the four tools, the shared database and the vacuum; elmdb's `docs/v3/seam.md`, §4.2, says how.
+already passed and are not built:
+
+- **A `Db` opened over a fuzzer's bytes**, stage 2's. `file.any-bytes-safe` is due by gate 1 and the ledger has it as
+  held, and it says more than is shown: the fuzz target reaches the format's readers and the store, and no drawn bytes
+  reach a `Db`. A build with checks is known to panic on a forged page (Owed, "A build with checks asserts on content a
+  file can be forged to"); a build without them answers.
+- **The vacuum**, stage 4's, which no claim asks for.
+
+Whether a stage passes with what is marked for its gate still owed is the owner's to say, and is not said
+(2026-12-17). v3 does without what it asked of the door and has not been given; elmdb's `docs/v3/seam.md`, §4.2, says
+how.
 
 Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
@@ -609,7 +618,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   tells a caller. Stage 5, with `stat`.
 - **A value in pages of its own is written again whenever its leaf is.** A leaf read into memory holds its
   values whole, and written again it spills each of them again, changed or not: a put beside a large value
-  costs that value's pages. Stage 4, with big values, where a value's pages are named and left where they lie.
+  costs that value's pages. Stage 4, with big values, where a value's pages are named and left where they lie. Built:
+  `write_leaves` carries a value that lies elsewhere on as it lies.
 - **A commit is cut twice.** Its pages are counted before they are placed, since the smallest free extent
   that holds them is found by their count. Counting finds where each changed leaf and branch is cut and what of
   it lies in pages of its own, and lays out, hashes, seals and sums nothing; but the cuts are found again when it
@@ -620,7 +630,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   joins, and every leaf on the path of rows still lift every row, changed or not, as each page's hash is said apart.
   Stage 5, where what a commit costs is read.
 - **What a commit stops using is found by walking the commit before again**, along every page the write read
-  (`left`), where the write could note each page as it replaces it ([track.md](track.md), W6).
+  (`left`), where the write could note each page as it replaces it. Built ([track.md](track.md), W6).
 - **The catalog's pages are not joined.** Its entries are of one size and a tree made or dropped is rare, so
   it does not grow as a tree of rows did, but nothing holds it to how many pages its names need. Stage 5, with
   the rest of how many pages a tree needs.
@@ -657,7 +667,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   again from its rows; a branch a write changes is still held as entries.
   `space.every-page-accounted` says where every page is and nothing of how many a tree should need: no claim
   says that yet. Stage 5, where reads are held to LMDB's and the format is fixed ([track.md](track.md), W5 for a
-  write and R3 to R9 for reads).
+  write and R3 to R9 for reads). Built but for that claim: scans, counts and selects walk a page's bytes, its structure
+  is held once, and a branch a write passes through is held as its page (W38, W39).
 - **A check by stamps is as fine as the root's entries, not a leaf.** Every page a commit writes is given its
   commit's number for its interval stamp as well as its stamp, so below a root no entry is newer by its stamp and
   not by its interval, and `changed_since` answers at the root's entries without reading below them. In a tree of
@@ -704,7 +715,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   are cut again by `write_branches` where they met at each commit that writes under the second: the first is read and
   written though nothing of it changed (`crates/checks/tests/owed.rs`, seed 4). It costs a page a commit in such a
   tree and nothing in soundness or precision since the fix above. A join whose cut would fall where the two met could
-  be left unmade; that needs the cut known before the join. Stage 5, with the reading of pages written a commit.
+  be left unmade; that needs the cut known before the join. Stage 5, with the reading of pages written a commit. Built
+  (W8): the cut is weighed first, and a pair it would give back is left alone.
 - **Nothing has been read past memory.** Every reading so far is of a file the system holds whole. A map read past
   memory is where it does worst (Decisions, the read path): the system evicts as it chooses, a fault blocks, and
   an eviction stops every core. Stage 5, a reading of the point read and the scan on a file larger than the
@@ -749,7 +761,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     first write the writer is taken at W, and the unit is refused if a commit in (S, W] changed a range it read,
     absent keys and scanned gaps among them: by the journal's ranges while it holds (S, W], and by stamps once it
     does not. A refusal of its own, which a caller tells from every other. The door builds it from `read_tracked` and
-    `changes`, and the kernel is not changed. Stage 5, with the door's interface.
+    `changes`, and the kernel is not changed. Stage 5, with the door's interface. Built (2026-12-06): `Db::begin`.
   - **Threads, and a wait that ends.** v3 wants worker threads for queries, checks, maintenance and the cross-process
     wake: a second consumer of the door database that is one thread's (Decisions), with the code index's worker
     thread. And `wait_for_commit` takes a time it waits no longer than, answering none at it, so that a close stops a
@@ -858,7 +870,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     whole closure, so a read begun inside a write is a snapshot of the newest commit, beside the write, and does not
     panic. What the write reads of its own is the unit's: every read a snapshot has, a feed's cursor among them, and
     each sees what the write wrote. Both list the cursors and the trees by name, from the kernel's `cursors` and
-    `trees`, leaving out the kernel's own (a name beginning with a zero byte).
+    `trees`, leaving out the kernel's own (a name beginning with a zero byte). The lists, and a cursor read inside a
+    write, are not at the door (2026-12-17).
   - **A write's own number.** `Tx::seq` is the number the write commits as, if it commits: the kernel has it before
     the write is run. Reading a commit after the one read from, as the spike does, is wrong at the end of an epoch.
     `Seq::to_be_bytes` and `Seq::from_be_bytes` are a number as a key, in big-endian bytes, which order as the
@@ -895,7 +908,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     ends, which no unit reads, and is kept so. Where the check is by stamps, the journal no longer holding the
     commits since the snapshot, a step of the vacuum moves pages and changes their stamps: a unit may be refused
     there that the journal would have passed, which costs it a try again and never passes a write that should be
-    refused.
+    refused. Not built (2026-12-17): `Hold::unchanged_since` does not ask whether a commit maintains, and `Db::begin`
+    takes nothing to say so, so a fold refuses a unit that read what it rewrites.
   - **An absent tree, at a check by stamps.** `changed_since` answers for a tree that is not there or holds nothing by
     its name's entry in the catalog, which holds the tree's root: any commit that changes the tree writes a new root, so
     writes the entry again, one that empties it, makes, drops, renames, swaps or plants it among them. It is changed
@@ -1141,7 +1155,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   time reads all that follows its cursor for each batch. Stage 5, where what a watch and a feed cost is read.
 - **An interval stamp moves for every entry of a branch written.** A page written by a commit says so of every
   entry in it, which is more than changed and never less: `changed_since` then says yes for some ranges that did
-  not change, which costs a read again. Stage 5, where what a watch costs is read.
+  not change, which costs a read again. Stage 5, where what a watch costs is read. Built, by "A check by stamps" above:
+  an entry's interval moves only where its keys change.
 - **The tree is held to LMDB on macOS and Linux, and not on Windows.** LMDB is linked where elmdb v2 links it,
   and `tree.matches-lmdb` is held by a check that is compiled only there (`crates/checks/tests/lmdb.rs`). On
   Windows the same operations are held to the reference alone. Stage 5, whose gate is of three systems: LMDB
