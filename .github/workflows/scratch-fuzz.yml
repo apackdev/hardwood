@@ -1,0 +1,55 @@
+name: scratch-fuzz
+on:
+  push:
+    branches: [scratch/fuzz-files]
+permissions:
+  contents: read
+env:
+  NIGHTLY: nightly-2026-11-12
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3]
+        build: ["", "-O"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - env:
+          BUILD: ${{ matrix.build }}
+          SEED: ${{ matrix.seed }}
+        run: cargo "+$NIGHTLY" fuzz run $BUILD --jobs 4 any_files -- -seed="$SEED" -malloc_limit_mb=16 -max_len=385 -max_total_time=2400 -timeout=20
+      - if: always()
+        run: |
+          for f in fuzz/artifacts/any_files/*; do [ -f "$f" ] && echo "$f" && od -An -tu1 -v -w400 "$f"; done
+          tail -n 60 fuzz-*.log fuzz/fuzz-*.log 2>/dev/null || true
+  drawn:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+        profile: [release, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - env:
+          SHARD: ${{ matrix.shard }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          cargo build --profile "$PROFILE" --example files_drawn -p hardwood-checks
+          bin=$(find target -path '*examples/files_drawn' -type f | head -1)
+          for core in 0 1 2 3; do
+            from=$(( 1000000 + (SHARD * 4 + core) * 150000 ))
+            timeout 3000 "$bin" "$from" $((from + 150000)) > "out-$core.txt" 2>&1 &
+          done
+          wait
+          cat out-*.txt | cut -c1-600
