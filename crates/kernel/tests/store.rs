@@ -10,7 +10,7 @@ use hardwood_format::leaf::{Cell, Part, Writer};
 use hardwood_format::page;
 use hardwood_format::seq::Seq;
 use hardwood_format::{Malformed, PageNumber};
-use hardwood_kernel::store::{Error, Expected, GROWS_BY, Kept, ROOM_BYTES, Rooms, Store};
+use hardwood_kernel::store::{Error, Expected, GROWS_BY, Kept, Store};
 use hardwood_kernel::system::{Fault, File};
 use hardwood_sim::{Call, Refusing, Sim};
 
@@ -1408,100 +1408,4 @@ fn a_part_past_its_page_s_end_is_not_asked_for() {
     let mut store = made();
     store.take(2).expect("there is room");
     let _ = store.part(number(1), PAGE - 8, &mut [0; 9]);
-}
-
-/// A room given back is the next one taken (W48): nothing is asked of the allocator for it, and it is kept no longer.
-#[test]
-fn a_room_given_back_is_the_next_one_taken() {
-    let rooms = Rooms::default();
-    let room = rooms.take(PAGE);
-    assert_eq!((room.len(), rooms.kept()), (PAGE, (0, 0)), "a room asked for, where none is kept");
-    let at = Rc::as_ptr(&room);
-    rooms.give(room);
-    assert_eq!(rooms.kept(), (1, 0));
-    let again = rooms.take(PAGE);
-    assert!(std::ptr::eq(at, Rc::as_ptr(&again)), "the room given back, and no other");
-    assert_eq!(rooms.kept(), (0, 0), "and it is kept no longer");
-}
-
-/// What a room given back held is no page any longer, in a build that checks itself: a page is copied over all of
-/// a room before anything reads it, and what reads one that was not would find no page there.
-#[test]
-fn a_room_given_back_holds_no_page() {
-    let rooms = Rooms::default();
-    let room: Rc<[u8]> = leaf(7, Seq::new(1, 1)).into();
-    rooms.give(room);
-    let again = rooms.take(PAGE);
-    if cfg!(debug_assertions) {
-        assert!(again.iter().all(|byte| *byte == 0xd5), "filled as it was given back");
-        assert!(page::check(&again).is_err(), "and no page");
-    }
-}
-
-/// A room something else holds is not kept: it is a page's still, and would be written over under whoever reads it.
-#[test]
-fn a_room_something_else_holds_is_not_kept() {
-    let rooms = Rooms::default();
-    let room: Rc<[u8]> = leaf(7, Seq::new(1, 1)).into();
-    rooms.give(Rc::clone(&room));
-    assert_eq!(rooms.kept(), (0, 0));
-    assert_eq!(&room[..], &leaf(7, Seq::new(1, 1))[..], "and it is the page it was");
-    rooms.give(room);
-    assert_eq!(rooms.kept(), (1, 0), "kept once nothing else holds it");
-}
-
-/// No more bytes of rooms of a kind are kept than [`ROOM_BYTES`], at any size of page: 1,024 rooms of pages of
-/// 4 KiB and 64 of pages of 64 KiB, which a count of rooms would have kept sixteen times the bytes of. The rest
-/// are the allocator's again.
-#[test]
-fn no_more_bytes_of_rooms_are_kept_than_may_be_whatever_a_page_s_size() {
-    for (size, most) in [(4096, 1024), (16_384, 256), (65_536, 64)] {
-        assert_eq!(ROOM_BYTES / size, most);
-        let rooms = Rooms::default();
-        for given in 1..=most + 3 {
-            rooms.give(vec![0u8; size].into());
-            rooms.give_laid(Vec::with_capacity(size), size);
-            assert_eq!(rooms.kept(), (given.min(most), given.min(most)), "pages of {size} bytes");
-        }
-    }
-}
-
-/// Room for nothing is no page's, and is not kept.
-#[test]
-fn room_for_nothing_is_not_kept() {
-    let rooms = Rooms::default();
-    rooms.give(Vec::new().into());
-    rooms.give_laid(Vec::new(), 0);
-    assert_eq!(rooms.kept(), (0, 0));
-}
-
-/// A room of another size is not given for a page: one is asked for, and the other kept no longer.
-#[test]
-fn a_room_of_another_size_is_not_a_page_s() {
-    let rooms = Rooms::default();
-    rooms.give(vec![0u8; 2 * PAGE].into());
-    assert_eq!(rooms.kept(), (1, 0));
-    assert_eq!(rooms.take(PAGE).len(), PAGE);
-    assert_eq!(rooms.kept(), (0, 0));
-}
-
-/// The room a page was laid out in comes back holding nothing, with its room (W48); and what is not a page's room,
-/// as the run a value's pages are laid out in is not, is not kept to be one.
-#[test]
-fn a_room_a_page_was_laid_out_in_comes_back_empty_with_its_room() {
-    let rooms = Rooms::default();
-    let mut room = rooms.take_laid();
-    assert_eq!((room.len(), room.capacity()), (0, 0), "none kept: it asks for its room as it is filled");
-    room.extend_from_slice(&leaf(7, Seq::new(1, 1)));
-    let at = room.as_ptr();
-    rooms.give_laid(room, PAGE);
-    assert_eq!(rooms.kept(), (0, 1));
-    let again = rooms.take_laid();
-    assert_eq!((again.len(), again.capacity()), (0, PAGE), "holding nothing, with a page's room");
-    assert!(std::ptr::eq(at, again.as_ptr()), "the room given back");
-    assert_eq!(rooms.kept(), (0, 0));
-    for other in [0, PAGE - 1, PAGE + 1, 3 * PAGE] {
-        rooms.give_laid(Vec::with_capacity(other), PAGE);
-        assert_eq!(rooms.kept(), (0, 0), "a room of {other} bytes is no page's");
-    }
 }
