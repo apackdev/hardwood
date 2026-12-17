@@ -58,10 +58,10 @@ const cases = {
     const addon = require(library);
     for (let n = 0; n < ROUNDS; n++) faultInTheCopy(addon);
   },
-  // With the handler in place, what the host makes of a fault of its own is as it was, between faults of the copy.
+  // With the handler in place, what the host makes of a fault of its own is as it was, between faults of the copy. The
+  // copy's is first, since the handler is put in place by it, and a host that ends by its own has no second.
   trap(library) {
     const addon = require(library);
-    trap();
     for (let n = 0; n < ROUNDS; n++) {
       faultInTheCopy(addon);
       trap();

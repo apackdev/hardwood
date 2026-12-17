@@ -168,7 +168,9 @@ static BEFORE: OnceLock<[libc::sigaction; 2]> = OnceLock::new();
 const SIGNALS: [c_int; 2] = [libc::SIGBUS, libc::SIGSEGV];
 
 /// Keep the code this is compiled into in memory until the process ends, if it is a library's that a program could let go
-/// of: the handler is an address in it, and the system goes on sending every fault of the process there.
+/// of: the handler is an address in it, and the system goes on sending every fault of the process there. The program's own
+/// never goes, and has no name to ask by: what Linux gives for one is what the program was started as, which may be the
+/// path of anything, a pipe nobody writes to among them, and asked after it would be opened and read.
 fn stay_loaded() {
     // SAFETY: all zeroes is a `Dl_info`, which the call then fills in for an address within this code.
     let mut lies: libc::Dl_info = unsafe { std::mem::zeroed() };
@@ -176,8 +178,17 @@ fn stay_loaded() {
     if unsafe { libc::dladdr(on_fault as *const () as *const c_void, &raw mut lies) } == 0 || lies.dli_fname.is_null() {
         return;
     }
-    // Nothing is loaded by this: a library that is there is marked never to be unloaded, and one that is not found is
-    // the program itself, which never is.
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: as above.
+        let mut program: libc::Dl_info = unsafe { std::mem::zeroed() };
+        // SAFETY: the system says where the program's own headers lie, and the call fills `program` in for that address.
+        let found = unsafe { libc::dladdr(libc::getauxval(libc::AT_PHDR) as *const c_void, &raw mut program) };
+        if found != 0 && program.dli_fbase == lies.dli_fbase {
+            return;
+        }
+    }
+    // Nothing is loaded by this: a library that is there is marked never to be unloaded, and one not found is left.
     // SAFETY: the name is the loader's own, and lives as long as the code it is of.
     unsafe { libc::dlopen(lies.dli_fname, libc::RTLD_NOW | libc::RTLD_NOLOAD | libc::RTLD_NODELETE) };
 }

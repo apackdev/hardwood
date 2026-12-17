@@ -6,20 +6,21 @@
 //! as it puts the handler in place. Without that, Node on Linux ended by a signal at its next WebAssembly trap, which is
 //! how it was found (`tests/hosts.rs`).
 //!
-//! The library is the one the hosts load, `examples/in_a_host.rs`, which `cargo test` builds beside this.
+//! The library is the one the hosts load, `examples/in_a_host.rs`, which this builds (`in_a_host::built`). Built with a
+//! sanitizer it loads only into a process that has the sanitizer's symbols to give it, which a test program does not, so
+//! the nightly's run of the probes under one leaves this out.
 #![cfg(unix)]
+
+mod in_a_host;
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A copy of the library under a name of its own, so that nothing else has it loaded.
 fn library(name: &str) -> (PathBuf, CString) {
-    let built = std::env::current_exe().expect("it is known");
-    let examples = built.parent().and_then(Path::parent).expect("it is in `deps`").join("examples");
-    let file = if cfg!(target_vendor = "apple") { "libin_a_host.dylib" } else { "libin_a_host.so" };
     let to = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}.so", std::process::id()));
-    std::fs::copy(examples.join(file), &to).expect("`cargo build -p hardwood-probes --example in_a_host` made it");
+    std::fs::copy(in_a_host::built(), &to).expect("it is copied");
     let named = CString::new(to.as_os_str().as_bytes()).expect("a path has no zero");
     (to, named)
 }

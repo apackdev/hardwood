@@ -16,6 +16,8 @@
 //! programs, and `.github/workflows/hosts.yml` runs both on both systems.
 #![cfg(unix)]
 
+mod in_a_host;
+
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,12 +43,9 @@ impl Ended {
 
 /// The library, under a name a host loads.
 fn library() -> PathBuf {
-    let built = std::env::current_exe().expect("it is known");
-    let examples = built.parent().and_then(Path::parent).expect("it is in `deps`").join("examples");
-    let name = if cfg!(target_vendor = "apple") { "libin_a_host.dylib" } else { "libin_a_host.so" };
     let to = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("in_a_host-{}.node", std::process::id()));
     if !to.exists() {
-        std::fs::copy(examples.join(name), &to).expect("`cargo build -p hardwood-probes --example in_a_host` made it");
+        std::fs::copy(in_a_host::built(), &to).expect("it is copied");
     }
     to
 }
