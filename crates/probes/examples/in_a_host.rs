@@ -97,6 +97,18 @@ extern "C" fn fault_in_the_copy(env: Env, info: Info) -> Value {
     answered(env, faulted_in_the_copy(Path::new(&dir)))
 }
 
+/// The same with no host: whether the fault was told as it should be, of the directory named (`tests/unloaded.rs`).
+///
+/// # Safety
+///
+/// `dir` is a string with a zero at its end, there until this returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn in_a_host_faults(dir: *const c_char) -> c_int {
+    // SAFETY: the caller's to see to, as said.
+    let dir = unsafe { CStr::from_ptr(dir) }.to_string_lossy().into_owned();
+    c_int::from(faulted_in_the_copy(Path::new(&dir)).is_ok())
+}
+
 /// A read of memory no one may read: a fault that is nobody's.
 extern "C" fn fault_elsewhere(env: Env, _: Info) -> Value {
     // SAFETY: the system chooses the address of a private, anonymous page no one may read.

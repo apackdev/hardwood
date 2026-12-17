@@ -3,8 +3,9 @@
 //! Each puts handlers of its own for the signals a fault is. V8 makes a WebAssembly read past its memory a fault, which
 //! it answers as an error; Electron's crash reporter takes a fault for a crash. What is held is that each has what is
 //! its own, whichever came first: a fault of the copy is an error and the host goes on, and any other does what it does
-//! in that host with no database open. Not every one makes an error of a WebAssembly read past its memory: Electron on
-//! Linux, where its crash reporter was not started, ends by it, with the library or without.
+//! in that host with no database open. What that is is found in each by the same case with no library loaded, since not
+//! every one makes an error of a WebAssembly read past its memory: on Linux Electron does only in a process it starts
+//! once its crash reporter is started, and anywhere else ends by it.
 //!
 //! **What is not so:** on Linux a crash reporter started in a process after the kernel's handler is in place gets each
 //! fault before it, and reports a crash where a read answers an error and the process goes on. So a process that opens a
@@ -13,7 +14,7 @@
 //! The cases are `hosts/case.cjs`, over the library `examples/in_a_host.rs` is built as. A host is a program this
 //! repository does not have, so each test is run where one is named: `HARDWOOD_NODE` and `HARDWOOD_ELECTRON` are the
 //! programs, and `.github/workflows/hosts.yml` runs both on both systems.
-#![cfg(all(unix, target_pointer_width = "64"))]
+#![cfg(unix)]
 
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -109,6 +110,7 @@ fn in_electron(inside: &str, reporter: &str, case: &str) -> Ended {
 /// library loaded, and ends as it does where it ends.
 const WITH_TRAPS: [&str; 3] = ["trap", "threads", "unloaded"];
 
+// holds: os.fault-in-a-host
 #[test]
 #[ignore = "a host: hosts.yml runs it"]
 fn a_fault_in_node_is_whose_it_is() {
@@ -132,6 +134,7 @@ fn a_fault_in_node_is_whose_it_is() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+// holds: os.fault-in-a-host
 #[test]
 #[ignore = "a host: hosts.yml runs it"]
 fn a_fault_in_electron_is_whose_it_is() {
