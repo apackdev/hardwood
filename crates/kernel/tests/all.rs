@@ -37,6 +37,8 @@ mod epochs;
 #[cfg(debug_assertions)]
 #[path = "followed.rs"]
 mod followed;
+#[path = "forged.rs"]
+mod forged;
 #[path = "gate2.rs"]
 mod gate2;
 #[path = "giving.rs"]
