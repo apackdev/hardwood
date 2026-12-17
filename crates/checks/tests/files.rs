@@ -28,26 +28,26 @@ fn files_from(seeds: std::ops::Range<u64>) {
 
 // Three tests and not one, so that they run beside each other.
 #[test]
-fn files_from_a_first_seven_hundred_seeds_are_opened_without_a_panic() {
-    files_from(0..700);
+fn files_from_a_first_two_thousand_seeds_are_opened_without_a_panic() {
+    files_from(0..2_000);
 }
 
 #[test]
-fn files_from_a_second_seven_hundred_seeds_are_opened_without_a_panic() {
-    files_from(700..1_400);
+fn files_from_a_second_two_thousand_seeds_are_opened_without_a_panic() {
+    files_from(2_000..4_000);
 }
 
 #[test]
-fn files_from_a_third_seven_hundred_seeds_are_opened_without_a_panic() {
-    files_from(1_400..2_100);
+fn files_from_a_third_two_thousand_seeds_are_opened_without_a_panic() {
+    files_from(4_000..6_000);
 }
 
 /// The long run of the same, for the nightly: what the three above run on every push, over as many seeds again many
 /// times over.
 #[test]
 #[ignore = "takes minutes: the nightly runs it"]
-fn files_from_sixty_thousand_seeds_are_opened_without_a_panic() {
-    files_from(2_100..60_000);
+fn files_from_two_hundred_thousand_seeds_are_opened_without_a_panic() {
+    files_from(6_000..200_000);
 }
 
 /// Files nobody changed, and none of their bytes: each of the databases, sealed and not.

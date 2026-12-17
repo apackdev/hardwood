@@ -593,10 +593,8 @@ fn opened(machine: &Machine, database: file::Database) {
 /// If something that opens, reads or writes a database does what the module says it never does, and in a build with
 /// checks, of which it is not held.
 pub fn any_files(data: &[u8]) {
-    assert!(
-        !cfg!(debug_assertions),
-        "what a build with checks asserts is of files the kernel wrote: run it in release"
-    );
+    let with_checks = cfg!(debug_assertions);
+    assert!(!with_checks, "what a build with checks asserts is of files the kernel wrote: run it in release");
     let Some((how, changes)) = data.split_first() else { return };
     let mut files = MADE[usize::from(how & 3) % MADE.len()].clone();
     let changes = || changes.as_chunks::<6>().0.iter().take(64);
