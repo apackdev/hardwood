@@ -620,13 +620,16 @@ impl<F: File> Db<F> {
         if let Some(root) = before.catalog {
             self.leaves(&root, before.height, &had, &write.noted, &mut left)?;
         }
-        // A tree planted is had as a tree of the commit before is: what the write no longer reaches of it is left.
-        for done in &write.done {
-            if let Done::Plant { planted, .. } = done {
-                self.leaves(&planted.root, planted.height, &had, &write.noted, &mut left)?;
-            }
-        }
-        Ok(left)
+        // A tree planted is had as a tree of the commit before is: what the write no longer reaches of it is left. None of
+        // it is young, though it was born after every checkpoint held: this commit's record names it, and a replay of it
+        // from before reads what the write read, to change it again.
+        let young_after = self.young_after.take();
+        let planted = write.done.iter().try_for_each(|done| match done {
+            Done::Plant { planted, .. } => self.leaves(&planted.root, planted.height, &had, &write.noted, &mut left),
+            _ => Ok(()),
+        });
+        self.young_after = young_after;
+        planted.map(|()| left)
     }
 
     /// Read some of what was dropped whole, and put each page read in the queue with what it spilled, under `number`,
@@ -1997,13 +2000,23 @@ impl<F: File> Db<F> {
             }
         }
         let Left { freed, young, dropped, live } = self.left(write, &catalog, &rests)?;
-        // What it linked and then took away, put over or dropped is free at once: nothing ever read it.
+        // What it linked and then took away, put over or dropped is free at once, where nothing ever read it. An append
+        // did, and does again wherever the commit is replayed: its record has what was appended, and of what it was
+        // appended to only where that lies. So what one after it may have grown waits, as what the commit before has
+        // does: all of it, or where what was grown is kept, the last page, copied to be filled. By the key alone, since
+        // the tree may have another name by then.
         let size = self.store.page_size() as u64;
-        for done in &write.done {
-            if let Done::Link { value, .. } = done
-                && !live.contains(&value.page.get())
-            {
-                self.space.give((value.page.get(), value.len.div_ceil(size)));
+        let (mut appended, mut read_again) = (BTreeSet::new(), Vec::new());
+        for done in write.done.iter().rev() {
+            match done {
+                Done::Append { key, .. } => drop(appended.insert(key)),
+                Done::Link { key, value, .. } => {
+                    let (first, pages) = (value.page.get(), value.len.div_ceil(size));
+                    let kept = kept_of(&live, first, pages);
+                    let left = (first + kept, pages - kept);
+                    if appended.contains(key) { read_again.push(left) } else { self.space.give(left) }
+                }
+                _ => {}
             }
         }
         let (runs, kept) = self.runs(singles, &values)?;
@@ -2034,7 +2047,7 @@ impl<F: File> Db<F> {
         let number = key(write.seq);
         plan.runs.into_iter().chain(plan.kept).chain(plan.unused).for_each(|run| self.space.give(run));
         // What it stops using waits in the runs it lies in, each said and given back once.
-        let freed = freed.into_iter().chain(plan.passed).chain(write.passed.iter().copied());
+        let freed = freed.into_iter().chain(read_again).chain(plan.passed).chain(write.passed.iter().copied());
         crate::space::joined(freed.collect()).into_iter().for_each(|run| self.space.queue(number, run));
         crate::space::joined(young).into_iter().for_each(|run| self.space.queue_young(number, run));
         // What the write spilled and no longer reaches was never known to anyone else: it is free now. So is what it

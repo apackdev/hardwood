@@ -1243,6 +1243,16 @@ struct Left {
     live: BTreeSet<u64>,
 }
 
+/// How many of the `pages` pages from `first` are among `live`, which has some from the first on and none after those.
+fn kept_of(live: &BTreeSet<u64>, first: u64, pages: u64) -> u64 {
+    let (mut least, mut most) = (0, pages);
+    while least < most {
+        let half = least + (most - least) / 2;
+        if live.contains(&(first + half)) { least = half + 1 } else { most = half }
+    }
+    least
+}
+
 /// What a write took of its own that no plant or link it does names, in extents some of which are of no pages.
 fn unnamed(write: &Write, size: u64) -> Vec<Extent> {
     let mut planted: Vec<Extent> = write.done.iter().flat_map(|done| named(done, size)).collect();
