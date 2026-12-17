@@ -1157,15 +1157,28 @@ impl<F: File> Store<F> {
         Ok(())
     }
 
-    /// Whether `bytes` bytes from the start of a page lie in pages that have been given out: asked before
-    /// anything is made to hold them, so that what a page says is elsewhere is never believed further than the
-    /// file goes.
+    /// Whether `bytes` bytes from the start of a page lie in pages that have been given out, and within the file: asked
+    /// before anything is made to hold them, so that what a page says is elsewhere is never believed further than the
+    /// file goes. How far pages are given out is what a record said, and a record can be forged to say more than the
+    /// file has; what is free may lie past the file's end, where it was cut short, and what anything reaches does not
+    /// ([`Store::given_out`]). The file is asked how long it is only of pages past the room it is known to have.
     ///
     /// # Errors
     ///
     /// [`Error::NoSuchPage`] if they do not.
     pub fn holds(&self, first: PageNumber, bytes: u64) -> Result<(), Error> {
-        self.within(first, bytes.div_ceil(self.page_size() as u64)).map(|_| ())
+        let pages = bytes.div_ceil(self.page_size() as u64);
+        self.within(first, pages)?;
+        match self.is_as_long_as(first.get() + pages) {
+            true => Ok(()),
+            false => Err(Error::NoSuchPage(first)),
+        }
+    }
+
+    /// Whether the file has `pages` pages. It is asked how long it is only for more than it is known to have room for.
+    #[must_use]
+    pub fn is_as_long_as(&self, pages: u64) -> bool {
+        pages <= self.room || pages <= self.file.len() / self.page_size() as u64
     }
 
     /// Copy out bytes that lie in pages of their own from `first` on: `into.len()` of them, beginning `skip` bytes

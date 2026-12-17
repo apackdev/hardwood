@@ -1795,7 +1795,7 @@ impl<F: File> Db<F> {
     /// two branches, every separator of the first before `separator`, which their parent has for the second, and that
     /// before every other separator of the second. Each is in order within itself, as its pages were held to be as they
     /// were loaded, and the two meet in order in every file the kernel writes.
-    fn meet_in_order(both: &[Node; 2], separator: &[u8]) -> Result<(), Error> {
+    pub(super) fn meet_in_order(both: &[Node; 2], separator: &[u8]) -> Result<(), Error> {
         let in_order = match both {
             [Node::Leaf(rows, _), Node::Leaf(more, _)] => match (rows.last(), more.first()) {
                 (Some((last, _)), Some((first, _))) => last < first,

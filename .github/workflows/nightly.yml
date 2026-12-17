@@ -40,10 +40,21 @@ jobs:
       # a runner holds if several run at once.
       - run: cargo test --workspace -- --ignored --test-threads=1
 
-  # `file.any-bytes-safe`, by the fuzzer: twenty minutes a night from the corpus the nights before left, with no
-  # one allocation over 16 MB. An input that fails is kept as an artifact, and is then a seed in
-  # `crates/checks/tests/bytes.rs` for ever.
+  # `file.any-bytes-safe`, by the fuzzer: twenty minutes a night for each of these from the corpus the nights before left.
+  # `any_files` is run in a build without checks and in one with them, as each can stop where the other does not, both
+  # without the address sanitizer: nothing it runs is `unsafe`, and it tries ten inputs without it for each with it. What
+  # they take in all is limited. It is run with the sanitizer too, which limits any one allocation, touched or not, as
+  # `any_bytes` is. An input that fails is kept as an artifact, and is then a case in `crates/checks/tests/bytes.rs` or
+  # `files.rs` for ever.
   fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: bytes, target: any_bytes, build: --debug-assertions, sanitizer: address, limit: -malloc_limit_mb=16, longest: 65600 }
+          - { name: files, target: any_files, build: --release, sanitizer: none, limit: -rss_limit_mb=512, longest: 385 }
+          - { name: files-checked, target: any_files, build: --debug-assertions, sanitizer: none, limit: -rss_limit_mb=512, longest: 385 }
+          - { name: files-limited, target: any_files, build: --release, sanitizer: address, limit: -malloc_limit_mb=16, longest: 385 }
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -55,13 +66,29 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: fuzz/corpus
-          key: fuzz-corpus-${{ github.run_id }}
-          restore-keys: fuzz-corpus-
-      - run: cargo "+$NIGHTLY" fuzz run any_bytes -- -malloc_limit_mb=16 -max_len=65600 -max_total_time=1200
+          key: fuzz-corpus-${{ matrix.name }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.name }}-
+            fuzz-corpus-
+      # Files begin from some drawn inputs, of one change to six: from nothing the fuzzer spends a night on inputs too short
+      # to change anything.
+      - if: matrix.target == 'any_files'
+        run: |
+          mkdir -p fuzz/corpus/any_files
+          for n in $(seq 1 300); do
+            head -c $((1 + 6 * (n % 6 + 1))) /dev/urandom > "fuzz/corpus/any_files/drawn-$n"
+          done
+      - env:
+          TARGET: ${{ matrix.target }}
+          BUILD: ${{ matrix.build }}
+          SANITIZER: ${{ matrix.sanitizer }}
+          LIMIT: ${{ matrix.limit }}
+          LONGEST: ${{ matrix.longest }}
+        run: cargo "+$NIGHTLY" fuzz run "$BUILD" --sanitizer "$SANITIZER" "$TARGET" -- "$LIMIT" -len_control=0 -max_len="$LONGEST" -max_total_time=1200
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.name }}
           path: fuzz/artifacts
 
   # Undefined behaviour, by Miri, in the crates a file's bytes pass through. None of them holds `unsafe`: this is
