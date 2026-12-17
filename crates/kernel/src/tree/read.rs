@@ -95,9 +95,9 @@ impl<F: File> Db<F> {
     /// The summary of a row's value, which is read for it only if the tree keeps one.
     pub(super) fn summary_of(&mut self, layout: Layout, value: &Value) -> Result<Summary, Error> {
         match value {
-            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(Summary::of(layout, bytes)),
+            Value::Here(bytes) | Value::Hashed(bytes, _) => Ok(Summary::of(layout, bytes)?),
             _ if layout.summary() == 0 => Ok(Summary::NONE),
-            value => Ok(Summary::of(layout, &self.value(value)?)),
+            value => Ok(Summary::of(layout, &self.value(value)?)?),
         }
     }
 
@@ -836,8 +836,8 @@ impl<F: File> Db<F> {
                 let value = leaf.cell(nth)?.value;
                 // A summary is asked only of a tree that keeps one, so a value that lies elsewhere is read for it.
                 summary = summary.with(match value.rest {
-                    None => Summary::of(layout, value.here),
-                    Some(rest) => Summary::of(layout, &self.spilled(&rest)?),
+                    None => Summary::of(layout, value.here)?,
+                    Some(rest) => Summary::of(layout, &self.spilled(&rest)?)?,
                 });
             }
             return Ok(summary);

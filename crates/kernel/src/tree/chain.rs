@@ -590,7 +590,7 @@ impl<F: File> Db<F> {
             let file = self.store.file();
             let checksum = space::write_by(&mut bytes, seq, chain.last().copied(), &part, |before, input| {
                 file.crc32c(before, input)
-            });
+            })?;
             pages.insert(page, bytes.clone());
             let page = PageNumber::new(page).ok_or(FULL)?;
             chain.push(Before { page, checksum, stamp: seq });

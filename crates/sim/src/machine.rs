@@ -169,6 +169,8 @@ struct State {
     restarts: u64,
     /// A call to refuse: to a file whose name it says, after how many more such calls.
     refusing: Option<(Which, u64)>,
+    /// How long each file may be, if the machine was told.
+    most: Option<u64>,
 }
 
 /// Which files a call is counted over, by name.
@@ -215,8 +217,29 @@ impl Machine {
             seed: None,
             restarts: 0,
             refusing: None,
+            most: None,
         };
         Machine { state: Arc::new(Mutex::new(state)), turns }
+    }
+
+    /// A machine that has the files `files`, all of their bytes on the medium, and the lock file's memory `words`, if
+    /// any is given, as processes that are gone left them. Each of its files, those made later among them, has room for
+    /// `most` bytes and no more. What a crash may leave of them is not kept, so it is not to be
+    /// [restarted](Machine::restart).
+    #[must_use]
+    pub fn left_with(files: impl IntoIterator<Item = (Name, Vec<u8>)>, words: Option<Vec<u64>>, most: u64) -> Machine {
+        let machine = Machine::new();
+        {
+            let mut state = machine.state();
+            (state.most, state.shared) = (Some(most), words);
+            let syncing = state.syncing;
+            for (name, bytes) in files {
+                let at = state.keep(Stored::holding(&bytes, syncing));
+                state.names.insert(name, at);
+                state.durable.insert(name, at);
+            }
+        }
+        machine
     }
 
     /// The same machine, its processes from here run as `turns` says.
@@ -533,6 +556,10 @@ impl State {
         let at = self.stored.len();
         if let Some(seed) = self.seed {
             stored.file.draw_from(mixed(seed, at as u64));
+        }
+        if let Some(most) = self.most {
+            stored.file.has_room_for(most);
+            stored.file.keep_no_crashes();
         }
         self.stored.push(Some(stored));
         at

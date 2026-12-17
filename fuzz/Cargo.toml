@@ -21,4 +21,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "any_files"
+path = "fuzz_targets/any_files.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

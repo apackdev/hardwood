@@ -159,15 +159,24 @@ impl<'c> Change<'c> {
 /// Write a page of the chain into `page`, and say its checksum: what `change` says, stamped with the commit that
 /// wrote it, naming the page before it.
 ///
+/// # Errors
+///
+/// What [`read`] refuses of it: a reader refuses what a writer does not write, so the writer is held to the same. The
+/// space a commit says is what the chain it follows said with what the commit changed, and a chain may be forged, or a
+/// tree that leads to pages never given out: so it is an error and not a defect of the caller's.
+///
 /// # Panics
 ///
-/// If the page does not hold it, or it is not as [`read`] takes it: a reader refuses what a writer does not write,
-/// so the writer is held to the same.
-pub fn write(page: &mut [u8], stamp: Seq, before: Option<Before>, change: &Change<'_>) -> u32 {
+/// If the page does not hold it.
+pub fn write(page: &mut [u8], stamp: Seq, before: Option<Before>, change: &Change<'_>) -> Result<u32, Malformed> {
     write_by(page, stamp, before, change, crate::hash::crc32c)
 }
 
 /// [`write()`], with CRC32C taken by `sum`: a function that gives what [`crate::hash::crc32c`] gives, on every input.
+///
+/// # Errors
+///
+/// As [`write()`].
 ///
 /// # Panics
 ///
@@ -178,7 +187,7 @@ pub fn write_by(
     before: Option<Before>,
     change: &Change<'_>,
     sum: impl Fn(u32, &[u8]) -> u32,
-) -> u32 {
+) -> Result<u32, Malformed> {
     assert!(page.len() >= LISTS + change.bytes(), "the page holds the change");
     page.fill(0);
     page::Header { kind: Kind::Space, entries: 0, stamp }.write(page).expect("a page holds a header");
@@ -219,8 +228,7 @@ pub fn write_by(
         at += DROPPED;
     }
     let checksum = page::seal_by(page, sum).expect("a page holds a header");
-    assert!(read(page).is_ok(), "a page of the chain is written only as it is read");
-    checksum
+    read(page).map(|_| checksum)
 }
 
 /// A page of the chain, read.

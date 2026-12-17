@@ -495,20 +495,23 @@ struct Summary {
 impl Summary {
     const NONE: Summary = Summary { sum: 0, least: u128::MAX, greatest: 0 };
 
-    /// A field of a value that holds it: an unsigned number, its first byte the most significant.
-    fn field(field: Field, value: &[u8]) -> u128 {
-        let bytes = &value[usize::from(field.at)..usize::from(field.at) + usize::from(field.width)];
-        bytes.iter().fold(0, |number, byte| (number << 8) | u128::from(*byte))
+    /// A field of a value: an unsigned number, its first byte the most significant. A write holds each value it puts to
+    /// the fields its tree keeps a summary of, so one without is a file's whose catalog says another layout than the
+    /// tree was written under, or whose value is not the one put.
+    fn field(field: Field, value: &[u8]) -> Result<u128, Malformed> {
+        let at = usize::from(field.at);
+        let bytes = value.get(at..at + usize::from(field.width)).ok_or(Malformed::Reserved)?;
+        Ok(bytes.iter().fold(0, |number, byte| (number << 8) | u128::from(*byte)))
     }
 
     /// The summary of one row of a tree of this layout.
-    fn of(layout: Layout, value: &[u8]) -> Summary {
-        let ordered = layout.least_and_greatest.map(|field| Summary::field(field, value));
-        Summary {
-            sum: layout.sum.map_or(0, |field| Summary::field(field, value)),
+    fn of(layout: Layout, value: &[u8]) -> Result<Summary, Malformed> {
+        let ordered = layout.least_and_greatest.map(|field| Summary::field(field, value)).transpose()?;
+        Ok(Summary {
+            sum: layout.sum.map_or(Ok(0), |field| Summary::field(field, value))?,
             least: ordered.unwrap_or(u128::MAX),
             greatest: ordered.unwrap_or(0),
-        }
+        })
     }
 
     fn with(self, more: Summary) -> Summary {
