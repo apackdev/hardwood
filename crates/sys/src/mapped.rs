@@ -27,6 +27,12 @@
 //! called as this one runs, with this one's mask, and what the flags it was given with say of how it is called,
 //! `SA_RESETHAND` and `SA_NODEFER`, is not done. It is written for handlers that send a fault on or end the process, as
 //! the standard library's and a host runtime's do, which ask for neither.
+//!
+//! **The handler is never unloaded.** A host that lets go of a library takes its code out of memory, as Node does of one
+//! that only a thread loaded, when the thread ends. The handler would be left an address with nothing at it, and the next
+//! fault of the process, the host's own among them, would go there. So the library is kept from then on
+//! ([`stay_loaded`]): putting the one before back as the last map is let go of would not do, since a handler put after
+//! this one may send its faults here.
 
 #![cfg(all(unix, target_pointer_width = "64", any(target_arch = "x86_64", target_arch = "aarch64")))]
 
@@ -161,9 +167,25 @@ unsafe fn copy(into: *mut u8, from: *const u8, len: usize) -> Result<(), ()> {
 static BEFORE: OnceLock<[libc::sigaction; 2]> = OnceLock::new();
 const SIGNALS: [c_int; 2] = [libc::SIGBUS, libc::SIGSEGV];
 
+/// Keep the code this is compiled into in memory until the process ends, if it is a library's that a program could let go
+/// of: the handler is an address in it, and the system goes on sending every fault of the process there.
+fn stay_loaded() {
+    // SAFETY: all zeroes is a `Dl_info`, which the call then fills in for an address within this code.
+    let mut lies: libc::Dl_info = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { libc::dladdr(on_fault as *const () as *const c_void, &raw mut lies) } == 0 || lies.dli_fname.is_null() {
+        return;
+    }
+    // Nothing is loaded by this: a library that is there is marked never to be unloaded, and one that is not found is
+    // the program itself, which never is.
+    // SAFETY: the name is the loader's own, and lives as long as the code it is of.
+    unsafe { libc::dlopen(lies.dli_fname, libc::RTLD_NOW | libc::RTLD_NOLOAD | libc::RTLD_NODELETE) };
+}
+
 /// Put the handler in place for both signals, once in the process.
 fn handle_faults() {
     BEFORE.get_or_init(|| {
+        stay_loaded();
         SIGNALS.map(|signal| {
             // SAFETY: all zeroes is a `sigaction`, which is then filled in; `sa_mask` is emptied by the system call
             // made for it, and the handler is a function with the signature `SA_SIGINFO` calls.

@@ -67,6 +67,10 @@ const cases = {
       trap();
     }
   },
+  // What the host makes of a fault of its own with no library loaded: what the case above is held to.
+  trapWithout() {
+    for (let n = 0; n <= ROUNDS; n++) trap();
+  },
   // The same in several threads of the host at once, which share the handler.
   async threads(library) {
     await Promise.all(Array.from({ length: 4 }, () => inAThread(library, 'trap')));

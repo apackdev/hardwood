@@ -3,7 +3,12 @@
 //! Each puts handlers of its own for the signals a fault is. V8 makes a WebAssembly read past its memory a fault, which
 //! it answers as an error; Electron's crash reporter takes a fault for a crash. What is held is that each has what is
 //! its own, whichever came first: a fault of the copy is an error and the host goes on, and any other does what it does
-//! in that host with no database open.
+//! in that host with no database open. Not every one makes an error of a WebAssembly read past its memory: Electron on
+//! Linux, where its crash reporter was not started, ends by it, with the library or without.
+//!
+//! **What is not so:** on Linux a crash reporter started in a process after the kernel's handler is in place gets each
+//! fault before it, and reports a crash where a read answers an error and the process goes on. So a process that opens a
+//! database starts its crash reporter first. One that Electron starts for another has it from its beginning.
 //!
 //! The cases are `hosts/case.cjs`, over the library `examples/in_a_host.rs` is built as. A host is a program this
 //! repository does not have, so each test is run where one is named: `HARDWOOD_NODE` and `HARDWOOD_ELECTRON` are the
@@ -100,8 +105,9 @@ fn in_electron(inside: &str, reporter: &str, case: &str) -> Ended {
     )
 }
 
-/// The cases in which a host goes on.
-const GOES_ON: [&str; 4] = ["copy", "trap", "threads", "unloaded"];
+/// The cases in which the host has faults of its own between those of the copy: each goes on where the host does with no
+/// library loaded, and ends as it does where it ends.
+const WITH_TRAPS: [&str; 3] = ["trap", "threads", "unloaded"];
 
 #[test]
 #[ignore = "a host: hosts.yml runs it"]
@@ -113,7 +119,7 @@ fn a_fault_in_node_is_whose_it_is() {
             wrong.push(format!("node, {case}: {:?} {:?}\n{}", ended.code, ended.signal, ended.said));
         }
     };
-    for case in GOES_ON {
+    for case in ["copy", "trapWithout", "trap", "threads", "unloaded"] {
         let ended = in_node(case);
         said(case, ended.well(), &ended);
     }
@@ -140,14 +146,21 @@ fn a_fault_in_electron_is_whose_it_is() {
                     wrong.push(format!("electron, {inside}, reporter {reporter}, {case}: {how}\n{}", ended.said));
                 }
             };
-            for case in GOES_ON {
+            let well = |ended: &Ended| ended.well() && ended.line("SAID").is_some_and(|said| said.starts_with("as it"));
+            let ends = |ended: &Ended| (ended.code, ended.signal, ended.line("SAID").map(str::to_string));
+            let copy = in_electron(inside, reporter, "copy");
+            let first = cfg!(target_os = "linux") && (inside, reporter) == ("main", "after");
+            said("copy", well(&copy) && copy.line("REPORTED") == Some(if first { "1" } else { "0" }), &copy);
+            let alone = in_electron(inside, reporter, "trapWithout");
+            let goes_on = well(&alone);
+            said("a trap, with no library", goes_on || cfg!(target_os = "linux"), &alone);
+            for case in WITH_TRAPS {
                 let ended = in_electron(inside, reporter, case);
-                let well = ended.well() && ended.line("SAID").is_some_and(|said| said.starts_with("as it should"));
-                said(case, well && ended.line("REPORTED") == Some("0"), &ended);
+                let right = ends(&ended) == ends(&alone) && (first || ended.line("REPORTED") == alone.line("REPORTED"));
+                said(case, right, &ended);
             }
             let (with, without) =
                 (in_electron(inside, reporter, "elsewhere"), in_electron(inside, reporter, "elsewhereWithout"));
-            let ends = |ended: &Ended| (ended.code, ended.signal, ended.line("SAID").map(str::to_string));
             said("elsewhere, with no handler", inside == "utility" || !without.well(), &without);
             said("elsewhere", ends(&with) == ends(&without), &with);
             let trap = in_electron(inside, reporter, "trapIsAFault");
