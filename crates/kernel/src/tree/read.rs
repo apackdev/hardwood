@@ -319,6 +319,9 @@ impl<F: File> Db<F> {
             }
             (Kind::Branch, 2..) => {
                 let branch = Branch::open(&bytes)?;
+                if branch.is_empty() {
+                    return Err(Error::NotTheTree(Malformed::Reserved));
+                }
                 // Every separator whole, one after another in one buffer (W24): where each ends, and what its
                 // entry says of its child.
                 // No more than the page holds beside what each entry says of its child, and the prefix once an
@@ -478,7 +481,7 @@ impl<F: File> Db<F> {
             }
             let branch = Branch::open(&bytes)?;
             if branch.is_empty() {
-                return Ok(None);
+                return Err(Error::NotTheTree(Malformed::Reserved));
             }
             // The last entry whose separator is not past the key, and the first if none is: the first's separator
             // is the branch's fence, and not looked at.
@@ -933,8 +936,12 @@ impl<F: File> Db<F> {
     }
 
     /// Hold a branch to what turning it into entries holds it to, as [`Db::believe_leaf`] a leaf: each entry to the
-    /// page, and the rest of a separator that lies elsewhere read and held to its hash.
+    /// page, and the rest of a separator that lies elsewhere read and held to its hash. And it has an entry: one that
+    /// leads nowhere is no branch a writer lays, and a search of it would say that no key is there.
     fn believe_branch(&mut self, branch: &Branch<'_>) -> Result<(), Error> {
+        if branch.is_empty() {
+            return Err(Error::NotTheTree(Malformed::Reserved));
+        }
         let mut before: Option<Held<'_>> = None;
         for (nth, entry) in branch.entries().enumerate() {
             let entry = entry?;
@@ -1370,8 +1377,7 @@ impl<F: File> Db<F> {
         }
         let branch = Branch::open(&bytes)?;
         if branch.is_empty() {
-            (0..keys.len()).for_each(|nth| each(first + nth, None));
-            return Ok(());
+            return Err(Error::NotTheTree(Malformed::Reserved));
         }
         let mut from = 0;
         while from < keys.len() {
