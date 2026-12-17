@@ -2075,7 +2075,8 @@ the piece is the hash given to the kernel by the system, as the page sum is (W32
 this one: the kernel's writer's and the design's to weigh, for the load and for a long value read, and nothing
 for the three rows.
 
-**W48. A write takes the rooms of the write before it (2026-12-14, by the measurer).** From the profiles of W46
+**W48. A write takes the rooms of the write before it (2026-12-14, by the measurer). Taken out on 2026-12-17: see
+the end of this entry.** From the profiles of W46
 and W47: filling a room asked for is 2.0 to 3.6 parts in 100 of the three rows by samples, giving rooms back 3.2
 to 4.6, and the allocator's own slow path is under both. A write read each leaf it changed into room asked for
 and gave it back when it ended; a commit laid each page it wrote out in room asked for and gave it back once
@@ -2104,6 +2105,34 @@ room's bytes being brought near, which whoever touches the room first pays, kept
 other side was W47's code with its path turned off and not W46's with rooms alone, so what its clock read was
 not the rooms' alone. The piece is kept for its count, which is one of the floor's, and it costs no row
 anything; it is not a timing piece.
+
+**Taken out (2026-12-17).** It cost no row anything, and I did not read what it cost in memory. elmdb's test of what
+a full rebuild of its indexes may grow by allows 256 bytes an entity. Run against `ee89f428` it read 296 (run 49999414677),
+and 75 in five runs at the commit elmdb has now, from before W48. The reviewer read every live byte counted from the process's
+start, the most held while the rebuild ran, by a build of each (macOS, elmdb at `f5e388c1`):
+
+| Entities | Before W48 (`24c5d3ce`) | With it (`ee89f428`) | No rooms kept, not even W37's | With it, over none |
+| --- | --- | --- | --- | --- |
+| 6,000 | 29,065,317 | 33,748,289 | 29,066,765 | 4,681,524 |
+| 12,000 | 30,570,929 | 36,699,193 | 30,568,265 | 6,130,928 |
+| 24,000 | 32,862,049 | 41,301,225 | 32,859,385 | 8,441,840 |
+
+What it held was held still when the rebuild was done: 8,445,952 bytes at 24,000 entities, which is the 8 MiB it was
+bounded by and the counts and the two lists beside them. It was as bounded as it said, and the bound was 8 MiB of a
+database that does nothing, for 0.3, 0.9 and 0.2 in 100.
+
+elmdb's test shows less than was there. It starts its profiler after it has filled the database, and the profiler
+passes over what was asked for before it started: by it W48 held 0.32, 1.62 and 2.82 MB more, and keeping no room at
+all read 20, 30 and 89 pages more than before W48, which the count from the start has within a page. One spare room
+passes old pages on one after another, and none of them is counted. The reviewer and I each wrote that one spare room
+would read within a page of before W48 by the profiler. It was read with a write's rooms given to it as well, and was
+5, 10 and 57 pages lower, by the same passing on.
+
+The code is what it was before W48 and not that variant: the last page pushed out, replaced or forgotten leaves its
+room to the next page read (W37), and a write's rooms go back to the allocator. `counted.rs`,
+`a_write_keeps_no_room_past_it`: three writes of five hundred leaves ask for 1,031, 1,030 and 1,030 rooms, and none is
+held after any of them that was not before the first. The same count with W48 reads 502, 503 and 504 held. The ranges
+W48 moved in `counted.rs` are what they were before it.
 
 **Tried and not kept: what a search learned of a branch kept from write to write.** A write that reads a branch
 reads every entry of the page once to hold it, and each search under it reads from the page the separators it

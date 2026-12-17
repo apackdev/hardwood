@@ -24,7 +24,6 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::store::Rooms;
 
 use hardwood_format::leaf::{Changing, Refused, Writer};
 
@@ -49,20 +48,6 @@ pub(super) struct Buffer {
     /// What settling its page found since its last change, where it was settled: whether every value of it is here.
     /// A commit builds what it writes more than once, counting and then writing, and settles a page once.
     settled: core::cell::Cell<Option<bool>>,
-    /// Where its page's room goes when it is held no longer (W48), of a page read into a room taken there: the
-    /// next write reads a page into it. None, of a page laid in memory, whose room was asked for.
-    rooms: Option<Rc<Rooms>>,
-}
-
-impl Drop for Buffer {
-    /// Its page's room is given back, to be a page's again: kept only if this was the last to hold the page, a
-    /// copy made after a savepoint holding the same one.
-    fn drop(&mut self) {
-        if let Some(rooms) = self.rooms.take() {
-            let page = core::mem::replace(&mut self.page, rooms.none());
-            rooms.give(page);
-        }
-    }
 }
 
 /// A count a build with checks keeps and no other does.
@@ -169,8 +154,8 @@ fn changed(rows: &mut Vec<Row>, key: &[u8], at: Result<usize, usize>, value: Opt
 
 impl Buffer {
     /// A leaf's page as it was read, laid as the writer lays it, with the rests of its long keys as they were read,
-    /// each held to the hash its spill says. The page's room was taken from `rooms` and is given back there.
-    pub(super) fn of(page: Rc<[u8]>, rests: BTreeMap<[u8; 16], Bytes>, rooms: &Rc<Rooms>) -> Buffer {
+    /// each held to the hash its spill says.
+    pub(super) fn of(page: Rc<[u8]>, rests: BTreeMap<[u8; 16], Bytes>) -> Buffer {
         debug_assert!(
             Leaf::open(&page).is_ok_and(|leaf| leaf.laid()),
             "a leaf held laid is laid as the writer lays it"
@@ -189,7 +174,6 @@ impl Buffer {
             reads: Reads::default(),
             took: false,
             settled: core::cell::Cell::default(),
-            rooms: Some(Rc::clone(rooms)),
         }
     }
 
@@ -244,7 +228,6 @@ impl Buffer {
             reads: Reads::default(),
             took: false,
             settled: core::cell::Cell::default(),
-            rooms: None,
         })
     }
 
@@ -340,19 +323,14 @@ impl Buffer {
     /// Its page as the commit writes it with its keys' rests placed at `keys` and its values at `values`, by cell,
     /// each spill written over its stand-in, under the commit's stamp and summed by `sum`: the page and its checksum.
     /// No row is made of it (W17): the rows it then holds are [`Buffer::rows_placed`], which a check may ask for.
-    ///
-    /// It is laid out in `room`, which holds nothing and asks for a page's room only if it has none (W48).
     pub(super) fn with_placed(
         &self,
         keys: &[(usize, Spill)],
         values: &[(usize, Spill)],
         stamp: Seq,
         sum: impl Fn(u32, &[u8]) -> u32,
-        room: Vec<u8>,
     ) -> (Vec<u8>, u32) {
-        debug_assert!(room.is_empty(), "a room to lay a page out in holds nothing");
-        let mut page = room;
-        page.extend_from_slice(&self.page);
+        let mut page = self.page.to_vec();
         let mut changing = Changing::held(&mut page).expect("it is laid");
         self.settle(&mut changing);
         for &(nth, spill) in keys {
@@ -845,28 +823,6 @@ mod tests {
         assert_eq!(&buffer.page[4..8], &[0; 4], "no sum is taken of a page laid in memory");
         assert!(hardwood_format::page::check(&buffer.page).is_err(), "and none is not its sum");
         assert!(hardwood_format::page::check(&written(&buffer)).is_ok(), "written, it is sealed");
-    }
-
-    /// The room a leaf's page was read into is given back when the last buffer that holds the page is dropped
-    /// (W48), and not before: a copy made after a savepoint holds the same page. A page laid in memory was read
-    /// into no room and gives none back.
-    #[test]
-    fn a_buffer_dropped_gives_its_page_s_room_back_once_nothing_holds_the_page() {
-        let rows: Vec<Row> = (0..10_u8).map(|n| (vec![b'k', n], Value::Here(vec![n; 8].into()))).collect();
-        let laid = Buffer::lay(&rows, 4096).expect("ten rows fit a page");
-        let rooms = Rc::new(Rooms::default());
-        let mut room = rooms.take(4096);
-        Rc::get_mut(&mut room).expect("nothing else holds it").copy_from_slice(&laid.page);
-        let at = Rc::as_ptr(&room);
-        let buffer = Buffer::of(room, BTreeMap::new(), &rooms);
-        let copy = buffer.clone();
-        drop(buffer);
-        assert_eq!(rooms.kept(), (0, 0), "a copy holds the page still");
-        drop(copy);
-        assert_eq!(rooms.kept(), (1, 0), "and the last to hold it gives its room back");
-        assert!(core::ptr::eq(at, Rc::as_ptr(&rooms.take(4096))), "the room it was read into");
-        drop(laid);
-        assert_eq!(rooms.kept(), (0, 0), "a page laid in memory gives none");
     }
 
     /// A key just as long as a cell holds past the prefix lies whole in its cell, and one a byte longer goes on

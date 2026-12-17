@@ -189,19 +189,7 @@ impl<F: File> Db<F> {
                 self.store.laid(page, &header);
             }
         }
-        // Each is written, and the room it was laid out in is the next commit's (W48).
-        let size = self.store.page_size();
-        for bytes in pages.into_values() {
-            self.kept.rooms().give_laid(bytes, size);
-        }
         Ok(())
-    }
-
-    /// Room to lay a page out in, holding nothing: one a commit before this gave back once its page was written
-    /// (W48), where this build's pages are written and given back in their turn; and none, which asks for its room
-    /// as it is filled, where they are only counted and let go of.
-    fn room_laid(&self) -> Vec<u8> {
-        if self.plan.counting { Vec::new() } else { self.kept.rooms().take_laid() }
     }
 
     /// Take runs for a commit of `singles` pages that go one at a time and a run of each length in `values`.
@@ -869,12 +857,11 @@ impl<F: File> Db<F> {
         }
         // What settling the page reads, where a change took a value elsewhere out of it (W29), is counted with the rest.
         let was_written = buffer.reads();
-        let room = self.room_laid();
         let (page, checksum) = if self.plan.counting {
-            buffer.with_placed(&keys, &placed, seq, hardwood_format::hash::crc32c, room)
+            buffer.with_placed(&keys, &placed, seq, hardwood_format::hash::crc32c)
         } else {
             let file = self.store.file();
-            buffer.with_placed(&keys, &placed, seq, |before, input| file.crc32c(before, input), room)
+            buffer.with_placed(&keys, &placed, seq, |before, input| file.crc32c(before, input))
         };
         self.count_cells(buffer.reads() - was_written);
         if cfg!(debug_assertions) {
@@ -1273,8 +1260,7 @@ impl<F: File> Db<F> {
                 summary = summary.with(Summary::read(layout, &under.summary));
             }
         }
-        let mut page = self.room_laid();
-        page.extend_from_slice(over.page());
+        let mut page = over.page().to_vec();
         let read = over.read().iter().zip(came);
         let under = read.map(|((at, _), (_, under))| (usize::from(*at), under.child, &under.summary[..wide]));
         // Summed as a branch laid is: by the system's sum, and by the format's where a count builds the page whole.
