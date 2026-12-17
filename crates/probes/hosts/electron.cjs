@@ -30,7 +30,13 @@ async function utility(which) {
   let said = '';
   child.stdout.on('data', (data) => (said += data));
   child.stderr.on('data', (data) => (said += data));
-  const code = await new Promise((resolve) => child.once('exit', resolve));
+  // What it wrote last may come after its exit is told: each stream is read to its end too.
+  const ended = (stream) => new Promise((resolve) => stream.once('end', resolve).once('close', resolve));
+  const [code] = await Promise.all([
+    new Promise((resolve) => child.once('exit', resolve)),
+    ended(child.stdout),
+    ended(child.stderr),
+  ]);
   return `${said.trim()} (${code})`;
 }
 
