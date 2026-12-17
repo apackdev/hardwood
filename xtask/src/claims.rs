@@ -393,7 +393,8 @@ const CLAIMS: &[Claim] = &[
         "format.a-later-version-is-named",
         "A database whose data file, or any one segment of whose journal, is of a version this build does not read is \
          refused with that version, by an open to write and by one to read, and nothing that was in its directory is \
-         changed.",
+         changed. A reader without a lock that was open as it was raised is refused so at its next read, or expires \
+         where the segment that says the version is deleted by then.",
         &[by(5, Sim)],
     ),
     claim(
@@ -401,6 +402,12 @@ const CLAIMS: &[Claim] = &[
         "A bit of a file's header, a segment's, a page, a catalog entry or a record changed, and its checksum made to \
          agree, is refused or read as something else, never read as it was; but for the room between a leaf's or a \
          branch's slots and its cells, which no read looks at.",
+        &[by(5, Sim)],
+    ),
+    claim(
+        "journal.a-whole-record-is-no-end",
+        "A record that comes to its checksum and follows the one before it, and is not one this build knows, is refused \
+         by every open, and never taken for where the journal ends; one that follows another record is taken for it.",
         &[by(5, Sim)],
     ),
     claim(
