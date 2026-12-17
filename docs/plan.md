@@ -13,8 +13,9 @@ it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at.
 built first, and everything else that was marked for it comes after it (the owner, 2026-12-17;
 [Decisions](#decisions-made-in-this-repository)). In the order they are built:
 
-1. **Damaged files.** A `Db` opened over a fuzzer's files, and a build with checks that stops at no forged page.
-   Built (2026-12-17): `hardwood_checks::files`, the target `any_files`, and what it found mended.
+1. **Damaged files.** A `Db` opened over a fuzzer's files. Built (2026-12-17): `hardwood_checks::files`, the target
+   `any_files`, and what it found mended. Of a build without checks: what a build with checks asserts of itself is true
+   of files the kernel wrote alone ([Owed](#owed)).
 2. **The format's open questions.** Neither the vacuum nor a read of a part of a long value takes anything of the file,
    and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
    design.md, What a later version may add. The format stays at version 8.
@@ -1150,17 +1151,22 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
       durable condition removed, a kept number is answered lost. `a_number_of_a_history_lost_whole_is_lost_once_the_next_epoch_s_commit_is_durable`
       holds it in the kernel.
 - **A build with checks asserts on content a file can be forged to.** Found by W26's forged page (2026-12-12): a
-  write into a leaf whose bytes were changed in the file and brought back to its checksum, well formed or not,
-  stopped at `a leaf's hash is moved by its changes to what its rows hash to` (`tree/build.rs`), in a store that
-  laid the page and in one that did not. A build without checks answered. Built (2026-12-17): a check a build makes of
-  itself is of what the write did, and not of what the file said: a leaf's hash is held to move by just what its rows'
-  do, and a branch written over is held to what a writer lays where the page read was what a writer lays. Drawn files
-  found more of the kind, and some that stopped a build without checks too, each refused now as not the tree's
-  (`Malformed::Reserved`): a value shorter than the field its tree sums, and keys out of order across two pages joined or
-  within a branch written. A space no reader would take is refused where it is written, and counts wrap and do not stop.
-  One took memory without end: the pages a value lies in were held to how many were given out, which a record says and
-  can be forged to say, so a link of a value of any length had each of its pages listed. What is reached is held to the
-  file's own length now (`Store::holds`), as what is free need not be.
+  write into a leaf whose bytes were changed in the file and brought back to its checksum, well formed or not, stops at
+  `a leaf's hash is moved by its changes to what its rows hash to` (`tree/build.rs`), in a store that laid the page and
+  in one that did not. A build without checks answers. Settled (2026-12-17): it stays so, and `file.any-bytes-safe` is of a build without checks.
+  Such a build compares what a short way came to with what the long way does, and each comparison rests on some truth of
+  the files the kernel writes: that no page is named twice, that a count is its rows', that a page is laid as the writer
+  lays it. Drawn files broke six of them and the review two more. Making each see that the file was not the kernel's, and
+  pass it by, was begun and is undone: it had no end, and a walk at each leaf read for it moved four counts of what a
+  write asks for. A page damaged and not forged is refused by its checksum in either build.
+
+  What stopped or misled a build without checks is refused now as not the tree's (`Malformed::Reserved`): a value shorter
+  than the field its tree sums; keys out of order across two pages joined or within a branch written; a branch with no
+  entries; a space no reader would take, where it is written; and a list of names, or of any rows asked for together, at
+  the first that does not come after the one before, since a page named over and over gives more of them than any file's
+  length bounds. Counts wrap. And the pages a value lies in are held to the file's own length (`Store::holds`), as what is
+  free need not be: they were held to how many were given out, which a record says, so that a link of a value of any
+  length had each of its pages listed.
 - **A feed reads the whole journal after its cursor each time.** `changes` takes no limit and gives each commit's
   ranges, not its rows, and reads the journal from its head every time it is asked: a consumer taking 500 at a
   time reads all that follows its cursor for each batch. Stage 5, where what a watch and a feed cost is read.

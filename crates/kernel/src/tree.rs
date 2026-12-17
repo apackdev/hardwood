@@ -1452,6 +1452,13 @@ fn misses(range: &Range, low: &[u8], high: Option<&[u8]>) -> bool {
     below || above
 }
 
+/// What is collected from a walk came in order, or the walk is of a file the kernel did not write: nothing holds a page's
+/// keys to the separators over it, so one such can lead to the same page sixty times over, and again at each level, and
+/// what a walk gives is then bounded by nothing. A list of it ends at the first that does not come after the one before.
+fn rising(in_order: bool) -> Result<(), Error> {
+    if in_order { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) }
+}
+
 /// The store, to be changed through: only a tree's own is. One readers share is read and never written, so whatever
 /// would write it, or move the tree to another commit, is refused.
 fn own<F: File>(store: &mut Access<F>) -> Result<&mut Store<F>, Error> {

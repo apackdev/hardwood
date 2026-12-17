@@ -105,11 +105,6 @@ pub(super) struct Laid {
     run: Vec<Buffer>,
     /// What its rows hash to, summed ([`Value::lift`]): as its parent said it was read, moved by each change.
     hash: u128,
-    /// How far what its parent said it hashes to was from what its rows hash to, when it was read: nothing, of a page
-    /// the kernel wrote. A file may be made to say anything of a page, so a build with checks holds a leaf to how its
-    /// changes moved the hash, and not to what was read ([`Laid::off`]).
-    #[cfg(debug_assertions)]
-    off: u128,
 }
 
 /// A value of a leaf held as bytes, as a walk is given it (W45): its bytes where they lie, in its cell or held beside
@@ -640,27 +635,9 @@ impl Buffer {
 }
 
 impl Laid {
-    /// A leaf of one buffer, whose rows are said to hash to `hash`.
+    /// A leaf of one buffer, whose rows hash to `hash`.
     pub(super) fn one(buffer: Buffer, hash: u128) -> Laid {
-        #[cfg(debug_assertions)]
-        let off = {
-            let was = buffer.reads.0.get();
-            let rows = buffer.rows();
-            buffer.reads.0.set(was);
-            hash.wrapping_sub(rows.iter().fold(0, |hash, (key, value)| hash.wrapping_add(value.lift(key))))
-        };
-        Laid {
-            run: vec![buffer],
-            hash,
-            #[cfg(debug_assertions)]
-            off,
-        }
-    }
-
-    /// How far its hash was from what its rows hash to when it was read, which no change moves.
-    #[cfg(debug_assertions)]
-    pub(super) fn off(&self) -> u128 {
-        self.off
+        Laid { run: vec![buffer], hash }
     }
 
     /// The leaf the writer lays for `rows`, as one buffer, if a buffer holds them.
