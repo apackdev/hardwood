@@ -2019,6 +2019,8 @@ impl<F: File> Db<F> {
                 _ => {}
             }
         }
+        // Replayed, what it lets go of may be what a record after it leased again, which is held out.
+        self.space.hold_out_given();
         let (runs, kept) = self.runs(singles, &values)?;
         #[cfg(debug_assertions)]
         let counted = singles + values.iter().sum::<u64>();

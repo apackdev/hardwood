@@ -50,6 +50,29 @@ fn replays(machine: &Machine, hold: &mut Hold<Process>, at: &str) {
     crate::links::somebodys(machine, hold, at);
 }
 
+/// What was durable is what a recovery that writes reads, once every process is killed: it lays what it replays in the
+/// file, where `replays`, which writes nothing, does not. The hold it opens goes on in its place.
+fn recovered(machine: &Machine, mut hold: Hold<Process>, at: &str) -> Hold<Process> {
+    hold.sync().unwrap_or_else(|refused| panic!("{at}: it is not made durable: {refused:?}"));
+    let has = rows(hold.tree(), At::Newest).expect("the writer reads its own");
+    drop(hold);
+    let next = machine.process().number();
+    for me in 0..=next {
+        if machine.is_alive(me) {
+            machine.kill(me);
+        }
+    }
+    for (held, who) in machine.held_by_the_dead() {
+        machine.let_go(held, who);
+    }
+    let mut recovered = Hold::open(machine.process(), WHICH, LEAST)
+        .unwrap_or_else(|refused| panic!("{at}: it does not open again: {refused:?}"));
+    let read = rows(recovered.tree(), At::Newest)
+        .unwrap_or_else(|refused| panic!("{at}: what was durable is not read: {refused:?}"));
+    assert!(read == has, "{at}: what a recovery that writes reads is not what was durable");
+    recovered
+}
+
 fn bytes(len: usize, seed: u8) -> Vec<u8> {
     (0..len).map(|n| (n as u8).wrapping_mul(31).wrapping_add(seed)).collect()
 }
@@ -190,13 +213,44 @@ fn a_tree_planted_and_changed_in_one_write_replays() {
     }
 }
 
+/// A value linked and deleted in one write is free at once, and a value leased later and linked lies on its pages. A
+/// recovery that writes replays the first write, whose tree pages would go where the first value was, and so over the
+/// later value, were what a record ahead leased not held out of what the first write lets go of.
+// holds: durable.named-pages-stay
+#[test]
+fn a_value_linked_and_let_go_of_whose_pages_a_later_link_names_replays() {
+    let (machine, mut hold) = made(0);
+    let filled = |hold: &mut Hold<Process>, pages: u64, with: u8| {
+        let lease = hold.lease(pages).expect("it is leased");
+        hold.fill(&lease, 0, &bytes((pages * PAGE) as usize, with)).expect("it is filled");
+        let sealed = hold.sealed(&lease, pages * PAGE).expect("it is sealed");
+        (lease, sealed)
+    };
+    let hole = hold.lease(3).expect("it is leased");
+    let (lease, first) = filled(&mut hold, 2, 1);
+    hold.end_lease(hole).expect("it ends");
+    hold.transact(|db| {
+        db.link(b"big", b"first", first)?;
+        db.delete(b"big", b"first").map(drop)
+    })
+    .expect("it is committed");
+    hold.end_lease(lease).expect("it ends");
+    for (n, with) in [(&b"one"[..], 10), (b"two", 11), (b"last", 2)] {
+        let (lease, value) = filled(&mut hold, if with == 2 { 2 } else { 1 }, with);
+        hold.transact(|db| db.link(b"big", n, value).map(drop)).expect("it is committed");
+        hold.end_lease(lease).expect("it ends");
+    }
+    drop(recovered(&machine, hold, "five commits, then a kill"));
+}
+
 /// Writes drawn, each of some operations on a few names and keys, and after each what a recovery asks.
 fn drawn(seed: u64, writes: usize) {
     let mut drawn = Drawn::new(seed);
     let (machine, mut hold) = made(drawn.below(3) as usize);
     // One in two spills what it holds past a few pages, and takes back what it spilled for what it spills next.
-    if drawn.once_in(2) {
-        hold.tree().set_bound(1 + drawn.below(8) as usize);
+    let bound = drawn.once_in(2).then(|| 1 + drawn.below(8) as usize);
+    if let Some(bound) = bound {
+        hold.tree().set_bound(bound);
     }
     for write in 0..writes {
         // What the write may name: values filled and a tree built aside, before it begins.
@@ -266,6 +320,12 @@ fn drawn(seed: u64, writes: usize) {
             let _ = hold.end_lease(lease);
         }
         replays(&machine, &mut hold, &format!("seed {seed}, write {write}, {did:?}"));
+        if drawn.once_in(5) {
+            hold = recovered(&machine, hold, &format!("seed {seed}, recovered after write {write}, {did:?}"));
+            if let Some(bound) = bound {
+                hold.tree().set_bound(bound);
+            }
+        }
         if drawn.once_in(6) {
             hold.checkpoint().expect("it is taken");
             replays(&machine, &mut hold, &format!("seed {seed}, a checkpoint after write {write}"));
