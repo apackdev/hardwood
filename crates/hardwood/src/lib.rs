@@ -40,7 +40,7 @@ use hardwood_format::leaf::{Limits, Spill};
 pub use hardwood_format::seq::Seq;
 pub use hardwood_kernel::commit::Durability;
 use hardwood_kernel::commit::{self, Hold, Lease, Reader, Unlocked};
-use hardwood_kernel::journal::SEGMENT;
+use hardwood_kernel::journal::{self, SEGMENT};
 use hardwood_kernel::store;
 use hardwood_kernel::system::Fault;
 pub use hardwood_kernel::tracked::Ranges;
@@ -84,9 +84,10 @@ pub enum Error {
     Poisoned,
     /// The file is not a data file of hardwood's: an open makes nothing over it.
     NotHardwood,
-    /// The file is a data file of a version this build does not read.
+    /// The database is of a version of the format this build does not read: its data file says so, or a segment of its
+    /// journal. Nothing of it is changed.
     UnknownVersion {
-        /// Its version.
+        /// The version.
         version: u32,
     },
     /// The file is hardwood's and is not whole: a page cut short or not what its parent says, a checksum that is
@@ -227,6 +228,10 @@ impl From<commit::Error> for Error {
     fn from(error: commit::Error) -> Error {
         match error {
             commit::Error::Tree(error) => error.into(),
+            // A later version of the format is said by the journal: the data file's header is written once.
+            commit::Error::Journal(journal::Error::Segment { why: Malformed::UnknownVersion(version), .. }) => {
+                Error::UnknownVersion { version }
+            }
             commit::Error::System(fault) => faulted(fault),
             commit::Error::Unknown => Error::Unknown,
             commit::Error::NoLease => Error::NoLease,
@@ -1242,13 +1247,14 @@ impl ReadOnly {
     ///
     /// # Errors
     ///
-    /// What the system refuses, a directory with no database in it among it; and what replaying its journal
-    /// refuses.
+    /// What the system refuses, a directory with no database in it among it; [`Error::NotHardwood`],
+    /// [`Error::UnknownVersion`] and [`Error::Damaged`] for a data file that is not one it reads, as [`Db::open`]
+    /// tells them apart; and what replaying its journal refuses.
     pub fn open(path: impl AsRef<Path>) -> Result<ReadOnly, Error> {
         let dir = path.as_ref();
         let mut bytes = [0; Header::BYTES];
         std::io::Read::read_exact(&mut std::fs::File::open(dir.join("data"))?, &mut bytes)?;
-        let header = Header::from_bytes(&bytes).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+        let header = Header::from_bytes(&bytes).map_err(|why| stored(store::Error::NotADatabase(why)))?;
         let unlocked = Unlocked::open(Directory::open_reading(dir)?, header.database(), SEGMENT)?;
         Ok(ReadOnly { unlocked: RefCell::new(unlocked) })
     }

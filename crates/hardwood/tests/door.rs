@@ -826,6 +826,91 @@ fn an_open_tells_a_file_not_hardwood_s_one_of_another_version_and_one_damaged() 
     assert!(matches!(refused("cut-short", &cut), Err(Error::Damaged(_))));
 }
 
+/// A database of a later version is refused as that, whichever of its files says so, by an open to write and by one to
+/// read, and no byte or name in its directory is changed. The data file's header is written once, so the version a
+/// later build raises a database to is said by the segments it makes: one alone, the newest, is enough.
+#[test]
+fn a_database_of_a_later_version_is_refused_by_name_whichever_file_says_so() {
+    use hardwood::ReadOnly;
+    use hardwood_format::hash::crc32c;
+    let later = hardwood_format::VERSION + 1;
+    let everything = |dir: &std::path::Path| -> BTreeMap<String, Vec<u8>> {
+        let names = std::fs::read_dir(dir).expect("it is there").map(|entry| entry.expect("listed").file_name());
+        names
+            .map(|name| (name.to_string_lossy().into_owned(), std::fs::read(dir.join(&name)).expect("it is read")))
+            .collect()
+    };
+    // A database of more than one segment, as a process killed with it open leaves its files: a close would trim the
+    // journal to its last.
+    let made = |name: &str| {
+        let (from, dir) = (fresh("later-open"), fresh(name));
+        let db = Db::open(&from).expect("it opens");
+        for n in 0..20u8 {
+            db.write(|tx| tx.put(b"t", &[n], &vec![n; 900_000])).expect("it is committed");
+        }
+        std::fs::create_dir_all(&dir).expect("it is made");
+        for entry in std::fs::read_dir(&from).expect("it is there") {
+            let name = entry.expect("it is listed").file_name();
+            if name == "data" || name.to_string_lossy().starts_with("journal-") {
+                std::fs::copy(from.join(&name), dir.join(&name)).expect("it is copied");
+            }
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&from);
+        dir
+    };
+    // The version, at the same place of each, and the checksum of what is before it.
+    let raised = |file: &std::path::Path, checksum: usize| {
+        let mut bytes = std::fs::read(file).expect("it is there");
+        bytes[8..12].copy_from_slice(&later.to_le_bytes());
+        let sum = crc32c(0, &bytes[..checksum]);
+        bytes[checksum..checksum + 4].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(file, &bytes).expect("it is written");
+    };
+    let whole = made("later-none");
+    let segments: Vec<String> = everything(&whole).into_keys().filter(|name| name.starts_with("journal-")).collect();
+    assert!(segments.len() > 1, "more than one segment, so that the newest alone is of another version: {segments:?}");
+    let (db, read_only) = (Db::open(&whole).map(|_| ()), ReadOnly::open(&whole).map(|_| ()));
+    assert_eq!((db, read_only), (Ok(()), Ok(())), "as it was made, it opens");
+    let _ = std::fs::remove_dir_all(&whole);
+
+    let newest = segments.last().expect("there is one").clone();
+    for (file, checksum) in [("data".to_string(), 32), (segments[0].clone(), 40), (newest, 40)] {
+        let dir = made("later");
+        raised(&dir.join(&file), checksum);
+        let before = everything(&dir);
+        let read_only = ReadOnly::open(&dir).map(|_| ());
+        assert_eq!(read_only, Err(Error::UnknownVersion { version: later }), "{file}, opened to read");
+        assert!(everything(&dir) == before, "{file}: an open to read changes nothing");
+        assert_eq!(Db::open(&dir).map(|_| ()), Err(Error::UnknownVersion { version: later }), "{file}");
+        let mut after = everything(&dir);
+        after.retain(|name, _| before.contains_key(name));
+        assert!(after == before, "{file}: an open changes nothing that was there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// An open to read tells apart what it found in a data file as an open to write does.
+#[test]
+fn an_open_to_read_tells_a_file_not_hardwood_s_from_one_damaged() {
+    use hardwood::ReadOnly;
+    let refused = |name: &str, change: &dyn Fn(&mut Vec<u8>)| {
+        let dir = fresh(name);
+        let db = Db::open(&dir).expect("it opens");
+        db.write(|tx| tx.put(b"t", b"a", b"1")).expect("it is committed");
+        drop(db);
+        let mut bytes = std::fs::read(dir.join("data")).expect("it is there");
+        change(&mut bytes);
+        std::fs::write(dir.join("data"), &bytes).expect("it is written");
+        let answer = ReadOnly::open(&dir).map(|_| ());
+        let _ = std::fs::remove_dir_all(&dir);
+        answer
+    };
+    let not_ours = |bytes: &mut Vec<u8>| bytes.iter_mut().for_each(|byte| *byte = b'x');
+    assert_eq!(refused("read-not-hardwood", &not_ours), Err(Error::NotHardwood));
+    assert!(matches!(refused("read-damaged", &|bytes| bytes[20] ^= 1), Err(Error::Damaged(_))));
+}
+
 /// Whether a commit is durable is a read, which syncs nothing: a process a recovery expired attaches again and is
 /// answered, and a session that failed is not recovered by it, a recovery being a sync, so is answered not yet. A wait
 /// recovers it, and is answered.

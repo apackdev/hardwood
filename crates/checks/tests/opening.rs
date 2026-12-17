@@ -9,10 +9,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use hardwood_checks::Drawn;
-use hardwood_kernel::commit::Hold;
-use hardwood_kernel::journal::LEAST;
+use hardwood_kernel::commit::{Error, Hold, Unlocked};
+use hardwood_kernel::journal::{self, LEAST};
+use hardwood_kernel::store;
 use hardwood_kernel::system::{File as _, How, Lock, System as _};
-use hardwood_sim::machine::{Machine, Process};
+use hardwood_kernel::tree;
+use hardwood_sim::machine::{Machine, Name, Process};
 use hardwood_sim::schedule::{self, Deaths, Ended, Part};
 use watched::{Call, Watched, Watcher};
 
@@ -50,10 +52,6 @@ fn put(hold: &mut Hold<Watched<Process>>, n: u64, len: usize) {
     hold.transact(|db| db.put(b"t", &n.to_be_bytes(), &vec![n as u8; len])).expect("it is committed");
 }
 
-/// Databases left in every way a run leaves them, and then opened: by a process that joins, by one after every
-/// process died, and by one after the power was lost. None of them syncs anything. Where every commit is of the
-/// checkpoint, there is nothing to replay, and nothing is written; so is nothing by a process that joins.
-// holds: open.syncs-nothing
 /// A watched file's punch and cut are told as changes to it and made of the file inside: the cut shortens it, where a
 /// file that did not pass it on would refuse.
 #[test]
@@ -71,6 +69,10 @@ fn a_punch_and_a_cut_of_a_watched_file_are_told_and_made() {
     assert_eq!(machine.bytes(hardwood_sim::machine::Name::Data), Some(vec![0; 4096]));
 }
 
+/// Databases left in every way a run leaves them, and then opened: by a process that joins, by one after every
+/// process died, and by one after the power was lost. None of them syncs anything. Where every commit is of the
+/// checkpoint, there is nothing to replay, and nothing is written; so is nothing by a process that joins.
+// holds: open.syncs-nothing
 #[test]
 fn an_open_syncs_nothing_and_with_nothing_to_replay_it_writes_nothing() {
     let (mut replayed, mut whole, mut joined, mut wrote) = (0, 0, 0, 0);
@@ -270,4 +272,64 @@ fn a_process_recovers_only_where_nobody_is_there_and_joins_only_what_was_recover
         }
     }
     assert!(recoveries > 500 && joins > 500 && died > 300 && opened > 1_000, "{recoveries} {joins} {died} {opened}");
+}
+
+/// What version an open says it does not read, if that is why it was refused.
+fn version_refused<T>(opened: Result<T, Error>) -> Option<u32> {
+    use hardwood_format::Malformed;
+    match opened.err()? {
+        Error::Tree(tree::Error::Store(store::Error::NotADatabase(Malformed::UnknownVersion(version))))
+        | Error::Journal(journal::Error::Segment { why: Malformed::UnknownVersion(version), .. }) => Some(version),
+        _ => None,
+    }
+}
+
+/// A database is refused by the version of any one of its files: the data file, and each segment of the journal, the
+/// newest and the oldest among them. So is one whose every process is gone, by each way of opening it, and by a making
+/// over it, which is what an open does that reads no header; and the data file and every segment are as they were. A
+/// version older than any this build reads is refused as a later one is.
+// holds: format.a-later-version-is-named
+#[test]
+fn a_database_is_refused_by_the_version_of_any_one_file_of_it() {
+    use hardwood_format::VERSION;
+    use hardwood_format::hash::crc32c;
+    const DISK: u64 = 64 << 20;
+
+    let machine = Machine::new();
+    let mut hold = Hold::make(machine.process(), PAGE, WHICH, LEAST, 1).expect("it is made");
+    for n in 0..12u8 {
+        hold.transact(|db| db.put(b"t", &[n], &vec![n; 300_000])).expect("it is committed");
+    }
+    drop(hold);
+    let files = |machine: &Machine| -> Vec<(Name, Vec<u8>)> {
+        let lasting = machine.names().into_iter().filter(|name| !matches!(name, Name::Own(_)));
+        lasting.map(|name| (name, machine.bytes(name).expect("it is there"))).collect()
+    };
+    let before = files(&machine);
+    let segments = before.iter().filter(|(name, _)| matches!(name, Name::Segment(_))).count();
+    assert!(segments > 2, "a first, a last and one between: {segments}");
+    let left = |files: &[(Name, Vec<u8>)]| Machine::left_with(files.iter().cloned(), machine.shared(), DISK);
+    assert!(Hold::open(left(&before).process(), WHICH, LEAST).is_ok(), "as it was left, it opens");
+
+    for nth in 0..before.len() {
+        for version in [VERSION + 1, VERSION + 2, u32::MAX, VERSION - 1, 0] {
+            let mut raised = before.clone();
+            let (name, bytes) = &mut raised[nth];
+            let name = *name;
+            bytes[8..12].copy_from_slice(&version.to_le_bytes());
+            let summed = if name == Name::Data { 32 } else { 40 };
+            let sum = crc32c(0, &bytes[..summed]);
+            bytes[summed..summed + 4].copy_from_slice(&sum.to_le_bytes());
+
+            let machine = left(&raised);
+            let read_only = version_refused(Unlocked::open(machine.process(), WHICH, LEAST));
+            assert_eq!(read_only, Some(version), "{name:?}, opened to read");
+            assert_eq!(version_refused(Hold::open(machine.process(), WHICH, LEAST)), Some(version), "{name:?}, opened");
+            if name == Name::Data {
+                let made = Hold::make(machine.process(), PAGE, *b"another database", LEAST, 1);
+                assert_eq!(version_refused(made), Some(version), "made over");
+            }
+            assert!(files(&machine) == raised, "{name:?} of version {version}: a file was changed");
+        }
+    }
 }
