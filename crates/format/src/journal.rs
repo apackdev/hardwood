@@ -37,11 +37,13 @@
 //! - **checkpoint** (3): the sequence number of the commit it is of (8), that commit's content hash (16), whether
 //!   there is a catalog (1), the catalog's root as a branch entry has a child (50), how many levels the catalog
 //!   has (1), and where what the commit says of the file's space is, as a value in pages of its own is named:
-//!   how many bytes (8), the first page (6) and their hash (16). With no catalog the 51 bytes after the flag are
-//!   zero, and with no space the last 30.
-//! - **epoch** (4): nothing. A session starts; it numbers nothing.
+//!   how many bytes (8), the first page (6) and their hash (16), and last the commit of the checkpoint held before it
+//!   (8). With no catalog the 51 bytes after the flag are zero, and with no space the 30 after the levels.
+//! - **epoch** (4): the commit of the checkpoint the session stands on (8), and the commit of the one held before that
+//!   (8), each zero for none. A session starts; it numbers nothing.
 //! - **seal** (5): the number of the segment the journal goes on in (8). Whatever the segment holds after it is
 //!   not read.
+//! - **vouch** (6): nothing. It says only what its header does: that the commit it says is durable is.
 //!
 //! **An operation** is what replay does again, and nothing about pages: a tag (1), then each byte string as its
 //! length (4) and its bytes, each bound of a range as a tag (1: 0 none, 1 from or to and with, 2 not with) and
@@ -58,7 +60,7 @@
 //! | 6 | name a tree again | from, to |
 //! | 7 | swap two trees | one, other |
 //! | 8 | where an epoch ended | epoch, place |
-//! | 9 | link a value staged | tree, key, where the value lies as a leaf cell names it (31) |
+//! | 9 | link a value staged | tree, key, where the value lies as a leaf cell names it (30) |
 //! | 10 | append to a value | tree, key, the bytes appended |
 //! | 11 | plant a tree built aside | tree, its catalog entry, its extents |
 //! | 12 | the transaction maintains | nothing |
@@ -72,8 +74,9 @@
 //! journal may pass the commit over.
 //!
 //! A record is at most [`Record::MOST`] bytes and never spans segments: a transaction larger than that is a
-//! series of part records, the last of which is its commit record. A value too large for one record is staged,
-//! which is stage 4's.
+//! series of part records, the last of which is its commit record. A value too large for one record is staged.
+//!
+//! `docs/format.md` is the whole of the format as one document, read without this code.
 
 use core::ops::Bound;
 

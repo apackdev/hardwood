@@ -19,7 +19,9 @@ built first, and everything else that was marked for it comes after it (the owne
    and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
    design.md, What a later version may add. The format stays at version 8.
 3. **Node and Electron.** The map's fault handler run inside each, a fault in the copy and one outside it.
-4. **The format's specification**, written once those questions are answered.
+4. **The format's specification**, written once those questions are answered. Written (2026-12-17):
+   [format.md](format.md), read by someone who had not seen the code, and its examples held to it
+   (`format.the-examples-are-the-kernel-s`).
 5. **`stat` and `verify` at the door.**
 
 Then the stage is passed, on one whole run started by hand at the commit that holds them. v3's word is given: elmdb's

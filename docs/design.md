@@ -566,7 +566,7 @@ db.changes(cursor)?;                           // the journal, from a cursor
 
 **What ships with it**
 
-- **A format specification** with golden files, so the format is a document and not an implementation.
+- **A format specification** with golden files, so the format is a document and not an implementation: [format.md](format.md), whose examples are held to the code by `crates/checks/tests/specification.rs`.
 - **`verify`, `stat`, `dump` and `export` tools.** `stat` reports space by holder: readers, checkpoints, retained roots, leases, garbage. `export` writes a database as one self-contained file.
 - **Order-preserving codecs** for integers, floats, strings and tuples: the encodings `elmdb-wire` already has.
 

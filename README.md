@@ -88,6 +88,7 @@ What is here:
 | Read | For |
 | --- | --- |
 | [docs/design.md](docs/design.md) | What the kernel is |
+| [docs/format.md](docs/format.md) | What a database is on disk, enough to read one without this code |
 | [docs/plan.md](docs/plan.md) | The stages, what closes each, what is open, what was decided against |
 | [docs/claims.md](docs/claims.md) | Everything the design claims, and what holds each so far |
 | [docs/elmdb.md](docs/elmdb.md) | What elmdb needs of it, and how elmdb moves onto it |

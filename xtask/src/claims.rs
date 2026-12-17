@@ -403,6 +403,12 @@ const CLAIMS: &[Claim] = &[
         &[by(5, Sim)],
     ),
     claim(
+        "format.the-examples-are-the-kernel-s",
+        "Each example of the format's specification is byte for byte what the kernel writes of the rows it is said to be \
+         of, and the database shown whole there opens, from what is shown alone, to the rows said.",
+        &[by(5, Sim)],
+    ),
+    claim(
         "format.an-end-is-held-by-the-head",
         "The end of a value that has a head is held to the value's whole hash by the chaining values the head keeps \
          and the bytes from where any of its subtrees begins, with nothing before those read.",

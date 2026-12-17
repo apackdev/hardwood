@@ -73,6 +73,8 @@ mod session;
 mod slots;
 #[path = "snapshots.rs"]
 mod snapshots;
+#[path = "specification.rs"]
+mod specification;
 #[path = "spills.rs"]
 mod spills;
 #[path = "staged.rs"]
