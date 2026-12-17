@@ -285,7 +285,7 @@ fn version_refused<T>(opened: Result<T, Error>) -> Option<u32> {
 }
 
 /// A database is refused by the version of any one of its files: the data file, and each segment of the journal, the
-/// newest and the oldest among them. So is one whose every process is gone, by each way of opening it, and by a making
+/// newest and the oldest among them, and a newest with no record in it, which is how raising one begins. So is one whose every process is gone, by each way of opening it, and by a making
 /// over it, which is what an open does that reads no header; and the data file and every segment are as they were. A
 /// version older than any this build reads is refused as a later one is.
 // holds: format.a-later-version-is-named
@@ -293,6 +293,7 @@ fn version_refused<T>(opened: Result<T, Error>) -> Option<u32> {
 fn a_database_is_refused_by_the_version_of_any_one_file_of_it() {
     use hardwood_format::VERSION;
     use hardwood_format::hash::crc32c;
+    use hardwood_format::journal as journal_format;
     const DISK: u64 = 64 << 20;
 
     let machine = Machine::new();
@@ -310,6 +311,23 @@ fn a_database_is_refused_by_the_version_of_any_one_file_of_it() {
     assert!(segments > 2, "a first, a last and one between: {segments}");
     let left = |files: &[(Name, Vec<u8>)]| Machine::left_with(files.iter().cloned(), machine.shared(), DISK);
     assert!(Hold::open(left(&before).process(), WHICH, LEAST).is_ok(), "as it was left, it opens");
+
+    // A database just raised to a later version: the journal goes on in a segment with no record in it yet.
+    let newest =
+        before.iter().filter_map(|(name, _)| if let Name::Segment(of) = name { Some(*of) } else { None }).max();
+    let mut made = journal_format::Segment { database: WHICH, number: newest.expect("there is one") + 1 }.to_bytes();
+    made[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
+    let sum = crc32c(0, &made[..40]);
+    made[40..].copy_from_slice(&sum.to_le_bytes());
+    let mut segment = made.to_vec();
+    segment.resize(LEAST as usize, 0);
+    let mut raised = before.clone();
+    raised.push((Name::Segment(newest.expect("there is one") + 1), segment));
+    let machine = left(&raised);
+    let read_only = version_refused(Unlocked::open(machine.process(), WHICH, LEAST));
+    assert_eq!(read_only, Some(VERSION + 1), "just raised, opened to read");
+    assert_eq!(version_refused(Hold::open(machine.process(), WHICH, LEAST)), Some(VERSION + 1), "just raised");
+    assert!(files(&machine) == raised, "just raised: a file was changed");
 
     for nth in 0..before.len() {
         for version in [VERSION + 1, VERSION + 2, u32::MAX, VERSION - 1, 0] {
