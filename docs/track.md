@@ -318,7 +318,8 @@ What is over LMDB's at the design's best, and the change that would close it (pl
 - **More pages for the same keys, and fewer bytes.** A reply flush touches 120 of the door's 4 KiB pages
   (0.47 MiB) where it touches 81 of LMDB's 16 KiB (1.3 MiB); a step 46 (0.18 MiB) against 31 (0.5 MiB). What a
   page costs whatever its size, a `Store::page` call, a header, a sum begun, a place in the free space, is paid
-  half again as often, and what it costs by the byte a third as much. E2 reads what a larger page buys.
+  half again as often, and what it costs by the byte a third as much. E2 read what a larger page buys, and the
+  page stays 4 KiB.
 - **The acts of a write.** A get inside a write is a get of the read path with the write's own pages before it,
   and its floor is that row's, 1.3 µs against LMDB's 1.0 or so: R13 is what closes it, there and here.
 - **A record and a page for every change.** The door writes a commit's pages and its record; LMDB writes its
@@ -999,7 +1000,7 @@ claim.
    paid again at every checkpoint's sync.
 
 A read of a page already in memory costs the same wherever the page lies; a cold read's locality is a smaller
-thing, and is read with E2 if at all.
+thing, and E2 did not read it.
 
 ### W3b. The chain's pages in the last run's call
 
@@ -4468,9 +4469,9 @@ landing. A new request gets a row here in the pull request that answers it.
 | --- | --- | --- | --- |
 | #263 | An open of a directory mounted read-only | [D2](#d2-an-open-that-writes-nothing), the second way | The kernel's writer |
 | #204 | What an open restored; a restore of many trees | [E1](#e1-what-is-left-of-204): closed, by the tests named on the issue and the reading of #319 | The kernel's writer |
-| #275 | Larger branch pages, before the format is fixed | [E2](#e2-what-a-larger-page-buys) | The measurer reads; the owner decides |
-| #274 | Reads that hand a closure the bytes | [E3](#e3-reads-by-closure), with R7 to R9 | The read path's writer |
-| #273 | Many sorted keys in one descent | [E4](#e4-many-sorted-keys-in-one-descent), after R8 | The read path's writer |
+| #275 | Larger branch pages, before the format is fixed | [E2](#e2-what-a-larger-page-buys): decided by the owner, 2026-12-17: the page stays 4 KiB and the format as it is. Closed | The measurer read; the owner decided |
+| #274 | Reads that hand a closure the bytes | [E3](#e3-reads-by-closure), with R7 to R9: built | The read path's writer |
+| #273 | Many sorted keys in one descent | [E4](#e4-many-sorted-keys-in-one-descent), after R8: built | The read path's writer |
 | #318 | A live process found gone on a filesystem where a link is a node of its own | #323: the own file named by a rename that never replaces. Shown by `.github/workflows/fuse.yml`, two openers over LazyFS each night: red with the link (#325), green with the rename. Closed by it | The kernel's writer |
 
 ### E1. What is left of #204
@@ -4536,6 +4537,28 @@ makes databases at another size by default; a branch page of its own size; a thi
 to the format, each a piece of its own with golden pages, the kernel's writer's. A value lies in its leaf up to a
 quarter of a page, so the size also moves where elmdb's rows spill: that is read too, on rows of 400 bytes, 2 KiB
 and 6 KiB.
+
+**Read** (2026-12-09, run 48380488055; #285 has every row, with keys of 8, 16 and 64 bytes at 100 thousand, 500
+thousand and 2 million). Counted on the simulated file, trees of 2 million rows put in no order, keys of 8 bytes;
+the cold read's pages include the catalog's one:
+
+| Page | Height | A cold point read | A scan of 1,000 rows, cold | A settled commit of one key | Of a hundred spread | The file |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4 KiB | 4 | 5 pages, 20 KiB | 18 pages | 6 pages, 24 KiB | 217 pages, 0.9 MB | 197 MB |
+| 8 KiB | 4 | 5 pages, 40 KiB | 11 pages | 6 pages, 48 KiB | 184 pages, 1.5 MB | 262 MB |
+| 16 KiB | 3 | 4 pages, 64 KiB | 7 pages | 5 pages, 80 KiB | 139 pages, 2.3 MB | 343 MB |
+
+At 100 thousand rows the three sizes give one height, but for keys of 64 bytes, which are a level higher at 4 KiB,
+and files within 3 in 100 of one another. A commit of one row of 400 bytes, 2 KiB and 6 KiB writes 3, 4 and 5 pages
+at 4 KiB, and 3, 3 and 4 at 8 and at 16. Timed, the door with every page at 16 KiB against the door at 4: a step 28
+in 100 slower by whole blocks, a reply as the app writes one 10 (49 pair by pair) and a reply appended to 16
+(2026-12-14, above, "The door made with pages of 16 KiB").
+
+**Decided** (2026-12-17, by the owner, on #275): the first of the four. Pages stay 4 KiB by default and the format
+stays as it is. The level a larger page takes off is had by whoever asks for it, with `Options::page_size`. A branch
+page of its own size was never built, so what it costs to write is not known; it and the thinner child are in
+[not-building.md](not-building.md) with what would bring each back. Nothing is owed here before the golden files are
+called fixed.
 
 ### E3. Reads by closure
 

@@ -12,7 +12,9 @@ hand, in which all 92 jobs passed and the 151 names missed or timed out on are t
 it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at. It is not passed: what is left is the
 part no check here computes, v3's design saying in elmdb's repository that the door and the format serve it as they are
 ([below](#how-a-gate-is-passed)). On 2026-12-17 elmdb's `docs/v3/seam.md` (`feat/elmdb-v3` at f5e388c1) calls what it
-still asks for, #273, #274 and #275, no obstacle to its cutover, and does not say that. Of speed, stage 5's claims are held by records, two of them of
+still asks for, #273, #274 and #275, no obstacle to its cutover, and does not say that. The first two are built
+([track.md](track.md), E4 and E3), and the third is decided: the page stays 4 KiB and the format as it is
+(2026-12-17, the owner; E2). So nothing on this side is left to settle before elmdb says it. Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
 take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
 claim they replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with
@@ -489,11 +491,6 @@ Not claims yet: each needs a decision before it can be one.
   the reader before it: it loads the committed number again once its slot holds and takes the tree only if the
   number has not moved. That is the check again, kept for the one path, and it does not rest on what a writer
   gives: so it holds under either start. `reclaim.rs` holds it (`Root::AsHeldWhereNewest`, #373).
-- Whether a page is larger than 4 KiB for a database of apack's shape ([track.md](track.md), E2 and The floor). A
-  reply flush touches 120 pages of 4 KiB where LMDB touches 81 of 16 KiB: half again as many pages and a third
-  of the bytes. What a page costs whatever its size is paid more often, and what it costs by the byte less. It
-  is decided by E2's reading once W5 and W6 have a page's cost near its floor: today's 27 µs a page says nothing
-  of what the floor's would.
 - Tail-merge exactness: that BM25 statistics and vector recall are the same with a tail as without.
 - Whether Electron's Crashpad pre-empts the fault handler on macOS. It can only be answered inside Electron, so its
   check will live with elmdb's Node binding.
@@ -1080,8 +1077,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
       as the format takes (`file::Header::new`), and `Error::PageSize` for another, before the directory is made. A
       database that is there is opened at its own size whatever the option says, as SQLite's `page_size` is, and
       `Db::page_size()` says which: a refusal on a difference would have the caller remember what each database was
-      made with, which its file says already. The default stays 4 KiB until track.md's E2 (hardwood#275) reads what
-      a larger page buys and decides. Built (2026-12-09): `crates/hardwood/tests/page_size.rs`.
+      made with, which its file says already. The default is 4 KiB, and stays so (2026-12-17, the owner, on
+      track.md's E2, hardwood#275). Built (2026-12-09): `crates/hardwood/tests/page_size.rs`.
     - **Opens for tests: a feed cap and no sync.** An open takes options, and these are two: the journal kept for
       the feed's cursors no more than so many segments behind its tail (`Hold::set_feed_cap`), and design.md's one
       unsafe mode, `test_no_sync`: a system whose sync returns without writing, durable against a process's death and
@@ -1286,6 +1283,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | Pages are written by calls and never through a map (2026-12-15, the owner; [not-building.md](not-building.md) has why and the figures, design.md's fifth principle stands) | Written through the map, a stray write anywhere in the process can change the database, and a full disk is a fault where it is a refusal. By its trial it would have been 8.0, 11.2 and 10.3 in 100 of a step, a reply as the app writes one and a reply appended to, with nothing synced | As not-building.md says |
 | A page a store wrote is read from the file and summed before that store believes it (2026-12-15, refused by the owner; it was owed here as W26's second part) | It is the file that is believed, not what was meant (`Store::write`): a write the system took and did not store as given is found at the next read. Believing the page as written was 1.5, 2.3 and 1.2 in 100 of the same rows by its trial | As not-building.md says |
 | A long value is held to its hash at every read, the write that put it among the readers (2026-12-15, the owner's: not now, and not refused) | What is read back is held to what was put for the same reason as a page is. Not hashing it is up to 19 in 100 of a fill by ordinary puts (#464) and nothing read elsewhere | Large stores filled by ordinary puts, where `Db::load` does not serve, as not-building.md says |
+| The default page stays 4 KiB, and the format stays as it is: no branch page of its own size, no thinner child (2026-12-17, the owner, on hardwood#275; [track.md](track.md), E2 has the reading) | At 2 million rows of 8-byte keys a page of 16 KiB takes one level of four off, so a cold point read is 4 pages where 5. A settled commit of one key then writes 80 KiB where 24, one of a hundred spread 2.3 MB where 0.9, and the file is 343 MB where 197. Timed with every page at 16 KiB, a step and both replies were slower. Whoever wants the level can make a database at 16 KiB | Trees read mostly from the disk and little written, at a size where the level is had; the two changes of the format as [not-building.md](not-building.md) says |
 
 ## Decisions reversed from the earlier design
 
