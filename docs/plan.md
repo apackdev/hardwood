@@ -14,7 +14,10 @@ part no check here computes, v3's design saying in elmdb's repository that the d
 ([below](#how-a-gate-is-passed)). On 2026-12-17 elmdb's `docs/v3/seam.md` (`feat/elmdb-v3` at f5e388c1) calls what it
 still asks for, #273, #274 and #275, no obstacle to its cutover, and does not say that. The first two are built
 ([track.md](track.md), E4 and E3), and the third is decided: the page stays 4 KiB and the format as it is
-(2026-12-17, the owner; E2). So nothing on this side is left to settle before elmdb says it. Of speed, stage 5's claims are held by records, two of them of
+(2026-12-17, the owner; E2). So nothing on this side is left to settle before elmdb says it.
+Of what the table below says stage 5 builds, five things are not built: the format's specification as a document, and
+the door's `verify`, `stat`, `dump` and `export`. No claim asks for them, so `cargo xtask gate 5` does not say so. v3
+does without the four tools (elmdb's `docs/v3/seam.md`, §4.2, says how). Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
 take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
 claim they replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with
