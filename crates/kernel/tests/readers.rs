@@ -193,7 +193,9 @@ fn a_verify_whose_session_ends_while_it_reads_is_expired() {
         let me = hold.system().me();
         let other = Hold::open(machine.process(), WHICH, LEAST).expect("it joins");
         let mut answer = None;
-        let poison = move || drop(other.lock_file().poison());
+        let poison = move || {
+            other.lock_file().poison();
+        };
         let ran = crate::between::between(me, at, poison, || answer = Some(hold.verify()));
         let answer = answer.expect("it answered").map(|verified| verified.seq);
         if !ran {
@@ -209,6 +211,9 @@ fn a_verify_whose_session_ends_while_it_reads_is_expired() {
     }
     assert!(said.is_sorted(), "poisoned, then expired, then read: {said:?}");
     assert!(said.contains(&1), "the verify's read began before some call: {said:?}");
+    // What it read is answered only where the session ended once the read was looked at again: the last calls, two of
+    // them, and none of the walk's dozens.
+    assert!(said.iter().filter(|said| **said == 2).count() <= 2, "what it read, though its read expired: {said:?}");
 }
 
 /// A session poisoned, or a recovery run with the process attached (its generation moved): its readers are
