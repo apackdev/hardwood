@@ -854,8 +854,8 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
 }
 
 /// A write keeps no room past it. The room a leaf was read into is the write's until it ends, and the room a commit
-/// lays a page out in is held until the page is written, and each is then the allocator's again: what a database that
-/// does nothing holds is the pages it keeps for a read and the one room it has to give on (W37), however much its
+/// lays a page out in is held until the page is written, and each is then the allocator's again: the pages and rooms a
+/// database that does nothing holds are those it keeps for a read and the one it has to give on (W37), however much its
 /// writes wrote.
 ///
 /// Each was kept for the next write for three days (W48), up to 4 MiB of each kind: these three writes then asked for
@@ -865,8 +865,12 @@ fn a_leaf_a_write_changes_is_copied_into_memory_once() {
 /// Five hundred leaves, a row put in each, three writes one after another. What is kept for a read is forgotten
 /// before each count, so that what is counted is what is held beside it. Written before it was run: each write asks
 /// for 1,000 to 1,100 rooms, as was read before W48, and leaves one room more than before it at most. Read: 1,030 and
-/// 1,031, and none; in a build with checks two, after the first write as after the third. With W48's rooms the same
-/// count reads 502 after the first write, and 505 with checks.
+/// 1,031, and none. With W48's rooms the same count reads 502 after the first write, and 505 with checks.
+///
+/// In a build with checks it reads two, after the first write as after the third, and neither can grow with a write. One
+/// is the room to give on (W37), which what is forgotten leaves: the checks' reading of the commit's pages puts it
+/// there. The other is no room: it is the list of which pages are kept, in their order, with space for 512 numbers of
+/// eight bytes, a page's size by chance.
 #[test]
 fn a_write_keeps_no_room_past_it() {
     let (dir, mut hold) = twenty_thousand("counted-rooms-held");
@@ -885,9 +889,9 @@ fn a_write_keeps_no_room_past_it() {
         let held = rooms_held() - before;
         // A build that checks itself lays each page again by the writer and reads each leaf again from the file, in
         // rooms of its own: 4,000 and more a write.
-        let often = if cfg!(debug_assertions) { 1_000..=20_000 } else { 1_000..=1_100 };
+        let (often, most) = if cfg!(debug_assertions) { (1_000..=20_000, 2) } else { (1_000..=1_100, 0) };
         assert!(often.contains(&asked), "write {round} asked for {asked} rooms");
-        assert!(held <= 2, "{held} rooms more than before are held after write {round}");
+        assert!(held <= most, "{held} rooms more than before are held after write {round}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
