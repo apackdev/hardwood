@@ -658,7 +658,9 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   (2026-12-17): `hardwood_checks::files` changes the files of a database and then makes right what holds them together,
   from the leaves' checksums up to the journal's chain, so that a changed page is reached and believed. Each is opened,
   asked every read, written into, committed, checkpointed and opened again, through the kernel and over the simulated
-  system. It is a fuzz target of its own, `any_files`, and is run from seeds on every push.
+  system. It is a fuzz target of its own, `any_files`, and is run from seeds on every push. It holds that nothing
+  panics and that memory is bounded; that what goes through such a file ends is held by what a walk is refused
+  (`file.a-walk-ends`), and what a forged page is answered by `crates/kernel/tests/forged.rs`.
 
 - **A reader maps the lock file again and starts with nothing in memory.** A hold's readers share one store, opened by the first read of an attachment (design.md, Readers; track.md, R1), so a second snapshot opens no data file, and what one reader summed another is spared where its parent names it. Each `Hold::read` still maps the lock file and finds a free slot by looking at each of its process's slots in turn, so `cost.snapshot-opens-nothing` is not held: that is R4's. Stage 5, where reads are measured. Built (R4): the claim is held by `crates/checks/tests/snapshots.rs`.
 - **The tree as first written is right before it is fast.** A point read searches each page on its path in its

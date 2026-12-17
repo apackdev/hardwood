@@ -674,8 +674,10 @@ mod tests {
     /// names a catalog has are then as many as the paths to them, which no file's length bounds. The list of them is
     /// refused where a name does not come after the one before, and a recovery, which lists them, stands on no such
     /// checkpoint.
+    // holds: file.a-walk-ends
     #[test]
     fn a_catalog_whose_pages_are_named_over_and_over_lists_no_more_names_than_it_has() {
+        use hardwood_format::leaf;
         let files = &MADE[0];
         // What the newest checkpoint's record carries.
         let (nth, at) = {
@@ -701,17 +703,28 @@ mod tests {
             changed.data[*page as usize * PAGE + PAGE - 1] ^= 1;
             files.data[*page as usize * PAGE] == 1 && stands_on(&changed) == Some(Seq::new(1, 5))
         };
-        let over: Vec<u64> = (2..(files.data.len() / PAGE) as u64).filter(unread).take(3).collect();
-        assert_eq!(over.len(), 3);
-        for wide in [1, 60] {
-            let files = over_and_over(files.clone(), (nth, at), (root, stamp), &over, wide);
+        let over: Vec<u64> = (2..(files.data.len() / PAGE) as u64).filter(unread).take(4).collect();
+        assert_eq!(over.len(), 4);
+        // Over the catalog as it was, whose names named again are out of order. And over a leaf of no rows, where nothing
+        // is out of order and nothing is found, and what ends the walk is how many pages the file has.
+        for (wide, empty) in [(1, false), (60, false), (60, true)] {
+            let (mut files, mut root, mut over) = (files.clone(), root, &over[..]);
+            if empty {
+                (root, over) = (over[0], &over[1..]);
+                let page = &mut files.data[root as usize * PAGE..][..PAGE];
+                page.fill(0);
+                leaf::Writer::new(page, stamp, &[]).expect("a page holds it").finish();
+            }
+            let files = over_and_over(files, (nth, at), (root, stamp), over, wide);
             let opened = Unlocked::open(files.machine().process(), WHICH, LEAST);
             match opened {
                 Ok(mut unlocked) if wide == 1 => {
                     let names = unlocked.read(|db| db.trees(At::Writing)).expect("the catalog is as it was");
                     assert!(names.len() >= 3, "{names:?}");
                 }
-                opened => assert_eq!(opened.map(|_| wide).err(), Some(Error::NoCheckpoint), "{wide} entries"),
+                opened => {
+                    assert_eq!(opened.map(|_| wide).err(), Some(Error::NoCheckpoint), "{wide} entries, empty: {empty}")
+                }
             }
         }
     }
