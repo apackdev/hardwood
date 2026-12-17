@@ -355,8 +355,8 @@ fn a_database_is_refused_by_the_version_of_any_one_file_of_it() {
 
 /// A reader without a lock is open as the database is raised, which nothing can know of it. From its first read after, it
 /// is refused by the version the journal goes on in, whatever it reads, or expires once that segment is deleted, and is
-/// never given its rows, nor told that the database is damaged; whether or not it knows that version's first record. So is a process that joins one still
-/// there. Not raised, the same reader has its rows or expires.
+/// never given its rows, nor told that the database is damaged; whether or not it knows that version's first record. So
+/// is a process that joins one still there. Not raised, the same reader has its rows or expires.
 // holds: format.a-later-version-is-named
 #[test]
 fn a_reader_open_as_a_database_is_raised_is_refused_by_its_version() {
