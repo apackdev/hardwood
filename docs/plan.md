@@ -7,11 +7,12 @@ what closes it.
 
 ## Where it stands
 
-Stages 0 and 1 have passed their gates. Stages 2 to 5 hold every claim they need, and none is passed yet: `working_on`
-is still 2, though `cargo xtask gate 2` to `gate 5` pass. What is left is one whole run, started by hand, and the change
-that raises `working_on` and names it. The run the mutants stand on now is of 2026-12-16 at 60a699b6 (49775522382), and
-is not a whole run as [said below](#how-a-gate-is-passed): every mutant was run and none missed that is not let stand,
-but its `survivors` job failed on one let stand that it caught, since taken off. Of speed, stage 5's claims are held by records, two of them of
+Stages 0 to 4 have passed their gates: 2, 3 and 4 on the whole run of 2026-12-16 at c78a152d (49910918436), started by
+hand, in which all 92 jobs passed and the 151 names missed or timed out on are those let stand. Stage 5 holds every claim
+it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at. It is not passed: what is left is the
+part no check here computes, v3's design saying in elmdb's repository that the door and the format serve it as they are
+([below](#how-a-gate-is-passed)). On 2026-12-17 elmdb's `docs/v3/seam.md` (`feat/elmdb-v3` at f5e388c1) calls what it
+still asks for, #273, #274 and #275, no obstacle to its cutover, and does not say that. Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they
 take no more than two and a half times them (`speed.step-and-reply-durable`, `speed.step-and-reply-unsynced`). The
 claim they replace, that both are faster, is withdrawn with why in the ledger (2026-12-14, the owner's decision): with

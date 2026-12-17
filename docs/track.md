@@ -142,15 +142,17 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 
 ## Where it stands
 
-2026-12-16.
+2026-12-17.
 
-**Gates.** Stages 0 and 1 are passed. Stages 2 to 5 hold every claim: `working_on` is 2 until a whole nightly run
-started by hand is named. Nothing but the change that records that run and names it comes after it.
+**Gates.** Stages 0 to 4 are passed, the last three on the whole run at `c78a152d` (49910918436, 2026-12-16): 92 jobs of
+92, each shard in under four hours and the whole in seven and a half. Stage 5 holds every claim and is not passed until
+elmdb's v3 design says that the door and the format serve it as they are, which no check here computes.
 
 **The mutants.** All of the format's and the kernel's were run at `60a699b6` (49775522382, 2026-12-16): 151 names
 missed or timed out on, each let stand with why, and none besides. One more was let stand and caught, and is off the
-list. Of the mutants run at `3d916942` the day before (49631456604), eight came out otherwise, each missed then and
-caught now by a test written between the two. The reasons given for ten mutants were wrong, and those are off the list.
+list. The run at `c78a152d` missed the same 151. Of the mutants run at `3d916942` the day before (49631456604), eight
+came out otherwise at `60a699b6`, each missed then and caught by a test written between the two. The reasons given for
+ten mutants were wrong, and those are off the list.
 
 - Two the run at `3d916942` caught, their entries written from a run of before the tests that do. `is_believed` answering no fails
   three tests of `store.rs`, in six runs of six. The `==` of `found` fails the read-only open's (`unlocked.rs`), which
