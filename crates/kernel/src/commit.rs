@@ -500,7 +500,8 @@ pub struct Verified {
 /// Read every page commit `seq` reaches from `file`, each held to what names it, as a recovery holds a checkpoint's
 /// but all of it: a tree of its own, followed to the commit as the lock file or the journal says it, its catalog's root
 /// held to its checksum, stamp, count and hash there and the newest page of its space to its hash; and say how many
-/// pages it read.
+/// pages it read. A tree just opened has the space of no commit, so following reads the whole chain, from its newest
+/// page to its first and as many as the commit says, each held to what names it.
 fn verify_commit<F: File>(
     file: F,
     seq: Seq,
@@ -510,8 +511,8 @@ fn verify_commit<F: File>(
     let mut tree = Db::open(file)?;
     tree.follow(seq, catalog, space)?;
     tree.verify(Seq::NONE)?;
-    tree.verify_space()?;
-    Ok(tree.pages_walked())
+    let chain = space.map_or(0, |spill| spill.len / tree.store().page_size() as u64);
+    Ok(tree.pages_walked() + chain)
 }
 
 /// One process's hold on a database for writing: its system, the lock file, its journal and its tree.

@@ -236,10 +236,12 @@ fn a_read_is_answered_while_its_checkpoint_is_the_newest_or_the_one_before_and_e
     // Its checkpoint is now the one before the newest: what it reads is not given out again, and it reads what it
     // read when it opened, none of what the writer did since.
     assert_eq!(read_all(&mut unlocked), Ok(expected(40)), "its checkpoint is the one before the newest");
+    assert_eq!(unlocked.verify().map(|verified| verified.seq), Ok(on), "it verifies what it stands on");
     writer.transact(|db| db.put(b"t", &key(41), b"more")).expect("it is committed");
     assert!(writer.checkpoint().expect("it is taken").is_some());
     // Two checkpoints on: whatever it read, the read expired.
     assert_eq!(read_all(&mut unlocked), Err(Error::Expired), "two checkpoints past its own");
+    assert_eq!(unlocked.verify().map(|verified| verified.seq), Err(Error::Expired), "and so does a verify");
     // Opened again, it reads what the writer did.
     let (mounted, _) = Mounted::new(&machine);
     let mut again = Unlocked::open(mounted, WHICH, LEAST).expect("it opens");

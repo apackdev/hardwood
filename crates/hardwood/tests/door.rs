@@ -1416,6 +1416,7 @@ fn stat_and_verify_say_what_the_files_hold() {
 fn damage_is_answered_as_damaged_wherever_it_is_found() {
     use hardwood::ReadOnly;
     use hardwood_format::hash::crc32c;
+    use hardwood_format::journal;
     let dir = fresh("damaged");
     let value = vec![0xA7; 20_000];
     // Two sessions, each closed with a checkpoint: the value's pages, and its leaf, are under the one before the newest.
@@ -1473,6 +1474,39 @@ fn damage_is_answered_as_damaged_wherever_it_is_found() {
         assert!(matches!(read, Err(Error::Damaged(_))), "{changed}, opened to read: {read:?}");
         std::fs::write(&segment, &header).expect("it is written");
     }
+    // A segment of the run whose header is not one, with a whole one after it: no making cut short, which only the
+    // highest may be.
+    let number = u64::from_le_bytes(header[32..40].try_into().expect("eight bytes"));
+    let named = |number: u64| dir.join(format!("journal-{number:016}"));
+    assert_eq!(segment, named(number), "a segment is named by its number");
+    let database = header[16..32].try_into().expect("sixteen bytes");
+    let next = journal::Segment { database, number: number + 1 };
+    std::fs::write(named(number + 1), next.to_bytes()).expect("it is written");
+    let mut bytes = header.clone();
+    bytes[0] ^= 1;
+    std::fs::write(&segment, &bytes).expect("it is written");
+    let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));
+    assert!(matches!(opened, Err(Error::Damaged(_))), "a header that is not one: {opened:?}");
+    assert!(matches!(read, Err(Error::Damaged(_))), "a header that is not one, opened to read: {read:?}");
+    std::fs::write(&segment, &header).expect("it is written");
+    std::fs::remove_file(named(number + 1)).expect("it is removed");
+    // A seal, whole and following the newest record, that names a segment that is not the next.
+    let (mut at, mut newest) = (journal::Segment::BYTES, None);
+    while let Ok(record) = journal::Record::read(&header[at..]) {
+        newest = Some((record.epoch, record.durable, record.chain()));
+        at += record.bytes();
+    }
+    let (epoch, durable, follows) = newest.expect("a record");
+    let mut bytes = header.clone();
+    bytes.resize(bytes.len().max(at + 4096), 0);
+    let seal = journal::Kind::Seal { next: number + 2 };
+    let sealed = journal::Writer::new(&mut bytes[at..], seal, epoch, durable, follows).expect("there is room").finish();
+    assert_eq!(journal::Record::read(&bytes[at..]).ok().map(|record| record.bytes()), Some(sealed), "a whole record");
+    std::fs::write(&segment, &bytes).expect("it is written");
+    let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));
+    assert!(matches!(opened, Err(Error::Damaged(_))), "a seal naming another segment: {opened:?}");
+    assert!(matches!(read, Err(Error::Damaged(_))), "a seal naming another segment, opened to read: {read:?}");
+    std::fs::write(&segment, &header).expect("it is written");
     // A data file whose header is written has a journal, which is made before it.
     std::fs::remove_file(&segment).expect("it is removed");
     let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));

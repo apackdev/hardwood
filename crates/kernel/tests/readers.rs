@@ -178,6 +178,39 @@ fn a_kept_reader_given_its_snapshot_is_never_marked() {
     assert_eq!(Slot::read(slots.load(0), newest), Slot::Expired);
 }
 
+/// A session poisoned by another process at each call a verify makes in turn: before its read began, it answers that
+/// the session is poisoned; from then until it has looked at its read again, that the read expired, and never what it
+/// read, since nothing kept its pages from being given out; and only after that, what it read.
+#[test]
+fn a_verify_whose_session_ends_while_it_reads_is_expired() {
+    let mut said = Vec::new();
+    for at in 0.. {
+        let machine = Machine::new();
+        let mut hold = Hold::make(crate::between::process(&machine), PAGE, WHICH, LEAST, 1).expect("it is made");
+        for n in 0..4 {
+            rewrite(&mut hold, n);
+        }
+        let me = hold.system().me();
+        let other = Hold::open(machine.process(), WHICH, LEAST).expect("it joins");
+        let mut answer = None;
+        let poison = move || drop(other.lock_file().poison());
+        let ran = crate::between::between(me, at, poison, || answer = Some(hold.verify()));
+        let answer = answer.expect("it answered").map(|verified| verified.seq);
+        if !ran {
+            assert!(answer.is_ok(), "{answer:?}");
+            break;
+        }
+        said.push(match answer {
+            Err(Error::Poisoned) => 0,
+            Err(Error::Expired) => 1,
+            Ok(_) => 2,
+            answer => panic!("poisoned at call {at}: {answer:?}"),
+        });
+    }
+    assert!(said.is_sorted(), "poisoned, then expired, then read: {said:?}");
+    assert!(said.contains(&1), "the verify's read began before some call: {said:?}");
+}
+
 /// A session poisoned, or a recovery run with the process attached (its generation moved): its readers are
 /// expired, and it neither starts a read nor writes, being expired itself.
 #[test]

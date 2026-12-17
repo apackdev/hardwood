@@ -207,6 +207,24 @@ fn reads_are_counted_and_none_is_marked() {
 /// Every page the newest commit reaches, of its catalog, its trees, its values and long keys, the head of a value among
 /// them, and the pages that say where its space is, is read by verify from the file: a byte of any of them changed is
 /// found, though the process had read the page before; and with the byte as it was, it verifies.
+/// What waits under the commit a read holds is not held by it: the read reads that commit, not what it stopped using.
+/// With no checkpoint every page is born young, so what young pages wait under is told apart from their mark.
+// holds: stat.reads-counted
+#[test]
+fn what_waits_under_the_commit_a_read_holds_is_not_held_by_it() {
+    let machine = Machine::new();
+    let mut hold = Hold::make(machine.process(), PAGE as u32, WHICH, LEAST, 1).expect("it is made");
+    for n in 0..2u8 {
+        hold.transact(|db| db.put(b"t", b"k", &[n; 9000])).expect("it is committed");
+    }
+    let read = hold.read().expect("it reads");
+    let stat = counted(&machine, &mut hold, &[], "a read of the newest commit");
+    assert_eq!(stat.oldest_read, Some(read.seq()), "{stat:?}");
+    assert!(stat.waiting > 0, "{stat:?}");
+    assert_eq!((stat.held_by_reads, stat.held_by_kept), (0, 0), "{stat:?}");
+    drop(read);
+}
+
 // holds: verify.every-page-read
 #[test]
 fn a_byte_changed_in_any_page_the_newest_commit_reaches_is_found() {

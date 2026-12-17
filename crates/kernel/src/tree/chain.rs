@@ -751,33 +751,6 @@ impl<F: File> Db<F> {
         Ok(())
     }
 
-    /// Read the pages the newest commit says its space in, from its newest to its first, each held to what names it:
-    /// the newest to the hash the commit carries, and each before it to what the page after it says of it; and as many
-    /// as the commit says there are. What this process has of the space is not looked at, nor changed.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotTheTree`] for a page that is not what names it and for a chain of another length than its commit
-    /// says, and what the store refuses.
-    pub fn verify_space(&mut self) -> Result<(), Error> {
-        let Some(spill) = self.commits[self.commits.len() - 1].space else { return Ok(()) };
-        let size = self.store.page_size() as u64;
-        if spill.len == 0 || !spill.len.is_multiple_of(size) {
-            return Err(Error::NotTheTree(Malformed::Reserved));
-        }
-        let (mut page, mut held) = (spill.page, Err(spill.hash));
-        for nth in 1..=spill.len / size {
-            self.goes_into(1)?;
-            let bytes = self.chain_page(page, held)?;
-            match space::read(&bytes)?.before {
-                Some(before) => (page, held) = (before.page, Ok(before)),
-                None if nth == spill.len / size => return Ok(()),
-                None => break,
-            }
-        }
-        Err(Error::NotTheTree(Malformed::Reserved))
-    }
-
     /// Read a commit's chain back from its newest page, to the newest page of the commit this process has the space
     /// of, or else to its first.
     fn read_chain(&mut self, spill: Spill) -> Result<Back, Error> {
