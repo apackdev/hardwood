@@ -4539,14 +4539,22 @@ quarter of a page, so the size also moves where elmdb's rows spill: that is read
 and 6 KiB.
 
 **Read** (2026-12-09, run 48380488055; #285 has every row, with keys of 8, 16 and 64 bytes at 100 thousand, 500
-thousand and 2 million). Counted on the simulated file, trees of 2 million rows put in no order, keys of 8 bytes;
-the cold read's pages include the catalog's one:
+thousand and 2 million). Counted on the simulated file, rows put in no order, keys of 8 bytes; the cold read's
+pages include the catalog's one:
 
-| Page | Height | A cold point read | A scan of 1,000 rows, cold | A settled commit of one key | Of a hundred spread | The file |
-| --- | --- | --- | --- | --- | --- | --- |
-| 4 KiB | 4 | 5 pages, 20 KiB | 18 pages | 6 pages, 24 KiB | 217 pages, 0.9 MB | 197 MB |
-| 8 KiB | 4 | 5 pages, 40 KiB | 11 pages | 6 pages, 48 KiB | 184 pages, 1.5 MB | 262 MB |
-| 16 KiB | 3 | 4 pages, 64 KiB | 7 pages | 5 pages, 80 KiB | 139 pages, 2.3 MB | 343 MB |
+| Rows | Page | Height | A cold point read | A scan of 1,000 rows, cold | A settled commit of one key | Of a hundred spread | The file |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 500 thousand | 4 KiB | 4 | 5 pages, 20 KiB | 19 pages | 6 pages, 24 KiB | 170 pages, 0.7 MB | 87 MB |
+| 500 thousand | 8 KiB | 3 | 4 pages, 32 KiB | 10 pages | 5 pages, 40 KiB | 136 pages, 1.1 MB | 62 MB |
+| 500 thousand | 16 KiB | 3 | 4 pages, 64 KiB | 7 pages | 5 pages, 80 KiB | 112 pages, 1.8 MB | 62 MB |
+| 2 million | 4 KiB | 4 | 5 pages, 20 KiB | 18 pages | 6 pages, 24 KiB | 217 pages, 0.9 MB | 197 MB |
+| 2 million | 8 KiB | 4 | 5 pages, 40 KiB | 11 pages | 6 pages, 48 KiB | 184 pages, 1.5 MB | 262 MB |
+| 2 million | 16 KiB | 3 | 4 pages, 64 KiB | 7 pages | 5 pages, 80 KiB | 139 pages, 2.3 MB | 343 MB |
+
+**What argues for a larger page is at 500 thousand rows**, the top of what #275 gives for elmdb's main tree: 8 KiB takes
+the level off there as 16 does, writes 1.6 times the bytes a commit where 16 writes 2.6 to 3.3 times, and the file is
+shorter. Pages of 8 KiB were never timed. Which size gives the shorter file turns on the rows: at 500 thousand of
+64-byte keys it is 132, 181 and 134 MB. A 4 KiB page writes the fewest bytes a commit at every size read.
 
 At 100 thousand rows the three sizes give one height, but for keys of 64 bytes, which are a level higher at 4 KiB,
 and files within 3 in 100 of one another. A commit of one row of 400 bytes, 2 KiB and 6 KiB writes 3, 4 and 5 pages
