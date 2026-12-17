@@ -626,8 +626,9 @@ impl<F: File> Db<F> {
     /// next one's, the first from wherever the branch does and the last to wherever it does, so they lie together and
     /// each end is searched for. The first entry's separator is the branch's fence, and not looked at.
     fn entries_within(&mut self, branch: &Branch<'_>, range: &Range) -> Result<core::ops::Range<usize>, Error> {
+        // Held to its structure, it had entries; changed since, it may have none, and is no branch.
         if branch.is_empty() {
-            return Ok(0..0);
+            return Err(Error::NotTheTree(Malformed::Reserved));
         }
         // How many entries after the first have a separator before `key`, or before it or at it.
         let mut below = |key: &[u8], or_at: bool| -> Result<usize, Error> {
@@ -696,6 +697,7 @@ impl<F: File> Db<F> {
         each: &mut dyn FnMut(&[u8], &[u8]) -> bool,
         key: &mut Bytes,
     ) -> Result<bool, Error> {
+        self.goes_into(1)?;
         if level == 1
             && let Some(more) = self.walk_in_parts(child, range, backward, each, key)?
         {
@@ -809,6 +811,7 @@ impl<F: File> Db<F> {
     /// [`Db::count_in`], of the page `child` and those under it, each searched where the store has it (R8). `covered`
     /// is whether the page's keys begin in the range, and whether they end in it.
     fn count_on_page(&mut self, child: &Child, level: u8, range: &Range, covered: (bool, bool)) -> Result<u64, Error> {
+        self.goes_into(1)?;
         let (bytes, is_leaf) = self.believed(child, level)?;
         if is_leaf {
             return Ok(self.cells_within(&Leaf::open(&bytes)?, range)?.len() as u64);
@@ -838,6 +841,7 @@ impl<F: File> Db<F> {
         range: &Range,
         covered: (bool, bool),
     ) -> Result<Summary, Error> {
+        self.goes_into(1)?;
         let (bytes, is_leaf) = self.believed(child, level)?;
         let mut summary = Summary::NONE;
         if is_leaf {
@@ -938,12 +942,9 @@ impl<F: File> Db<F> {
     }
 
     /// Hold a branch to what turning it into entries holds it to, as [`Db::believe_leaf`] a leaf: each entry to the
-    /// page, and the rest of a separator that lies elsewhere read and held to its hash. And it has an entry: one that
-    /// leads nowhere is no branch a writer lays, and a search of it would say that no key is there.
+    /// page, and the rest of a separator that lies elsewhere read and held to its hash. That it has an entry is held
+    /// where it is searched, every time: a page believed once is not summed again, and may have none since.
     fn believe_branch(&mut self, branch: &Branch<'_>) -> Result<(), Error> {
-        if branch.is_empty() {
-            return Err(Error::NotTheTree(Malformed::Reserved));
-        }
         let mut before: Option<Held<'_>> = None;
         for (nth, entry) in branch.entries().enumerate() {
             let entry = entry?;
@@ -965,6 +966,20 @@ impl<F: File> Db<F> {
             None => None,
         };
         Ok(Held { here: key.here, whole })
+    }
+
+    /// A walk sets out, of a tree or of every tree there is: none has gone into a page yet.
+    pub(super) fn sets_out(&mut self) {
+        self.pages_walked = 0;
+    }
+
+    /// The walk goes into `pages` more. A tree has each of its pages once, and no page is of two trees, so a walk that
+    /// goes into more than the file has is of no tree a writer made: a branch may be forged that names one page sixty
+    /// times over, and a few of them one under another would be walked for years. The file is asked how long it is only
+    /// where that many is more than it is known to be.
+    pub(super) fn goes_into(&mut self, pages: u64) -> Result<(), Error> {
+        self.pages_walked = self.pages_walked.saturating_add(pages);
+        if self.store.is_as_long_as(self.pages_walked) { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) }
     }
 
     /// Every row of `node` that is in `range`, in order or backward, until `each` says to stop. Whether it went
@@ -1165,6 +1180,7 @@ impl<F: File> Db<F> {
         // Whatever keys it asks of, a read's answer is of the tree being there and of its layout: its name in the
         // catalog, which a make, a drop, a rename and a swap change.
         self.record(|ranges| ranges.name(tree));
+        self.sets_out();
         let commit = self.commit_at(at)?;
         let seen = if at == At::Writing { self.fetch_written(tree)? } else { self.committed(commit, tree)? };
         read(self, seen.as_ref())
@@ -1193,6 +1209,7 @@ impl<F: File> Db<F> {
         if let Some(catalog) = commit.catalog {
             let all = (Bound::Unbounded, Bound::Unbounded);
             let mut in_order = true;
+            self.sets_out();
             self.walk(&Node::Page(catalog), commit.height, &all, false, &mut |name, _| {
                 in_order = names.last().is_none_or(|before| before.as_slice() < name);
                 if in_order {

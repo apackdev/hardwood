@@ -1005,6 +1005,8 @@ pub struct Db<F: File> {
     parts: Bytes,
     /// Where a walk of a leaf held as its bytes puts each key together (W45): asked for once, and lent to each walk.
     key_walked: Bytes,
+    /// How many pages the walk under way has gone into ([`Db::goes_into`]).
+    pages_walked: u64,
     /// The leaf last read by parts: read again before another is, it is read whole and kept.
     parted: Option<u64>,
     /// What each handle holds: the commit's place among the commits.
@@ -1536,6 +1538,7 @@ impl<F: File> Db<F> {
             in_parts: false,
             parts: Vec::new(),
             key_walked: Vec::new(),
+            pages_walked: 0,
             parted: None,
             held: BTreeMap::new(),
             handles: 0,

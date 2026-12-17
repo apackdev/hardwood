@@ -334,6 +334,7 @@ impl<F: File> Db<F> {
     ) -> Result<(), Error> {
         match node {
             Node::Page(child) if child.stamp == seq => {
+                self.goes_into(1)?;
                 live.insert(child.page.get());
                 let (spills, children) = self.parts(child, level)?;
                 for spill in &spills {
@@ -499,6 +500,7 @@ impl<F: File> Db<F> {
             left.dropped.push((*child, level));
             return Ok(());
         }
+        self.goes_into(1)?;
         // Of a branch that stands in memory over this page, only the children the write read are asked after: the
         // rest the write has as this page names them (W38b), and none of its separators goes on elsewhere. Of any
         // other page read, every child is, and what it spilled.
@@ -600,6 +602,8 @@ impl<F: File> Db<F> {
         }
         let _ = every_entry;
         let mut left = Left::default();
+        // No page is gone into twice: what the write spilled is in none of what it left, and a page it left is in one tree.
+        self.sets_out();
         for tree in write.trees.values().flatten() {
             if let Some(root) = &tree.root {
                 self.reached(root, tree.height, write.seq, &mut had, &mut left.live)?;
