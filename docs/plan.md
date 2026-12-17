@@ -870,8 +870,9 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     whole closure, so a read begun inside a write is a snapshot of the newest commit, beside the write, and does not
     panic. What the write reads of its own is the unit's: every read a snapshot has, a feed's cursor among them, and
     each sees what the write wrote. Both list the cursors and the trees by name, from the kernel's `cursors` and
-    `trees`, leaving out the kernel's own (a name beginning with a zero byte). The lists, and a cursor read inside a
-    write, are not at the door (2026-12-17).
+    `trees`, leaving out the kernel's own (a name beginning with a zero byte). The lists are not at the
+    door (2026-12-17). A unit that is writing reads a cursor through `Unit::read`, as its write has it; `Db::write`'s
+    closure cannot, since `Tx` has no `cursor`.
   - **A write's own number.** `Tx::seq` is the number the write commits as, if it commits: the kernel has it before
     the write is run. Reading a commit after the one read from, as the spike does, is wrong at the end of an epoch.
     `Seq::to_be_bytes` and `Seq::from_be_bytes` are a number as a key, in big-endian bytes, which order as the
