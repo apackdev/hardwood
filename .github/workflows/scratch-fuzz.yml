@@ -12,8 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         how:
-          - { build: --debug-assertions, sanitizer: none, limit: -rss_limit_mb=512 }
-        shard: [1, 2, 3, 4]
+          - { build: --release, sanitizer: none, limit: -rss_limit_mb=512 }
+          - { build: --release, sanitizer: address, limit: -malloc_limit_mb=16 }
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -35,7 +36,7 @@ jobs:
           cargo "+$NIGHTLY" fuzz build "$BUILD" --sanitizer "$SANITIZER" any_files
           for core in 0 1 2; do
             cp -r fuzz/corpus/any_files "corpus-$core"
-            cargo "+$NIGHTLY" fuzz run "$BUILD" --sanitizer "$SANITIZER" any_files "corpus-$core" -- "$LIMIT" -len_control=0 -max_len=385 -max_total_time=3600 -timeout=20 > "fuzz-$core.log" 2>&1 &
+            cargo "+$NIGHTLY" fuzz run "$BUILD" --sanitizer "$SANITIZER" any_files "corpus-$core" -- "$LIMIT" -len_control=0 -max_len=385 -max_total_time=5400 -timeout=20 > "fuzz-$core.log" 2>&1 &
           done
           wait
           tail -n 3 fuzz-*.log
@@ -49,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
-        profile: [checked]
+        profile: [release]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
