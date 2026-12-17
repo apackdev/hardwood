@@ -62,7 +62,11 @@ impl<F: File> Db<F> {
                 }
             }
             (Kind::Branch, 2..) => {
-                for entry in Branch::open(&bytes)?.entries() {
+                let branch = Branch::open(&bytes)?;
+                if branch.is_empty() {
+                    return Err(Error::NotTheTree(Malformed::Reserved));
+                }
+                for entry in branch.entries() {
                     let entry = entry?;
                     spills.extend(entry.key.rest);
                     children.push(entry.child);

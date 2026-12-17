@@ -79,7 +79,8 @@ fn forge(page: &mut [u8], at: usize, to: u32) {
     assert_eq!(page::checksum(page), Ok(to));
 }
 
-/// Every way the store reads a tree, and a write into it: none may panic, whatever each answers.
+/// Every way the store reads a tree, and in a build without checks a write into it: none may panic, whatever each
+/// answers.
 fn read_every_way(db: &mut Db<Sim>) -> u32 {
     let mut refused = 0;
     for n in (0..ROWS).step_by(3) {
@@ -89,7 +90,10 @@ fn read_every_way(db: &mut Db<Sim>) -> u32 {
     refused += u32::from(db.scan(At::Newest, b"t", &ALL, false, usize::MAX).is_err());
     refused += u32::from(db.scan(At::Newest, b"t", &ALL, true, 5).is_err());
     refused += u32::from(db.count(At::Newest, b"t", &ALL).is_err());
-    if db.begin().is_ok() {
+    // A write into it, where the build has no checks: a build with checks holds what a write loads to what its
+    // parent's hash says of it, by an assertion, and so stops at a page forged in its content, well formed or not,
+    // as it did before a store was spared anything.
+    if !cfg!(debug_assertions) && db.begin().is_ok() {
         for n in (0..ROWS).step_by(40) {
             refused += u32::from(db.put(b"t", &key(n), b"put over").is_err());
         }

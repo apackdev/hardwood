@@ -416,6 +416,9 @@ pub struct Store<F: File> {
     /// How many pages the file has room for, as this process last knew: the file may be longer, and under the writer lock,
     /// once it is measured, it is no shorter.
     room: u64,
+    /// How many pages the file was found to have when it was last asked for more than `room` ([`Store::is_as_long_as`]): a
+    /// reader's store never learns of more room, and would ask at each value in pages past it.
+    seen: Cell<u64>,
     /// How long the file is, in bytes, where this process knows it exactly: since it last asked ([`Store::measure`]),
     /// by its own grows and cuts. None where a grow or cut was refused, which leaves the file as long as the system
     /// left it, and before it first asks (W11).
@@ -565,6 +568,7 @@ impl<F: File> Store<F> {
             file,
             header,
             room,
+            seen: Cell::new(0),
             length: None,
             next: Cell::new(next),
             believed: RefCell::new(Vec::new()),
@@ -1175,10 +1179,14 @@ impl<F: File> Store<F> {
         }
     }
 
-    /// Whether the file has `pages` pages. It is asked how long it is only for more than it is known to have room for.
+    /// Whether the file has `pages` pages. It is asked how long it is only for more than it is known to have, so once as it
+    /// grows and not once a value. One cut short since is as long as it was here, and a read past its end is refused.
     #[must_use]
     pub fn is_as_long_as(&self, pages: u64) -> bool {
-        pages <= self.room || pages <= self.file.len() / self.page_size() as u64
+        if pages > self.room.max(self.seen.get()) {
+            self.seen.set(self.file.len() / self.page_size() as u64);
+        }
+        pages <= self.room.max(self.seen.get())
     }
 
     /// Copy out bytes that lie in pages of their own from `first` on: `into.len()` of them, beginning `skip` bytes

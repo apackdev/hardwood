@@ -268,7 +268,7 @@ impl<F: File> Db<F> {
             }
             Node::Branch(entries, read) => {
                 let entries = Rc::make_mut(entries);
-                let (mut gone, mut at) = (0, 0);
+                let (mut gone, mut at) = (0u64, 0);
                 while at < entries.len() {
                     let below = if at == 0 { low.to_vec() } else { entries[at].0.to_vec() };
                     let above =
@@ -278,7 +278,7 @@ impl<F: File> Db<F> {
                     let all = covers(range, &below, above.as_deref());
                     match &entries[at].1 {
                         Node::Page(child) if all => {
-                            gone += child.count;
+                            gone = gone.wrapping_add(child.count);
                             entries.remove(at);
                             // The branch has an entry fewer than its page, and is not that page written over.
                             read.was = None;
