@@ -704,6 +704,19 @@ impl<'r> Record<'r> {
     /// not; a commit numbered in another epoch than the record's own; bytes after it, for a kind that carries no
     /// operations; and any operation that is not one. So a record that is read is one a writer writes.
     pub fn read(from: &'r [u8]) -> Result<Record<'r>, Malformed> {
+        Self::of(Self::sealed(from)?)
+    }
+
+    /// The chain hash of the record before it that the record `from` begins with carries, if its bytes come to its
+    /// checksum, whatever is in them: so whether what cannot be read there is a record all the same, which some writer
+    /// wrote whole.
+    #[must_use]
+    pub fn carries(from: &[u8]) -> Option<Hash128> {
+        Self::sealed(from).ok().map(|bytes| *bytes[24..].first_chunk().expect("a record has a header"))
+    }
+
+    /// The bytes of the record `from` begins with, if they come to the checksum it carries.
+    fn sealed(from: &[u8]) -> Result<&[u8], Malformed> {
         let header = first::<HEADER>(from)?;
         let len = u32_at(header, 0) as usize;
         if len < HEADER {
@@ -715,9 +728,11 @@ impl<'r> Record<'r> {
         let bytes = from.get(..len).ok_or(Malformed::TooShort { needs: len, has: from.len() })?;
         let carried = u32_at(bytes, 4);
         let computed = crc32c(crc32c(crc32c(0, &bytes[..4]), &[0; 4]), &bytes[8..]);
-        if carried != computed {
-            return Err(Malformed::Checksum { carried, computed });
-        }
+        if carried != computed { Err(Malformed::Checksum { carried, computed }) } else { Ok(bytes) }
+    }
+
+    /// What a record's bytes say, once they are those it was written as.
+    fn of(bytes: &'r [u8]) -> Result<Record<'r>, Malformed> {
         let (kind, fixed) = Kind::read(bytes[8], &bytes[HEADER..])?;
         if bytes[9..12] != [0; 3] {
             return Err(Malformed::Reserved);

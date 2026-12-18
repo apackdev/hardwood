@@ -157,6 +157,14 @@ pub enum Error {
         /// The segment it names.
         next: u64,
     },
+    /// A record that comes to its checksum and follows the one before it is not one this build knows: it was written whole,
+    /// so it is not where the journal ends, and what it says is not to be passed over.
+    Record {
+        /// Where it begins.
+        at: Place,
+        /// Why.
+        why: Malformed,
+    },
     /// A segment the journal is to read or write is not there.
     Missing(u64),
     /// The record is more than a record may be.
@@ -188,6 +196,9 @@ impl fmt::Display for Error {
             Error::Misnumbered { number, says } => write!(f, "journal segment {number} says it is {says}"),
             Error::OtherDatabase { number, .. } => write!(f, "journal segment {number} is of another database"),
             Error::Seal { number, next } => write!(f, "a seal in journal segment {number} names segment {next}"),
+            Error::Record { at, why } => {
+                write!(f, "the record at byte {} of journal segment {}: {why}", at.at, at.segment)
+            }
             Error::Missing(number) => write!(f, "journal segment {number} is not there"),
             Error::TooLarge => write!(f, "a record is larger than a record may be"),
             Error::NotASeal => write!(f, "the journal appends its own seals"),
@@ -295,6 +306,17 @@ fn header<F: File>(file: &F) -> Result<Segment, Result<Malformed, Fault>> {
     }
 }
 
+/// Hold a segment's header to the number the segment is found under and the database it is to be of.
+fn belongs(header: Result<Segment, Result<Malformed, Fault>>, number: u64, database: Database) -> Result<(), Error> {
+    match header {
+        Ok(segment) if segment.number != number => Err(Error::Misnumbered { number, says: segment.number }),
+        Ok(segment) if segment.database != database => Err(Error::OtherDatabase { number, database: segment.database }),
+        Ok(_) => Ok(()),
+        Err(Ok(why)) => Err(Error::Segment { number, why }),
+        Err(Err(fault)) => Err(Error::System(fault)),
+    }
+}
+
 impl<F: File> Journal<F> {
     /// Make the journal of a new database: its first segment, numbered zero, ready, with nothing in it.
     ///
@@ -382,20 +404,9 @@ impl<F: File> Journal<F> {
                 }
                 read => read,
             };
-            match read {
-                Ok(segment) if segment.number != number => {
-                    return Err(Error::Misnumbered { number, says: segment.number });
-                }
-                Ok(segment) if segment.database != database => {
-                    return Err(Error::OtherDatabase { number, database: segment.database });
-                }
-                Ok(_) => {
-                    journal.segments.insert(number, Some(file));
-                    journal.opened_after.insert(number, NOTHING);
-                }
-                Err(Ok(why)) => return Err(Error::Segment { number, why }),
-                Err(Err(fault)) => return Err(Error::System(fault)),
-            }
+            belongs(read, number, database)?;
+            journal.segments.insert(number, Some(file));
+            journal.opened_after.insert(number, NOTHING);
         }
         let Some(&first) = journal.segments.keys().next() else {
             // The newest there is is never trimmed, and the newest of a listing is once others are made after it.
@@ -521,10 +532,13 @@ impl<F: File> Journal<F> {
         Reading { journal: self, at, follows, done: false }
     }
 
-    /// This process's descriptor of a segment, opened if it has none.
+    /// This process's descriptor of a segment, opened if it has none. One opened here was made since the journal was
+    /// listed, and its header was whole and synced before a record named it: it is held to it as the ones listed are, since a
+    /// later version may have made it, whose records read as the end of the journal to a build without them.
     fn file<S: System<File = F>>(&mut self, system: &mut S, number: u64) -> Result<&mut F, Error> {
         if !matches!(self.segments.get(&number), Some(Some(_))) {
             let file = system.segment(number, false)?.ok_or(Error::Missing(number))?;
+            belongs(header(&file), number, self.database)?;
             self.segments.insert(number, Some(file));
             self.opened_after.insert(number, self.opening);
         }
@@ -882,8 +896,10 @@ impl<F: File> Reading<'_, F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Seal`] for a seal that names a segment other than the next, and what the system refused other
-    /// than a read past a segment's end, which is the end of the reading.
+    /// [`Error::Seal`] for a seal that names a segment other than the next, [`Error::Record`] for a record written whole
+    /// that is not one this build knows, what the header of a segment it goes on into is refused for, as
+    /// [`Journal::open`] refuses one, and what the system refused other than a read past a segment's end, which is the
+    /// end of the reading.
     pub fn next<S: System<File = F>>(&mut self, system: &mut S) -> Result<Option<(Place, Record<'_>)>, Error> {
         if self.done {
             return Ok(None);
@@ -937,11 +953,19 @@ impl<F: File> Reading<'_, F> {
             Err(Fault::PastTheEnd { .. }) => return Ok(None),
             Err(fault) => return Err(Error::System(fault)),
         }
-        let follows = match Record::read(&journal.buffer[..len]) {
-            Ok(record) => record.follows,
-            Err(_) => return Ok(None),
-        };
-        Ok(if self.follows.is_none_or(|before| before == follows) { Some(len) } else { None })
+        // What does not come to its checksum, or follows another record, is where the journal ends. What does and follows
+        // this one was written whole, and is read or refused.
+        let record = &journal.buffer[..len];
+        match Record::read(record) {
+            Ok(read) if self.follows.is_none_or(|before| before == read.follows) => Ok(Some(len)),
+            Err(why)
+                if let Some(follows) = Record::carries(record)
+                    && self.follows.is_none_or(|before| before == follows) =>
+            {
+                Err(Error::Record { at: self.at, why })
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Where the reading is: where the next record would begin, and the chain hash of the one before it. Once

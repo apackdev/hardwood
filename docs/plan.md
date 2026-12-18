@@ -16,8 +16,9 @@ built first, and everything else that was marked for it comes after it (the owne
 1. **Damaged files.** A `Db` opened over a fuzzer's files. Built (2026-12-17): `hardwood_checks::files`, the target
    `any_files`, and what it found mended. Of a build without checks: what a build with checks asserts of itself is true
    of files the kernel wrote alone ([Owed](#owed)).
-2. **The format's open questions.** Whether the vacuum, and reading a part of a long value, take anything of the file:
-   the format is frozen when v3 ships, so what they need of it is in it by then.
+2. **The format's open questions.** Neither the vacuum nor a read of a part of a long value takes anything of the file,
+   and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
+   design.md, What a later version may add. The format stays at version 8.
 3. **Node and Electron.** The map's fault handler run inside each, a fault in the copy and one outside it.
 4. **The format's specification**, written once those questions are answered.
 5. **`stat` and `verify` at the door.**
@@ -31,13 +32,13 @@ one of these, unless it is one of the five:
 
 - At the door: `dump` and `export`; a database shared across threads; a unit that passes over a commit that maintains;
   the trees and the cursors listed.
-- Of reads: a part of a long value read without the whole, past what the second of the five settles of the format; a
+- Of reads: a part of a long value read without the whole, which the format serves as it is; a
   feed read from its cursor and not from the journal's head; a reading past memory; every baseline read again, of which
   dropping an index (`baseline.drop-index`) has been read of LMDB alone.
 - Of commits: a checkpoint in the background; one sync for all the long values and loads of a write; what a write did
   let go of before it commits; the bound on its nodes measured; a commit cut once; a leaf cut or joined not hashed again
   whole; a free extent punched once; the catalog's pages joined, and the two limits of joining read.
-- Of space: the vacuum, past what the second of the five settles of the format.
+- Of space: the vacuum, which the format serves as it is.
 - Of systems: the map on Windows, and what a cut does there; the map's handler run on Linux on Arm and macOS on x86; a
   page cut off inside a system page named for what it is; the wake on macOS before 14.4.
 
@@ -608,10 +609,13 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   real system alone (`crates/hardwood/tests/giving.rs`), and the simulation draws no cut. Stage 4. Built (2026-12-04):
   `Sim` and the machine's `Descriptor` punch and cut, and a crash may undo either.
 - **The vacuum is not built.** Giving space back punches holes and cuts free pages off the end; nothing moves pages
-  from the tail into holes. Stage 4.
+  from the tail into holes. Stage 4. It takes nothing of the format (design.md, What a later version may add), and is
+  built after stage 5.
 - **What is read of a value is all of it.** A value in runs is held to one hash over all its bytes, so a read of
   part of it, the end of a streamed reply, reads it whole to check it. A checksum for each run, or for each
-  chunk, is what a read of a part would be held to. Stage 5, where reads are measured.
+  chunk, is what a read of a part would be held to. Stage 5, where reads are measured. Settled as far as the format
+  goes (2026-12-17): the hash there is holds any part, the end of a value appended to by what its head keeps, and
+  neither checksum is added (design.md, What a later version may add). The read is built after stage 5.
 - **How often a read of what was dropped was put off is not reported.** A commit, once made, reads some of what
   earlier commits dropped whole; a read the system refuses there is put off and not lost, since the subtree
   stays among those dropped and the next commit reads it. The kernel counts each (`Db::put_off`), and nothing
@@ -1334,6 +1338,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A long value is held to its hash at every read, the write that put it among the readers (2026-12-15, the owner's: not now, and not refused) | What is read back is held to what was put for the same reason as a page is. Not hashing it is up to 19 in 100 of a fill by ordinary puts (#464) and nothing read elsewhere | Large stores filled by ordinary puts, where `Db::load` does not serve, as not-building.md says |
 | The default page stays 4 KiB, and the format stays as it is: no branch page of its own size, no thinner child (2026-12-17, the owner, on hardwood#275; [track.md](track.md), E2 has the reading) | At 2 million rows of 8-byte keys a page of 16 KiB takes one level of four off, so a cold point read is 4 pages where 5. A settled commit of one key then writes 80 KiB where 24, one of a hundred spread 2.3 MB where 0.9. The file is 343 MB where 197 there, and at 500 thousand rows the other way round, 62 where 87: which is shorter turns on the rows. At 500 thousand rows 8 KiB takes the level off as 16 does, for 1.6 times the bytes a commit; it was not timed. Timed with every page at 16 KiB, a step and both replies were slower. Whoever wants the level can make a database at 16 KiB | Trees read mostly from the disk and little written, at a size where the level is had; the two changes of the format as [not-building.md](not-building.md) says |
 | Stage 5 is passed once five things are built: files drawn and opened as a database, the format settled for the vacuum and for a part of a long value, the map's handler run inside Node and Electron, the format's specification, and `stat` and `verify` at the door. The rest that was marked for it comes after it (2026-12-17, the owner's decision) | Every claim was held and the list was still some twenty pieces long, most of them costs and conveniences that v3 does without and that change nothing a file holds. These five are what cannot be put right later or must be known before v3 ships on it: a format is frozen by its first file kept, a damaged file or a fault in the host must not take the process down, and a file nobody can look into or describe cannot be mended | v3 finding one of the others needed before it can ship; it is then built first |
+| The format is left at version 8 for the vacuum and for a part of a long value, and a later version adds to it without refusing older files: the journal's segments say the version, a database is raised by a process alone in it before anything new is written, and a build reads every version back to the one v3 ships (2026-12-17, its writer; the last binds every later release, and the owner has not been asked for it, so it can be taken back until v3 ships) | Laid in now, the reach #194 gave each branch entry is one branch page in twelve more on every commit, and a list of chaining values is written with every long value. Neither makes possible what the file does not already allow: each saves the first walk, or the first whole reading. Both can be added by a bit that is refused today. Two things were in the way of that: the door told a segment of a later version as another refusal, and an open to read told a data file's as bad data. Both name the version now | The vacuum's first walk, or a value's first whole reading, measured to be what a user waits on |
 
 ## Decisions reversed from the earlier design
 
