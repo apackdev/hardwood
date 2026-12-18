@@ -414,7 +414,7 @@ fn the_bytes_of_a_page_of_the_space_chain() {
     assert_eq!(read.dropped_in().collect::<Vec<_>>(), dropped_in);
 
     let mut written = vec![0xEE_u8; PAGE];
-    let checksum = space::write(&mut written, Seq::new(2, 9), Some(before), &change);
+    let checksum = space::write(&mut written, Seq::new(2, 9), Some(before), &change).expect("it is one a reader takes");
     assert_eq!(written, page);
     assert_eq!(checksum.to_le_bytes(), page[4..8], "the checksum said is the one the page carries");
 }
@@ -437,7 +437,8 @@ fn the_bytes_of_the_first_page_of_a_space_chain_that_says_the_end_alone() {
     assert_eq!(read.free_in().count() + read.waiting_in().count() + read.dropped_in().count(), 0);
 
     let mut written = vec![0xEE_u8; PAGE];
-    space::write(&mut written, Seq::new(1, 1), None, &space::Change { end: 256, ..space::Change::default() });
+    space::write(&mut written, Seq::new(1, 1), None, &space::Change { end: 256, ..space::Change::default() })
+        .expect("it is one a reader takes");
     assert_eq!(written, page);
 
     // Naming no page before it, it carries no checksum or stamp of one.

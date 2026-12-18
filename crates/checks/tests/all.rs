@@ -27,6 +27,8 @@ mod epochs;
 mod expired;
 #[path = "feed.rs"]
 mod feed;
+#[path = "files.rs"]
+mod files;
 #[path = "format.rs"]
 mod format;
 #[path = "golden.rs"]
