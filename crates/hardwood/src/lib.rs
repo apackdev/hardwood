@@ -40,7 +40,7 @@ use hardwood_format::leaf::{Limits, Spill};
 pub use hardwood_format::seq::Seq;
 pub use hardwood_kernel::commit::Durability;
 use hardwood_kernel::commit::{self, Hold, Lease, Reader, Unlocked};
-use hardwood_kernel::journal::SEGMENT;
+use hardwood_kernel::journal::{self, Journal, SEGMENT};
 use hardwood_kernel::store;
 use hardwood_kernel::system::Fault;
 pub use hardwood_kernel::tracked::Ranges;
@@ -84,9 +84,10 @@ pub enum Error {
     Poisoned,
     /// The file is not a data file of hardwood's: an open makes nothing over it.
     NotHardwood,
-    /// The file is a data file of a version this build does not read.
+    /// The database is of a version of the format this build does not read: its data file says so, or a segment of its
+    /// journal. Nothing of it is changed.
     UnknownVersion {
-        /// Its version.
+        /// The version.
         version: u32,
     },
     /// The file is hardwood's and is not whole: a page cut short or not what its parent says, a checksum that is
@@ -227,6 +228,15 @@ impl From<commit::Error> for Error {
     fn from(error: commit::Error) -> Error {
         match error {
             commit::Error::Tree(error) => error.into(),
+            // A later version of the format is said by the journal: the data file's header is written once.
+            commit::Error::Journal(journal::Error::Segment { why: Malformed::UnknownVersion(version), .. }) => {
+                Error::UnknownVersion { version }
+            }
+            // The data file says nothing, and its journal says there was something; or a record was written whole and is not
+            // one there is.
+            found @ commit::Error::Journal(journal::Error::Used(_) | journal::Error::Record { .. }) => {
+                Error::Damaged(Refused(found))
+            }
             commit::Error::System(fault) => faulted(fault),
             commit::Error::Unknown => Error::Unknown,
             commit::Error::NoLease => Error::NoLease,
@@ -1242,14 +1252,24 @@ impl ReadOnly {
     ///
     /// # Errors
     ///
-    /// What the system refuses, a directory with no database in it among it; and what replaying its journal
-    /// refuses.
+    /// What the system refuses, a directory with no database in it among it; [`Error::NotHardwood`],
+    /// [`Error::UnknownVersion`] and [`Error::Damaged`] for a data file that is not one it reads, as [`Db::open`]
+    /// tells them apart; and what replaying its journal refuses.
     pub fn open(path: impl AsRef<Path>) -> Result<ReadOnly, Error> {
         let dir = path.as_ref();
-        let mut bytes = [0; Header::BYTES];
-        std::io::Read::read_exact(&mut std::fs::File::open(dir.join("data"))?, &mut bytes)?;
-        let header = Header::from_bytes(&bytes).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-        let unlocked = Unlocked::open(Directory::open_reading(dir)?, header.database(), SEGMENT)?;
+        let mut bytes = Vec::with_capacity(Header::BYTES);
+        let data = std::fs::File::open(dir.join("data"))?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(data, Header::BYTES as u64), &mut bytes)?;
+        let mut directory = Directory::open_reading(dir)?;
+        if bytes.is_empty() {
+            // A data file with nothing in it is one not yet made, unless something was written to its journal.
+            return Err(match Journal::used(&mut directory).map_err(commit::Error::from)? {
+                Some(number) => commit::Error::Journal(journal::Error::Used(number)).into(),
+                None => Error::Io(std::io::ErrorKind::NotFound),
+            });
+        }
+        let header = Header::from_bytes(&bytes).map_err(|why| stored(store::Error::NotADatabase(why)))?;
+        let unlocked = Unlocked::open(directory, header.database(), SEGMENT)?;
         Ok(ReadOnly { unlocked: RefCell::new(unlocked) })
     }
 
@@ -1267,8 +1287,10 @@ impl ReadOnly {
     ///
     /// # Errors
     ///
-    /// What `read` answered, and [`Error::Expired`] if the checkpoint it stands on is no longer the newest or the
-    /// one before, whatever `read` answered.
+    /// What `read` answered; and whatever `read` answered, [`Error::Expired`] if the checkpoint it stands on is no
+    /// longer the newest or the one before, [`Error::UnknownVersion`] if the database was raised since to a version
+    /// this build does not read, and what else reading the journal again refuses: what `read` met then says nothing of
+    /// the commit it read.
     pub fn read<T, E: From<Error>>(&self, read: impl FnOnce(&mut Snap<'_>) -> Result<T, E>) -> Result<(T, Seq), E> {
         let mut unlocked = self.unlocked.borrow_mut();
         let mut failed = None;
@@ -1281,8 +1303,9 @@ impl ReadOnly {
         });
         match answer {
             Ok(answer) => Ok((answer, unlocked.seq())),
-            Err(commit::Error::Expired) => Err(E::from(Error::Expired)),
-            Err(refused) => Err(failed.unwrap_or_else(|| E::from(refused.into()))),
+            // What `read` refused is told as no write being open, which the check of the journal after it never says.
+            Err(commit::Error::Tree(tree::Error::NoWrite)) if failed.is_some() => Err(failed.expect("it failed")),
+            Err(refused) => Err(E::from(refused.into())),
         }
     }
 }

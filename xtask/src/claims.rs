@@ -407,6 +407,35 @@ const CLAIMS: &[Claim] = &[
          whole page is believed. No other bit of that byte is a leaf's, and no bit of it another kind of page's.",
         &[by(5, Sim)],
     ),
+    // What a later version may add: an older build refuses it by name, and no bit of it is missed (design.md, What a
+    // later version may add).
+    claim(
+        "format.a-later-version-is-named",
+        "A database whose data file, or any one segment of whose journal, is of a version this build does not read is \
+         refused with that version, by an open to write and by one to read, and nothing that was in its directory is \
+         changed. A reader without a lock that was open as it was raised is refused so at its next read, or expires \
+         where the segment that says the version is deleted by then.",
+        &[by(5, Sim)],
+    ),
+    claim(
+        "format.no-bit-is-passed-over",
+        "A bit of a file's header, a segment's, a page, a catalog entry or a record changed, and its checksum made to \
+         agree, is refused or read as something else, never read as it was; but for the room between a leaf's or a \
+         branch's slots and its cells, which no read looks at.",
+        &[by(5, Sim)],
+    ),
+    claim(
+        "journal.a-whole-record-is-no-end",
+        "A record that comes to its checksum and follows the one before it, and is not one this build knows, is refused \
+         by every open, and never taken for where the journal ends; one that follows another record is taken for it.",
+        &[by(5, Sim)],
+    ),
+    claim(
+        "format.an-end-is-held-by-the-head",
+        "The end of a value that has a head is held to the value's whole hash by the chaining values the head keeps \
+         and the bytes from where any of its subtrees begins, with nothing before those read.",
+        &[by(5, Sim)],
+    ),
     // The commit protocol.
     claim(
         "replay.equals-live",
