@@ -1372,6 +1372,8 @@ fn stat_and_verify_say_what_the_files_hold() {
         assert_eq!(stat.given_out, 1 + stat.kept + stat.free + stat.leased + stat.waiting, "{stat:?}");
     };
     adds_up(&db.stat().expect("it is said"));
+    // A tree whose name lies in pages of its own, which the catalog's leaf names and verify reads.
+    db.write(|tx| tx.put(&[b'n'; 3000], b"k", b"v")).expect("it is committed");
     for n in 0..50u32 {
         db.write(|tx| tx.put(b"t", &n.to_be_bytes(), &vec![n as u8; 5000])).expect("it is committed");
     }
