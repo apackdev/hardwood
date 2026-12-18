@@ -383,8 +383,15 @@ const CLAIMS: &[Claim] = &[
     ),
     claim(
         "file.any-bytes-safe",
-        "No file contents cause a panic, undefined behaviour or an allocation the file's size does not bound.",
+        "No file contents cause a panic, undefined behaviour or an allocation the file's size does not bound, in a build \
+         without checks.",
         &[by(1, Fuzz)],
+    ),
+    claim(
+        "file.a-walk-ends",
+        "Whatever goes through a tree's leaves and branches, or the chain its space is said in, goes into no more pages \
+         than its file has, whatever the file says: a file that leads it into more is refused.",
+        &[by(5, Sim)],
     ),
     claim(
         "format.golden",

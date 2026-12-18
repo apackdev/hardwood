@@ -159,15 +159,24 @@ impl<'c> Change<'c> {
 /// Write a page of the chain into `page`, and say its checksum: what `change` says, stamped with the commit that
 /// wrote it, naming the page before it.
 ///
+/// # Errors
+///
+/// What [`read`] refuses of it: a reader refuses what a writer does not write, so the writer is held to the same. The
+/// space a commit says is what the chain it follows said with what the commit changed, and a chain may be forged, or a
+/// tree that leads to pages never given out: so it is an error and not a defect of the caller's.
+///
 /// # Panics
 ///
-/// If the page does not hold it, or it is not as [`read`] takes it: a reader refuses what a writer does not write,
-/// so the writer is held to the same.
-pub fn write(page: &mut [u8], stamp: Seq, before: Option<Before>, change: &Change<'_>) -> u32 {
+/// If the page does not hold it.
+pub fn write(page: &mut [u8], stamp: Seq, before: Option<Before>, change: &Change<'_>) -> Result<u32, Malformed> {
     write_by(page, stamp, before, change, crate::hash::crc32c)
 }
 
 /// [`write()`], with CRC32C taken by `sum`: a function that gives what [`crate::hash::crc32c`] gives, on every input.
+///
+/// # Errors
+///
+/// As [`write()`].
 ///
 /// # Panics
 ///
@@ -178,7 +187,7 @@ pub fn write_by(
     before: Option<Before>,
     change: &Change<'_>,
     sum: impl Fn(u32, &[u8]) -> u32,
-) -> u32 {
+) -> Result<u32, Malformed> {
     assert!(page.len() >= LISTS + change.bytes(), "the page holds the change");
     page.fill(0);
     page::Header { kind: Kind::Space, entries: 0, stamp }.write(page).expect("a page holds a header");
@@ -219,8 +228,7 @@ pub fn write_by(
         at += DROPPED;
     }
     let checksum = page::seal_by(page, sum).expect("a page holds a header");
-    assert!(read(page).is_ok(), "a page of the chain is written only as it is read");
-    checksum
+    read(page).map(|_| checksum)
 }
 
 /// A page of the chain, read.
@@ -389,7 +397,7 @@ mod tests {
     fn the_bytes_of_a_page_of_the_chain() {
         let dropped = [(5, child(7), 2)];
         let mut page = [0x5A; 512];
-        let checksum = write(&mut page, Seq::new(1, 7), Some(BEFORE), &change(&dropped));
+        let checksum = write(&mut page, Seq::new(1, 7), Some(BEFORE), &change(&dropped)).expect("a reader takes it");
         let mut expected = [0u8; 512];
         page::Header { kind: Kind::Space, entries: 0, stamp: Seq::new(1, 7) }.write(&mut expected).expect("room");
         expected[16..22].copy_from_slice(&[5, 0, 0, 0, 0, 0]);
@@ -427,7 +435,7 @@ mod tests {
     #[test]
     fn a_chain_s_first_page_names_none_and_a_change_of_nothing_says_the_end() {
         let mut page = [0; 128];
-        write(&mut page, Seq::new(1, 1), None, &Change { end: 9, ..Change::default() });
+        write(&mut page, Seq::new(1, 1), None, &Change { end: 9, ..Change::default() }).expect("a reader takes it");
         let space = read(&page).expect("it is a page of the chain");
         assert_eq!((space.before, space.end, space.free_in().count()), (None, 9, 0));
         assert!(page[16..34].iter().all(|byte| *byte == 0));
@@ -437,7 +445,7 @@ mod tests {
     fn changed(edit: impl Fn(&mut [u8])) -> Result<(), Malformed> {
         let dropped = [(5, child(7), 2)];
         let mut page = [0; 512];
-        write(&mut page, Seq::new(1, 7), Some(BEFORE), &change(&dropped));
+        write(&mut page, Seq::new(1, 7), Some(BEFORE), &change(&dropped)).expect("a reader takes it");
         edit(&mut page);
         page::seal(&mut page).expect("room");
         read(&page).map(|_| ())
@@ -481,10 +489,25 @@ mod tests {
         assert_eq!(changed(|bytes| bytes[511] = 1), Err(Malformed::Reserved));
     }
 
+    /// What a reader refuses is an error to write, and not a page written: a chain a file was forged to have can come to
+    /// a space that no page may say.
+    #[test]
+    fn a_change_no_reader_takes_is_not_written() {
+        let mut page = [0; 128];
+        let seq = Seq::new(1, 1);
+        for free_in in [&[(3, 0)][..], &[(0, 2)], &[(8, 2)], &[(5, 1), (3, 1)]] {
+            let change = Change { end: 9, free_in, ..Change::default() };
+            assert_eq!(write(&mut page, seq, None, &change), Err(Malformed::Reserved), "{free_in:?}");
+        }
+        assert!(
+            write(&mut page, seq, None, &Change { end: 9, free_in: &[(3, 1), (5, 1)], ..Change::default() }).is_ok()
+        );
+    }
+
     #[test]
     fn a_page_of_the_chain_is_held_to_its_checksum() {
         let mut page = [0; 128];
-        write(&mut page, Seq::new(1, 1), None, &Change { end: 9, ..Change::default() });
+        write(&mut page, Seq::new(1, 1), None, &Change { end: 9, ..Change::default() }).expect("a reader takes it");
         page[40] ^= 1;
         assert!(matches!(read(&page), Err(Malformed::Checksum { .. })));
     }
@@ -516,13 +539,6 @@ mod tests {
     #[should_panic(expected = "the page holds the change")]
     fn a_writer_is_given_room_for_all_of_it() {
         let mut page = [0; LISTS + 15];
-        write(&mut page, Seq::new(1, 1), None, &Change { end: 9, free_in: &[(3, 1)], ..Change::default() });
-    }
-
-    #[test]
-    #[should_panic(expected = "written only as it is read")]
-    fn a_writer_is_held_to_what_a_reader_takes() {
-        let mut page = [0; 128];
-        write(&mut page, Seq::new(1, 1), None, &Change { end: 9, free_in: &[(5, 1), (3, 1)], ..Change::default() });
+        let _ = write(&mut page, Seq::new(1, 1), None, &Change { end: 9, free_in: &[(3, 1)], ..Change::default() });
     }
 }

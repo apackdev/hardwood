@@ -21,4 +21,15 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "any_files"
+path = "fuzz_targets/any_files.rs"
+test = false
+doc = false
+bench = false
+
+# A sum that goes past its width wraps in a release build, and stops one that checks: no file is to make either stop.
+[profile.release]
+overflow-checks = true
+
 [workspace]

@@ -327,6 +327,9 @@ crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_laid
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_tree
     why: A cost: a tree of one leaf is read to be told it is no branch.
 
+crates/kernel/src/tree/build.rs: replace Db<F>::room_laid -> Vec<u8> with vec![]
+    why: A cost: a page is laid in room asked for and not in room kept.
+
 crates/kernel/src/tree/build.rs: replace Db<F>::written_over -> Result<Option<Under>, Error> with Ok(None)
     why: A cost: a branch whose separators stand is laid entry by entry, to the same bytes.
 

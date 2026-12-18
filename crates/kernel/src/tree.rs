@@ -495,20 +495,23 @@ struct Summary {
 impl Summary {
     const NONE: Summary = Summary { sum: 0, least: u128::MAX, greatest: 0 };
 
-    /// A field of a value that holds it: an unsigned number, its first byte the most significant.
-    fn field(field: Field, value: &[u8]) -> u128 {
-        let bytes = &value[usize::from(field.at)..usize::from(field.at) + usize::from(field.width)];
-        bytes.iter().fold(0, |number, byte| (number << 8) | u128::from(*byte))
+    /// A field of a value: an unsigned number, its first byte the most significant. A write holds each value it puts to
+    /// the fields its tree keeps a summary of, so one without is a file's whose catalog says another layout than the
+    /// tree was written under, or whose value is not the one put.
+    fn field(field: Field, value: &[u8]) -> Result<u128, Malformed> {
+        let at = usize::from(field.at);
+        let bytes = value.get(at..at + usize::from(field.width)).ok_or(Malformed::Reserved)?;
+        Ok(bytes.iter().fold(0, |number, byte| (number << 8) | u128::from(*byte)))
     }
 
     /// The summary of one row of a tree of this layout.
-    fn of(layout: Layout, value: &[u8]) -> Summary {
-        let ordered = layout.least_and_greatest.map(|field| Summary::field(field, value));
-        Summary {
-            sum: layout.sum.map_or(0, |field| Summary::field(field, value)),
+    fn of(layout: Layout, value: &[u8]) -> Result<Summary, Malformed> {
+        let ordered = layout.least_and_greatest.map(|field| Summary::field(field, value)).transpose()?;
+        Ok(Summary {
+            sum: layout.sum.map_or(Ok(0), |field| Summary::field(field, value))?,
             least: ordered.unwrap_or(u128::MAX),
             greatest: ordered.unwrap_or(0),
-        }
+        })
     }
 
     fn with(self, more: Summary) -> Summary {
@@ -1002,6 +1005,8 @@ pub struct Db<F: File> {
     parts: Bytes,
     /// Where a walk of a leaf held as its bytes puts each key together (W45): asked for once, and lent to each walk.
     key_walked: Bytes,
+    /// How many pages the walk under way has gone into ([`Db::goes_into`]).
+    pages_walked: u64,
     /// The leaf last read by parts: read again before another is, it is read whole and kept.
     parted: Option<u64>,
     /// What each handle holds: the commit's place among the commits.
@@ -1449,6 +1454,13 @@ fn misses(range: &Range, low: &[u8], high: Option<&[u8]>) -> bool {
     below || above
 }
 
+/// What is collected from a walk came in order, or the walk is of a file the kernel did not write: nothing holds a page's
+/// keys to the separators over it, so one such can lead to the same page sixty times over, and again at each level, and
+/// what a walk gives is then bounded by nothing. A list of it ends at the first that does not come after the one before.
+fn rising(in_order: bool) -> Result<(), Error> {
+    if in_order { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) }
+}
+
 /// The store, to be changed through: only a tree's own is. One readers share is read and never written, so whatever
 /// would write it, or move the tree to another commit, is refused.
 fn own<F: File>(store: &mut Access<F>) -> Result<&mut Store<F>, Error> {
@@ -1526,6 +1538,7 @@ impl<F: File> Db<F> {
             in_parts: false,
             parts: Vec::new(),
             key_walked: Vec::new(),
+            pages_walked: 0,
             parted: None,
             held: BTreeMap::new(),
             handles: 0,
@@ -4440,6 +4453,100 @@ mod tests {
                 assert_eq!(under, last.unwrap_or(0), "of {count} entries, the key {key:?}");
                 assert_eq!(Db::<Memory>::under(&entries, &key), under, "of {count} entries, the key {key:?}");
                 assert!(asked <= bits, "of {count} entries, {asked} separators were asked of for the key {key:?}");
+            }
+        }
+    }
+
+    fn child_at(page: u64) -> Child {
+        Child {
+            page: PageNumber::new(page).expect("a page"),
+            checksum: 0,
+            stamp: Seq::new(1, 1),
+            interval: Seq::new(1, 1),
+            count: 1,
+            hash: [0; 16],
+        }
+    }
+
+    /// A value too short for a field its tree keeps a summary of is refused, wherever the field ends past it, and is not
+    /// cut past its end: a file's catalog can say another layout than its tree was written under.
+    #[test]
+    fn a_value_too_short_for_its_tree_s_fields_has_no_summary() {
+        let field = |at, width| Some(catalog::Field { at, width });
+        let layout = Layout { sum: field(0, 4), least_and_greatest: field(4, 8) };
+        for len in 0..12 {
+            assert_eq!(Summary::of(layout, &vec![1; len]).err(), Some(Malformed::Reserved), "{len} bytes");
+        }
+        assert_eq!(Summary::of(layout, &[1; 12]).map(|summary| summary.sum), Ok(0x0101_0101));
+        assert!(Summary::of(Layout::default(), &[]).is_ok(), "a tree that keeps none asks for none");
+    }
+
+    /// Entries out of order are refused, and no branch is written of them: cut at the first's prefix and the last's, one
+    /// between may be shorter. Counted and written alike.
+    #[test]
+    fn a_branch_is_not_written_of_separators_out_of_order() {
+        let mut db = Db::create(Memory::default(), 4096, [1; 16]).expect("an empty file takes a database");
+        db.begin().expect("no write is open");
+        let of = |keys: &[&[u8]]| -> Vec<(Bytes, Under)> {
+            keys.iter().map(|key| (key.to_vec(), Under::new(child_at(2), &[]))).collect()
+        };
+        for counting in [true, false] {
+            for keys in [&[&b"same1"[..], b"s", b"same2"][..], &[b"b", b"a"], &[b"a", b"a"]] {
+                db.plan = Plan { counting, ..Plan::default() };
+                let refused = db.write_branches(&of(keys), Seq::new(1, 1), Layout::default(), false);
+                assert_eq!(refused.err(), Some(Error::NotTheTree(Malformed::Reserved)), "{keys:?}");
+            }
+        }
+        db.plan = Plan { counting: true, ..Plan::default() };
+        let written = db.write_branches(&of(&[b"a", b"b"]), Seq::new(1, 1), Layout::default(), false);
+        assert_eq!(written.map(|written| written.len()), Ok(1));
+    }
+
+    /// Two nodes are joined only where the first ends before the second begins.
+    #[test]
+    fn two_nodes_that_do_not_meet_in_order_are_not_joined() {
+        let leaf = |keys: &[&[u8]]| {
+            let rows = keys.iter().map(|key| (key.to_vec(), Value::Here(b"value"[..].into()))).collect();
+            Node::Leaf(Rc::new(rows), Read::default())
+        };
+        let branch = |keys: &[&[u8]]| {
+            let under = |key: &&[u8]| (Sep::Own(key.to_vec()), Node::Page(Under::new(child_at(2), &[])));
+            Node::Branch(Rc::new(keys.iter().map(under).collect()), Read::default())
+        };
+        let meet = |one, other, separator: &[u8]| Db::<Memory>::meet_in_order(&[one, other], separator);
+        let refused = Err(Error::NotTheTree(Malformed::Reserved));
+        assert_eq!(meet(leaf(&[b"a", b"b"]), leaf(&[b"c"]), b"c"), Ok(()));
+        assert_eq!(meet(leaf(&[]), leaf(&[b"c"]), b"c"), Ok(()));
+        assert_eq!(meet(leaf(&[b"c"]), leaf(&[]), b"c"), Ok(()));
+        assert_eq!(meet(leaf(&[b"a", b"c"]), leaf(&[b"c"]), b"c"), refused);
+        assert_eq!(meet(leaf(&[b"a", b"d"]), leaf(&[b"c"]), b"c"), refused);
+        // A branch's first separator is its fence, and the one its parent has takes its place.
+        assert_eq!(meet(branch(&[b"a", b"b"]), branch(&[b"", b"d"]), b"c"), Ok(()));
+        assert_eq!(meet(branch(&[b"a"]), branch(&[b""]), b"c"), Ok(()));
+        assert_eq!(meet(branch(&[b"a", b"c"]), branch(&[b"", b"d"]), b"c"), refused);
+        assert_eq!(meet(branch(&[b"a", b"b"]), branch(&[b"", b"c"]), b"c"), refused);
+        assert_eq!(meet(branch(&[b"a", b"b"]), branch(&[b"", b"b"]), b"c"), refused);
+    }
+
+    /// A value whose head lists more pages than the file has is refused before anything is made to hold it, though each of
+    /// its runs lies within the file: a head has room for hundreds of runs, and each could be forged to be all of it.
+    #[test]
+    fn a_value_in_runs_longer_together_than_the_file_is_refused() {
+        let mut db = Db::create(Memory::default(), 4096, [1; 16]).expect("an empty file takes a database");
+        let pages = db.store.file().len() / 4096;
+        db.store_mut().given_out(pages).expect("a commit says so");
+        let at = PageNumber::new(1).expect("a page");
+        for (runs, holds) in [(vec![pages - 1], true), (vec![pages - 1, 1], true), (vec![pages - 1, 2], false)] {
+            let runs: Vec<Run> = runs.into_iter().map(|pages| Run { page: at, pages }).collect();
+            let len = runs.iter().map(|run| run.pages).sum::<u64>() * 4096;
+            let stack = vec![[0; 32]; hardwood_format::head::chunks_before_the_last(len).count_ones() as usize];
+            let mut page = vec![0; 4096];
+            hardwood_format::head::write(&mut page, Seq::new(1, 1), len, [7; 16], &runs, &stack).expect("a head");
+            db.store_mut().write(at, &page).expect("it was given out");
+            let extents = db.extents(&Spill { len, page: at, hash: [7; 16], head: true });
+            match holds {
+                true => assert_eq!(extents.map(|extents| extents.len()), Ok(runs.len() + 1)),
+                false => assert_eq!(extents, Err(Error::NotTheTree(Malformed::Reserved))),
             }
         }
     }

@@ -416,6 +416,9 @@ pub struct Store<F: File> {
     /// How many pages the file has room for, as this process last knew: the file may be longer, and under the writer lock,
     /// once it is measured, it is no shorter.
     room: u64,
+    /// How many pages the file was found to have when it was last asked for more than `room` ([`Store::is_as_long_as`]): a
+    /// reader's store never learns of more room, and would ask at each value in pages past it.
+    seen: Cell<u64>,
     /// How long the file is, in bytes, where this process knows it exactly: since it last asked ([`Store::measure`]),
     /// by its own grows and cuts. None where a grow or cut was refused, which leaves the file as long as the system
     /// left it, and before it first asks (W11).
@@ -565,6 +568,7 @@ impl<F: File> Store<F> {
             file,
             header,
             room,
+            seen: Cell::new(0),
             length: None,
             next: Cell::new(next),
             believed: RefCell::new(Vec::new()),
@@ -1157,15 +1161,32 @@ impl<F: File> Store<F> {
         Ok(())
     }
 
-    /// Whether `bytes` bytes from the start of a page lie in pages that have been given out: asked before
-    /// anything is made to hold them, so that what a page says is elsewhere is never believed further than the
-    /// file goes.
+    /// Whether `bytes` bytes from the start of a page lie in pages that have been given out, and within the file: asked
+    /// before anything is made to hold them, so that what a page says is elsewhere is never believed further than the
+    /// file goes. How far pages are given out is what a record said, and a record can be forged to say more than the
+    /// file has; what is free may lie past the file's end, where it was cut short, and what anything reaches does not
+    /// ([`Store::given_out`]). The file is asked how long it is only of pages past the room it is known to have.
     ///
     /// # Errors
     ///
     /// [`Error::NoSuchPage`] if they do not.
     pub fn holds(&self, first: PageNumber, bytes: u64) -> Result<(), Error> {
-        self.within(first, bytes.div_ceil(self.page_size() as u64)).map(|_| ())
+        let pages = bytes.div_ceil(self.page_size() as u64);
+        self.within(first, pages)?;
+        match self.is_as_long_as(first.get() + pages) {
+            true => Ok(()),
+            false => Err(Error::NoSuchPage(first)),
+        }
+    }
+
+    /// Whether the file has `pages` pages. It is asked how long it is only for more than it is known to have, so once as it
+    /// grows and not once a value. One cut short since is as long as it was here, and a read past its end is refused.
+    #[must_use]
+    pub fn is_as_long_as(&self, pages: u64) -> bool {
+        if pages > self.room.max(self.seen.get()) {
+            self.seen.set(self.file.len() / self.page_size() as u64);
+        }
+        pages <= self.room.max(self.seen.get())
     }
 
     /// Copy out bytes that lie in pages of their own from `first` on: `into.len()` of them, beginning `skip` bytes

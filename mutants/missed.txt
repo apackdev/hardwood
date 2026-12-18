@@ -1,5 +1,5 @@
-commit: dc84d05e3511aab0f3b21511fece418df3a30138
-run: https://github.com/spankyed/hardwood/actions/runs/50182924974
+commit: c78a152defc658f26df1d08a8404b3725bc2e57c
+run: https://github.com/spankyed/hardwood/actions/runs/49910918436
 crates/format/src/branch.rs: replace << with >>
 crates/format/src/catalog.rs: replace << with >>
 crates/format/src/catalog.rs: replace | with ^ in Entry<'s>::read
@@ -91,6 +91,7 @@ crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::over_written
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::settle_under (x2)
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_laid
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_tree
+crates/kernel/src/tree/build.rs: replace Db<F>::room_laid -> Vec<u8> with vec![]
 crates/kernel/src/tree/build.rs: replace Db<F>::written_over -> Result<Option<Under>, Error> with Ok(None)
 crates/kernel/src/tree/build.rs: replace match guard !buffer.has_long_keys() with false in Db<F>::write_laid
 crates/kernel/src/tree/build.rs: replace match guard !every_entry with true in Db<F>::pages_of
