@@ -217,6 +217,21 @@ fn rows_and_names_out_of_order_are_refused() {
     let named = forged.leaf(&[(b"a", b""), (b"b", b"")]);
     let root = forged.branch(&[named, named], &[]);
     assert_eq!(forged.of(root, 2).trees(At::Newest), Err(NO_TREE));
+    // A leaf of one key named twice: the key, and the name, given again right after itself, which is no more in order
+    // than one before it.
+    let twice = || {
+        let mut forged = Forged::new();
+        let once = forged.leaf(&[(b"a", b"1")]);
+        let root = forged.branch(&[once, once], &[]);
+        (forged, root)
+    };
+    for backward in [false, true] {
+        let (forged, root) = twice();
+        let answer = forged.with(root, 2, Layout::default()).scan(At::Newest, b"t", &ALL, backward, usize::MAX);
+        assert_eq!(answer, Err(NO_TREE), "a key twice, backward {backward}");
+    }
+    let (forged, root) = twice();
+    assert_eq!(forged.of(root, 2).trees(At::Newest), Err(NO_TREE), "a name twice");
 }
 
 /// A leaf with no rows under branches that each name the one below thirty times over: nothing is out of order, for there
