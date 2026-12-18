@@ -711,6 +711,66 @@ fn bytes_are_held_only_as_far_as_pages_were_given_out() {
     assert!(!store.is_poisoned());
 }
 
+/// A simulated file that counts how often it is asked how long it is.
+struct Asked {
+    file: Sim,
+    asked: std::cell::Cell<u64>,
+}
+
+impl File for Asked {
+    fn len(&self) -> u64 {
+        self.asked.set(self.asked.get() + 1);
+        self.file.len()
+    }
+
+    fn copy_out(&self, at: u64, into: &mut [u8]) -> Result<(), Fault> {
+        self.file.copy_out(at, into)
+    }
+
+    fn write(&mut self, at: u64, bytes: &[u8]) -> Result<(), Fault> {
+        self.file.write(at, bytes)
+    }
+
+    fn grow(&mut self, len: u64) -> Result<(), Fault> {
+        self.file.grow(len)
+    }
+
+    fn sync(&mut self) -> Result<(), Fault> {
+        self.file.sync()
+    }
+}
+
+/// Pages given out past the file's end, as what is free may be where the file was cut short and as a forged record can say
+/// of any number, hold nothing: what is reached lies within the file. Within the room known the file is not asked how long
+/// it is, and past it, it is asked once for what it has now: another process may have grown it.
+#[test]
+fn bytes_are_held_no_further_than_the_file_goes_however_much_was_given_out() {
+    let file = Asked { file: Sim::new(), asked: std::cell::Cell::new(0) };
+    let mut store = Store::create(file, PAGE as u32, WHICH).expect("an empty file takes a database");
+    let page = PAGE as u64;
+    store.given_out(1 << 40).expect("a record says so");
+    let (first, past) = (number(1), number(GROWS_BY));
+    let before = store.file().asked.get();
+    assert_eq!(store.holds(first, (GROWS_BY - 1) * page), Ok(()));
+    assert_eq!(store.file().asked.get(), before, "what lies in the room known asks nothing");
+    for not in [(GROWS_BY - 1) * page + 1, 1 << 40] {
+        assert_eq!(store.holds(first, not), Err(Error::NoSuchPage(first)), "{not} bytes");
+    }
+    assert_eq!(store.holds(past, 1), Err(Error::NoSuchPage(past)));
+    store.file_mut().grow((GROWS_BY + 3) * page).expect("the system has room");
+    assert_eq!(store.room(), GROWS_BY, "it was grown by another");
+    let before = store.file().asked.get();
+    assert_eq!(store.holds(past, 3 * page), Ok(()));
+    assert_eq!((store.holds(past, page), store.holds(first, page)), (Ok(()), Ok(())));
+    assert_eq!(
+        store.file().asked.get(),
+        before + 1,
+        "it is asked once as it grows, and not at each value past the room"
+    );
+    assert_eq!(store.holds(past, 3 * page + 1), Err(Error::NoSuchPage(past)));
+    assert!(store.is_as_long_as(GROWS_BY + 3) && !store.is_as_long_as(GROWS_BY + 4));
+}
+
 /// A page number used again is held to its checksum again: a reader that kept and believed the earlier page
 /// finds the later one damaged if it is, and is not given it on the word of its header alone.
 #[test]

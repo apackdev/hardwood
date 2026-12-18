@@ -12,11 +12,13 @@
 use hardwood_format::branch::{self, Branch, Child};
 use hardwood_format::catalog::{self, Field, Layout};
 use hardwood_format::file;
+use hardwood_format::head;
+use hardwood_format::journal as journal_format;
 use hardwood_format::leaf::{self, Cell, Leaf, Part, Spill};
-use hardwood_format::page::Kind;
+use hardwood_format::page::{self, Kind};
 use hardwood_format::seq::Seq;
 use hardwood_format::space;
-use hardwood_format::{PageNumber, VERSION};
+use hardwood_format::{Malformed, PageNumber, VERSION};
 
 /// CRC32C, a bit at a time: the Castagnoli polynomial reflected, all ones going in, the result inverted.
 fn crc32c(bytes: &[u8]) -> u32 {
@@ -414,7 +416,7 @@ fn the_bytes_of_a_page_of_the_space_chain() {
     assert_eq!(read.dropped_in().collect::<Vec<_>>(), dropped_in);
 
     let mut written = vec![0xEE_u8; PAGE];
-    let checksum = space::write(&mut written, Seq::new(2, 9), Some(before), &change);
+    let checksum = space::write(&mut written, Seq::new(2, 9), Some(before), &change).expect("it is one a reader takes");
     assert_eq!(written, page);
     assert_eq!(checksum.to_le_bytes(), page[4..8], "the checksum said is the one the page carries");
 }
@@ -437,7 +439,8 @@ fn the_bytes_of_the_first_page_of_a_space_chain_that_says_the_end_alone() {
     assert_eq!(read.free_in().count() + read.waiting_in().count() + read.dropped_in().count(), 0);
 
     let mut written = vec![0xEE_u8; PAGE];
-    space::write(&mut written, Seq::new(1, 1), None, &space::Change { end: 256, ..space::Change::default() });
+    space::write(&mut written, Seq::new(1, 1), None, &space::Change { end: 256, ..space::Change::default() })
+        .expect("it is one a reader takes");
     assert_eq!(written, page);
 
     // Naming no page before it, it carries no checksum or stamp of one.
@@ -566,6 +569,14 @@ mod journal {
         }
         let len = writer.finish();
         assert_eq!(&written[..len], bytes, "the writer writes other bytes than the description says");
+
+        // And no bit of it is passed over.
+        let read = |bytes: &[u8]| {
+            let record = Record::read(bytes).ok()?;
+            let says = (record.kind, record.epoch, record.durable, record.follows, record.bytes());
+            Some(format!("{says:?} {:?}", record.ops().collect::<Vec<_>>()))
+        };
+        assert_eq!(super::passed_over(bytes, 4, seal, read), [0_usize; 0], "{kind:?}");
     }
 
     // holds: format.golden
@@ -801,4 +812,162 @@ mod journal {
         seal(&mut unknown);
         assert!(Record::read(&unknown).is_err(), "a kind there is not");
     }
+}
+
+// What a later version of the format may add: a bit kept zero now. It may because a build that does not know the bit
+// never reads past it.
+
+/// The bits of `bytes`, by the byte each is in, that change nothing when they are the other way and the bytes are
+/// given the checksum that is then theirs: `read` gives what it did. The four bytes at `sum`, which carry the
+/// checksum, are left out. A reader that refuses one, or that reads something else, has not passed it over.
+fn passed_over<T: PartialEq>(
+    bytes: &[u8],
+    sum: usize,
+    seal: impl Fn(&mut [u8]),
+    read: impl Fn(&[u8]) -> Option<T>,
+) -> Vec<usize> {
+    let was = read(bytes);
+    assert!(was.is_some(), "what it begins from is read");
+    let mut passed = Vec::new();
+    for at in (0..bytes.len()).filter(|at| !(sum..sum + 4).contains(at)) {
+        for bit in 0..8 {
+            let mut changed = bytes.to_vec();
+            changed[at] ^= 1 << bit;
+            seal(&mut changed);
+            if read(&changed) == was {
+                passed.push(at);
+            }
+        }
+    }
+    passed.dedup();
+    passed
+}
+
+/// A head's page: the value of 5,000 bytes the ninth commit of the second epoch left in two runs.
+fn a_head() -> Vec<u8> {
+    let mut page = vec![0_u8; PAGE];
+    put(&mut page, 0, &[3, 0]); // a head; a byte kept zero
+    put(&mut page, 2, &[2, 0]); // two runs
+    put(&mut page, 8, &[9, 0, 0, 0, 2, 0, 0, 0]); // place 9 of epoch 2
+    put(&mut page, 16, &[0x88, 0x13, 0, 0, 0, 0, 0, 0]); // 5,000 bytes
+    put(&mut page, 24, &[0x11; 16]); // which hash to this
+    put(&mut page, 40, &[7, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]); // a page from page 7
+    put(&mut page, 52, &[9, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]); // a page from page 9
+    put(&mut page, 64, &[0x66; 32]); // four chunks before the last: one subtree of them
+    seal(&mut page);
+    page
+}
+
+/// No bit of any layout is passed over. A bit changed, and the checksum made to agree, is refused or is read as
+/// something else, so that a build given a file with a bit it does not know never takes it for a file without. What is
+/// passed over is the room between a leaf's or a branch's slots and its cells, which no read looks at and no later
+/// version may put anything in without another bit that says so. The pages are read as the kernel reads them: held to
+/// their checksum, opened, and a cell at a time.
+// holds: format.no-bit-is-passed-over
+#[test]
+fn no_bit_of_a_layout_is_passed_over() {
+    let leaf = |page: &[u8]| {
+        page::check(page).ok()?;
+        let leaf = Leaf::open(page).ok()?;
+        let cells: Vec<_> = leaf.cells().collect::<Result<_, _>>().ok()?;
+        Some(format!("{:?} {} {:?} {cells:?}", leaf.header(), leaf.every_value_here(), leaf.prefix()))
+    };
+    assert_eq!(passed_over(&a_leaf(), 4, seal, leaf), (28..3503).collect::<Vec<_>>(), "a leaf");
+    let here = a_leaf_every_value_of_which_is_here();
+    let lowest = Leaf::whole(&here).expect("a leaf").low();
+    assert_eq!(passed_over(&here, 4, seal, leaf), (26..lowest).collect::<Vec<_>>(), "a leaf, every value of it here");
+
+    let branch = |page: &[u8]| {
+        page::check(page).ok()?;
+        let branch = Branch::open(page).ok()?;
+        let entries: Vec<_> = branch.entries().collect::<Result<_, _>>().ok()?;
+        Some(format!("{:?} {:?} {} {entries:?}", branch.header(), branch.prefix(), branch.summary()))
+    };
+    assert_eq!(passed_over(&a_branch(), 4, seal, branch), (24..3957).collect::<Vec<_>>(), "a branch");
+
+    // A read of one cell, or of its key alone, refuses a flag of the cell there is not, whichever way it reads it.
+    let (leaf, branch) = (a_leaf(), a_branch());
+    for (nth, begins) in [4087, 4051, 3503].into_iter().enumerate() {
+        for bit in 3..8 {
+            let mut changed = leaf.clone();
+            changed[begins] ^= 1 << bit;
+            let read = Leaf::open(&changed).expect("its header and its slots are as they were");
+            let refused = Some(Malformed::Reserved);
+            let asked = (read.key(nth).err(), read.cell(nth).err(), read.cell_here(nth).err());
+            assert_eq!(asked, (refused, refused, refused), "bit {bit} of cell {nth}");
+        }
+    }
+    for (nth, begins) in [4027, 3957].into_iter().enumerate() {
+        for bit in 1..8 {
+            let mut changed = branch.clone();
+            changed[begins] ^= 1 << bit;
+            let read = Branch::open(&changed).expect("its header and its slots are as they were");
+            let refused = Some(Malformed::Reserved);
+            assert_eq!((read.key(nth).err(), read.entry(nth).err()), (refused, refused), "bit {bit} of entry {nth}");
+        }
+    }
+
+    let space = |page: &[u8]| {
+        let read = space::read(page).ok()?;
+        let free: Vec<_> = read.free_out().chain(read.free_in()).collect();
+        let waiting: Vec<_> = read.waiting_out().chain(read.waiting_in()).collect();
+        let dropped: Vec<_> = read.dropped_out().chain(read.dropped_in()).collect();
+        let lists = [read.free_out().count(), read.waiting_out().count(), read.dropped_out().count()];
+        Some(format!("{:?} {:?} {} {lists:?} {free:?} {waiting:?} {dropped:?}", read.stamp, read.before, read.end))
+    };
+    assert_eq!(passed_over(&a_page_of_the_space_chain(), 4, seal, space), [0_usize; 0], "a page of the space");
+
+    let head = |page: &[u8]| {
+        let head = head::Head::read(page).ok()?;
+        let (runs, stack): (Vec<_>, Vec<_>) = (head.runs().collect(), head.stack().collect());
+        Some(format!("{:?} {} {:?} {runs:?} {stack:?}", head.header(), head.len(), head.hash()))
+    };
+    assert_eq!(passed_over(&a_head(), 4, seal, head), [0_usize; 0], "a head");
+
+    // A catalog entry has no checksum of its own: it is a value of the catalog. One of a tree with no root, one of a
+    // tree that keeps a sum, and one that keeps both.
+    let mut both = [0_u8; catalog::Entry::MOST];
+    let sum = [7_u8; catalog::SUMMARY];
+    let kept = catalog::Entry {
+        root: Some((page_number(5), 0xDEAD_BEEF, Seq::new(2, 9))),
+        swapped: Seq::new(2, 3),
+        height: 3,
+        count: 10_000,
+        hash: [0x55; 16],
+        created: Seq::new(1, 1),
+        layout: Layout { sum: Some(Field { at: 2, width: 4 }), least_and_greatest: Some(Field { at: 6, width: 9 }) },
+        summary: &sum,
+    };
+    let (one, none) = (Field { at: 2, width: 4 }, Layout::default());
+    for entry in [
+        kept,
+        catalog::Entry { layout: Layout { sum: Some(one), ..none }, summary: &sum[..16], ..kept },
+        catalog::Entry { layout: Layout { least_and_greatest: Some(one), ..none }, summary: &sum[..32], ..kept },
+        catalog::Entry { layout: none, summary: &[], ..kept },
+        catalog::Entry { root: None, height: 0, count: 0, hash: [0; 16], layout: none, summary: &[], ..kept },
+    ] {
+        let len = entry.write(&mut both).expect("it is an entry");
+        let bytes = both[..len].to_vec();
+        let read = |bytes: &[u8]| catalog::Entry::read(bytes).ok().map(|entry| format!("{entry:?}"));
+        for at in 0..len {
+            for bit in 0..8 {
+                let mut changed = bytes.clone();
+                changed[at] ^= 1 << bit;
+                assert_ne!(read(&changed), read(&bytes), "bit {bit} of byte {at} of {entry:?}");
+            }
+        }
+    }
+
+    let sealed = |at: usize| {
+        move |bytes: &mut [u8]| {
+            let sum = crc32c(&bytes[..at]);
+            put(bytes, at, &sum.to_le_bytes());
+        }
+    };
+    let header = |bytes: &[u8]| file::Header::from_bytes(bytes).ok();
+    let bytes = file::Header::new(4096, [0xA5; 16]).expect("a page size").to_bytes();
+    assert_eq!(passed_over(&bytes, 32, sealed(32), header), [0_usize; 0], "the data file's header");
+    let segment = |bytes: &[u8]| journal_format::Segment::from_bytes(bytes).ok();
+    let bytes = journal_format::Segment { database: [0x5A; 16], number: 7 }.to_bytes();
+    assert_eq!(passed_over(&bytes, 40, sealed(40), segment), [0_usize; 0], "a segment's header");
 }

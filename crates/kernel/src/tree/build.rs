@@ -334,6 +334,7 @@ impl<F: File> Db<F> {
     ) -> Result<(), Error> {
         match node {
             Node::Page(child) if child.stamp == seq => {
+                self.goes_into(1)?;
                 live.insert(child.page.get());
                 let (spills, children) = self.parts(child, level)?;
                 for spill in &spills {
@@ -499,6 +500,7 @@ impl<F: File> Db<F> {
             left.dropped.push((*child, level));
             return Ok(());
         }
+        self.goes_into(1)?;
         // Of a branch that stands in memory over this page, only the children the write read are asked after: the
         // rest the write has as this page names them (W38b), and none of its separators goes on elsewhere. Of any
         // other page read, every child is, and what it spilled.
@@ -600,6 +602,8 @@ impl<F: File> Db<F> {
         }
         let _ = every_entry;
         let mut left = Left::default();
+        // No page is gone into twice: what the write spilled is in none of what it left, and a page it left is in one tree.
+        self.sets_out();
         for tree in write.trees.values().flatten() {
             if let Some(root) = &tree.root {
                 self.reached(root, tree.height, write.seq, &mut had, &mut left.live)?;
@@ -942,6 +946,12 @@ impl<F: File> Db<F> {
         let wide = layout.summary();
         let size = self.store.page_size();
         let limits = Limits::of(size);
+        // In order as they come from pages the kernel wrote. In a file it did not, the keys of a leaf cut in two may lie
+        // past the separator after it, or a page's fence past its second: a prefix is then not every separator's, and
+        // no search of such a branch is to be answered.
+        if !entries.is_sorted_by(|(one, _), (next, _)| one.as_ref() < next.as_ref()) {
+            return Err(Error::NotTheTree(Malformed::Reserved));
+        }
         let mut written = Vec::new();
         for (from, to, prefix) in branch_cuts(entries.len(), |at| entries[at].0.as_ref(), wide, size, last) {
             if self.plan.counting && !self.plan.whole {
@@ -964,7 +974,7 @@ impl<F: File> Db<F> {
                 let mut parts = Vec::with_capacity(to - from);
                 for (separator, child) in &entries[from..to] {
                     parts.push(self.key_part(separator.as_ref(), prefix, limits)?);
-                    count += child.count;
+                    count = count.wrapping_add(child.count);
                     hash = hash.wrapping_add(u128::from_le_bytes(child.hash));
                     summary = summary.with(Summary::read(layout, &child.summary));
                 }
@@ -1080,7 +1090,7 @@ impl<F: File> Db<F> {
         }
         let (mut count, mut hash, mut summary) = (0u64, 0u128, Summary::NONE);
         for (_, child) in below {
-            count += child.count;
+            count = count.wrapping_add(child.count);
             hash = hash.wrapping_add(u128::from_le_bytes(child.hash));
             summary = summary.with(Summary::read(layout, &child.summary));
         }
@@ -1601,6 +1611,7 @@ impl<F: File> Db<F> {
                     node => self.rows_noted(node.clone()),
                 };
             }
+            Self::meet_in_order(&both, entries[from].0.as_slice())?;
             let joined_last = last && from + 1 == entries.len();
             let fences = (entries[into].0.as_slice(), entries[from].0.as_slice());
             // Where what the first was made of met, if joins made it, and where the two meet: the pages read are given
@@ -1761,6 +1772,25 @@ impl<F: File> Db<F> {
             Node::Page(_) => return None,
         };
         Some(cuts.iter().skip(1).map(|&(from, _, _)| from).collect())
+    }
+
+    /// Hold two nodes side by side to meeting in order: every row of the first before every row of the second; or, of
+    /// two branches, every separator of the first before `separator`, which their parent has for the second, and that
+    /// before every other separator of the second. Each is in order within itself, as its pages were held to be as they
+    /// were loaded, and the two meet in order in every file the kernel writes.
+    pub(super) fn meet_in_order(both: &[Node; 2], separator: &[u8]) -> Result<(), Error> {
+        let in_order = match both {
+            [Node::Leaf(rows, _), Node::Leaf(more, _)] => match (rows.last(), more.first()) {
+                (Some((last, _)), Some((first, _))) => last < first,
+                _ => true,
+            },
+            [Node::Branch(one, _), Node::Branch(other, _)] => {
+                one.last().is_none_or(|(last, _)| last.as_slice() < separator)
+                    && other.get(1).is_none_or(|(second, _)| separator < second.as_slice())
+            }
+            _ => true,
+        };
+        if in_order { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) }
     }
 
     /// Whether two nodes side by side, joined and cut as the write cuts them, are cut where `met` says what they were

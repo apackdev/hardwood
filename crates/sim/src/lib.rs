@@ -189,6 +189,8 @@ pub struct Sim {
     keeps_crashes: bool,
     /// Whether what is asked is kept.
     keeps_log: bool,
+    /// How long the file may be: past it there is no room, as on a disk that is full.
+    most: u64,
     refusing: Refusing,
     /// Whether refusing by the seed is held off for now.
     held_off: bool,
@@ -219,6 +221,7 @@ impl Sim {
             syncing: Syncing::default(),
             keeps_crashes: false,
             keeps_log: true,
+            most: isize::MAX as u64 / 2,
             refusing,
             held_off: false,
             kept: RefCell::new(kept),
@@ -276,6 +279,12 @@ impl Sim {
     /// synced, a crash is then of what was written from here on, the rest taken as on the medium.
     pub fn keep_crashes(&mut self) {
         self.keeps_crashes = true;
+    }
+
+    /// Keep nothing from here of what a crash may leave, and let go of what was kept: no crash is to be asked of it.
+    pub fn keep_no_crashes(&mut self) {
+        self.keeps_crashes = false;
+        self.unsynced.values_mut().for_each(Vec::clear);
     }
 
     /// Begin the file's draws afresh from `seed`: the refusals a seed makes, and which sectors a sync that fails as
@@ -397,6 +406,12 @@ impl Sim {
     pub fn keep_no_log(&mut self) {
         self.keeps_log = false;
         self.kept.get_mut().log = Vec::new();
+    }
+
+    /// Have room for a file of `most` bytes and no more: a grow past that is refused as a full disk refuses it. Until
+    /// this is asked, it has room for what memory could hold.
+    pub fn has_room_for(&mut self, most: u64) {
+        self.most = most;
     }
 
     /// Forget what was asked so far. What is refused next does not change.
@@ -533,8 +548,7 @@ impl File for Sim {
 
     fn grow(&mut self, len: u64) -> Result<(), Fault> {
         let at_fault = (len < self.len()).then_some(Fault::Shrinks { len, file: self.len() });
-        // A length no memory could hold is a system with no room, as a disk too small is.
-        let fits = usize::try_from(len).ok().filter(|len| *len <= isize::MAX as usize / 2);
+        let fits = usize::try_from(len).ok().filter(|_| len <= self.most);
         let at_fault = at_fault.or(fits.is_none().then_some(Fault::Full));
         let may = self.may(Call::Grow, at_fault, Fault::Full);
         if let (Ok(()), Some(len)) = (may, fits) {

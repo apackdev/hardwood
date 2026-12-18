@@ -79,7 +79,7 @@ What is here:
   without it, every layout held to bytes written by hand, and the hashes held to their official vectors. Each was
   written by someone other than the code's author.
 - `crates/exemplars`: each thing elmdb and apack-state need, done on the door the way they would do it.
-- `fuzz/`: any bytes given to everything that reads a file.
+- `fuzz/`: any bytes given to everything that reads a file, and any files opened as a database.
 - `crates/models`: every protocol of the design as a model, checked in every state it can reach, for what must
   never happen and for what must come to pass.
 - `crates/probes`: what the design assumes of Linux, macOS and Windows, as tests run on each.

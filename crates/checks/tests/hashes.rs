@@ -181,3 +181,50 @@ fn blake3_gives_the_same_in_pieces_of_any_size() {
         assert_eq!(hasher.finish(), hash, "of {len} bytes, read at half and gone on with");
     }
 }
+
+/// The end of a value is held to the value's whole hash by what its head keeps and the bytes of the end alone. The head
+/// keeps the chaining value of each whole subtree of the chunks before the last, largest first, so a read that begins
+/// in one of them takes those before it as they are kept and hashes from where that one begins. For every length, and
+/// from every subtree: what comes out is the value's hash, and is not if a byte of the end is another, if a chaining
+/// value is, or if one is left out.
+// holds: format.an-end-is-held-by-the-head
+#[test]
+fn the_end_of_a_value_is_held_to_its_hash_by_what_the_head_keeps() {
+    use hardwood_format::hash::CHUNK;
+    let mut cut_short = 0;
+    for len in [1025, 2048, 2049, 3073, 7 * 1024 + 1, 31 * 1024 + 5, 64 * 1024, 100 * 1024 + 1, 777_777] {
+        let input = input(len);
+        let hash = Blake3::of(&input);
+        let mut whole = Blake3::new();
+        whole.update(&input);
+        let (chunks, stack) = whole.before_the_last_chunk();
+        let stack: Vec<[u8; 32]> = stack.collect();
+        let sizes: Vec<u64> = (0..64).rev().map(|bit| 1 << bit).filter(|size| chunks & size != 0).collect();
+        assert_eq!(sizes.len(), stack.len(), "one for each bit of {chunks}");
+        for kept in 0..=stack.len() {
+            let before: u64 = sizes[..kept].iter().sum();
+            let from = before as usize * CHUNK;
+            let end = |stack: &[[u8; 32]], bytes: &[u8]| {
+                let mut hasher = Blake3::resumed(before, stack)?;
+                hasher.update(bytes);
+                Some(hasher.finish_128())
+            };
+            assert_eq!(end(&stack[..kept], &input[from..]), Some(hash), "of {len} bytes, from byte {from}");
+            cut_short += usize::from(from > len / 2);
+            for at in [from, (from + len) / 2, len - 1] {
+                let mut other = input[from..].to_vec();
+                other[at - from] ^= 1;
+                assert_ne!(end(&stack[..kept], &other), Some(hash), "of {len} bytes, byte {at} another");
+            }
+            for which in 0..kept {
+                let mut other = stack[..kept].to_vec();
+                other[which][31] ^= 1;
+                assert_ne!(end(&other, &input[from..]), Some(hash), "of {len} bytes, chaining value {which} another");
+            }
+            if kept > 0 {
+                assert_eq!(end(&stack[..kept - 1], &input[from..]), None, "one of {kept} left out");
+            }
+        }
+    }
+    assert!(cut_short > 9, "most ends are held without reading half the value: {cut_short}");
+}

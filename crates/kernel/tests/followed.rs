@@ -252,7 +252,7 @@ fn one_that_read_the_chain_whole_and_writes_on_begins_it_again_where_the_writer_
 /// A page of a chain, and its checksum.
 fn page(stamp: Seq, before: Option<Before>, change: &Change<'_>) -> (Vec<u8>, u32) {
     let mut bytes = vec![0; PAGE as usize];
-    let checksum = space::write(&mut bytes, stamp, before, change);
+    let checksum = space::write(&mut bytes, stamp, before, change).expect("it is one a reader takes");
     (bytes, checksum)
 }
 

@@ -88,7 +88,7 @@ What exists today:
 | `crates/sim` | The simulated system: a file in memory that records what was asked of it and refuses calls from a seed. To come at stage 2: writes that are lost or torn, processes that die, a schedule and a clock | `std` | no |
 | `crates/probes` | What the design assumes of each system, as tests that run on it, and the helper processes they start; and the kernel on the real system killed with `SIGKILL` at each of its calls of the system, through a wrapper that counts them. Unix so far, as `sys` is | `std`, `libc`, `windows-sys`, and the kernel and `sys` on Unix | yes |
 | `crates/sys` | The real system on Linux, macOS and Windows: a database as a directory of files, the locks of whole files (of a byte past the data on Windows), the lock file's memory and reader slots mapped shared, wake, and the clock | `std`, `libc`, `windows-sys` | yes |
-| `fuzz/` | Any bytes as a file: the fuzz target, a workspace of its own built by `cargo fuzz` on nightly. What it runs is in `crates/checks`, where it is also run from seeds on every push | `std` | no |
+| `fuzz/` | Any bytes as a file, and any files as a database: the fuzz targets, a workspace of its own built by `cargo fuzz` on nightly. What it runs is in `crates/checks`, where it is also run from seeds on every push | `std` | no |
 | `xtask` | The ledger, the layer table, and the one command | `std` | no |
 
 What arrives, and when. This is the intent, and the table in `layers.rs` gains each row in the change that adds the

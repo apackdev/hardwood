@@ -37,6 +37,7 @@ impl<F: File> Db<F> {
     fn verified(&mut self, since: Seq, again: Seq) -> Result<(), Error> {
         let commit = self.commits[self.commits.len() - 1];
         let Some(catalog) = commit.catalog else { return Ok(()) };
+        self.sets_out();
         self.verify_under(&catalog.child, commit.height, since, again)?;
         for name in self.trees(At::Newest)? {
             if let Some(Tree { root: Some(Node::Page(root)), height, .. }) = self.committed(commit, &name)? {
@@ -52,6 +53,7 @@ impl<F: File> Db<F> {
         if child.stamp <= since {
             return Ok(());
         }
+        self.goes_into(1)?;
         let bytes = self.store.page(&mut self.kept, child.page, Some((child.checksum, child.stamp)))?;
         let (mut spills, mut children) = (Vec::new(), Vec::new());
         match (page::Header::read(&bytes)?.kind, level) {
@@ -62,7 +64,11 @@ impl<F: File> Db<F> {
                 }
             }
             (Kind::Branch, 2..) => {
-                for entry in Branch::open(&bytes)?.entries() {
+                let branch = Branch::open(&bytes)?;
+                if branch.is_empty() {
+                    return Err(Error::NotTheTree(Malformed::Reserved));
+                }
+                for entry in branch.entries() {
                     let entry = entry?;
                     spills.extend(entry.key.rest);
                     children.push(entry.child);
@@ -78,6 +84,8 @@ impl<F: File> Db<F> {
             own(&mut self.store)?.write(child.page, &bytes)?;
         }
         for spill in &spills {
+            // What lies elsewhere is of one cell, or of one entry, alone.
+            self.goes_into(spill.len.div_ceil(self.store.page_size() as u64))?;
             let bytes = self.spilled(spill)?;
             // It may be older than its leaf, which carries it on: nothing says which commit wrote it.
             if again != Seq::NONE {
