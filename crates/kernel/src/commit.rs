@@ -48,7 +48,6 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
-use core::ops::Bound;
 
 use hardwood_format::branch::Child;
 use hardwood_format::file::Database;
@@ -398,6 +397,9 @@ const GIVE_UP: u64 = 10 * LOOK;
 #[derive(Debug)]
 pub struct Lease {
     entry: usize,
+    /// The process and the turn under the writer lock that gave it this entry.
+    owner: u64,
+    turn: u64,
     first: PageNumber,
     pages: u64,
 }
@@ -439,9 +441,12 @@ impl Loading {
     }
 }
 
-/// What a database's files hold as of a commit ([`Hold::stat`]): how the data file's pages are used, how much journal
-/// is kept, and who reads. Every page given out is the file's own first page, or kept, free, leased or waiting, and
-/// one of those alone.
+/// How a database's pages are used, how much journal is kept, and who reads ([`Hold::stat`]). At [`Stat::seq`] each
+/// page given out is the file's own first page, kept, free, leased or waiting, and one of those alone.
+///
+/// The reader slots, the segment list and the data file's length are sampled separately after the writer lock is
+/// released. They can change between samples in the same session. The pages held by readers are computed from
+/// those slots and the pages waiting at [`Stat::seq`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub struct Stat {
@@ -449,8 +454,7 @@ pub struct Stat {
     pub seq: Seq,
     /// How many bytes a page is.
     pub page_size: u32,
-    /// How many bytes the data file is, as this process last knew it: as many pages as have been given out, and room
-    /// grown and not yet given out.
+    /// The length in bytes sampled from the data file, including room grown and not yet given out.
     pub file_bytes: u64,
     /// How many pages have been given out, the file's own first page among them.
     pub given_out: u64,
@@ -474,10 +478,10 @@ pub struct Stat {
     /// How many times a commit could not read a subtree it was taking apart, and left it for the next: in this
     /// process, since it opened.
     pub put_off: u64,
-    /// The bytes of the journal's segments up to its tail, their headers among them: each before the tail's, as long as
-    /// this process knows it to be, and the tail's up to the tail.
+    /// Bytes from the first segment listed to the tail this process followed, headers included. Each segment
+    /// before the tail's is counted at the length this process knows for it.
     pub journal_bytes: u64,
-    /// How many segments of the journal there are.
+    /// How many segments were listed.
     pub segments: u64,
     /// How many reads have a slot: starting, given a snapshot or holding one, and not marked expired.
     pub reads: u64,
@@ -489,13 +493,17 @@ pub struct Stat {
     pub oldest_kept: Option<Seq>,
 }
 
-/// What [`Hold::verify`] read.
+/// What [`Hold::verify`] or [`Unlocked::verify`] read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub struct Verified {
-    /// The commit whose pages it read.
+    /// The commit whose pages were read from the file. For a read-only open this is its checkpoint, or
+    /// [`Seq::NONE`] when the entire snapshot came from the journal.
     pub seq: Seq,
-    /// How many pages it read, those of values and of long keys among them.
+    /// The visible commit. This equals [`Verified::seq`] except when a read-only open replayed later commits
+    /// in memory and checked their content hashes on open.
+    pub visible: Seq,
+    /// Pages reached at [`Verified::seq`], including long keys, values and their heads, and the space chain.
     pub pages: u64,
 }
 
@@ -530,6 +538,9 @@ pub struct Hold<S: System> {
     /// How long a reader's snapshot is held from when it was taken, or a slot's from when a writer gave it, in the
     /// system's milliseconds; after that a writer of this process that looks marks it expired.
     lease: u64,
+    /// When this process last leased each entry. A token may outlive the commit that ended its lease,
+    /// and the very same pages may be leased to this process again in the very same entry.
+    lease_turns: Vec<u64>,
     /// How many blocks of reader slots this process has made.
     blocks: u32,
     /// What this process's writer has of its own blocks of reader slots, in order: as many as it has made, once it
@@ -647,6 +658,7 @@ impl<S: System> Hold<S> {
             tree,
             epoch,
             lease: LEASE,
+            lease_turns: Vec::new(),
             blocks: 0,
             own: Vec::new(),
             listed: None,
@@ -909,6 +921,7 @@ impl<S: System> Hold<S> {
             tree,
             epoch,
             lease: LEASE,
+            lease_turns: Vec::new(),
             blocks: 0,
             own: Vec::new(),
             listed: None,
@@ -999,6 +1012,7 @@ impl<S: System> Hold<S> {
             tree,
             epoch,
             lease: LEASE,
+            lease_turns: Vec::new(),
             blocks: 0,
             own: Vec::new(),
             listed: None,
@@ -1336,20 +1350,25 @@ impl<S: System> Hold<S> {
         }
     }
 
-    /// What the database's files hold as of the newest commit, which it catches up to first: how the data file's
-    /// pages are used, how much journal is kept, and who reads (`docs/design.md`, What ships with it). It catches up as
-    /// a write's beginning does, under the writer lock, mending what a writer that died in a write left; but it does
-    /// not look at the readers as a writer does: it reads their slots, and gives nothing to one starting and marks none
-    /// expired.
+    /// Account for the newest commit's pages and sample the files and readers ([`Stat`]). It catches up under
+    /// the writer lock, mending what a writer that died in a write left. Once the lock is released it reads the
+    /// slots without giving a snapshot to any reader starting or marking any expired.
     ///
     /// # Errors
     ///
-    /// As [`Hold::catch_up`]; and what the system refuses of listing the readers and the journal's segments.
+    /// As [`Hold::catch_up`], what the system refuses of listing the readers and the journal's segments, and
+    /// [`Error::Poisoned`] or [`Error::Expired`] if the session ends during the live samples.
     pub fn stat(&mut self) -> Result<Stat, Error> {
         let seq = self.locked(|hold| {
             hold.ready_to(false)?;
             Ok(hold.tree.seq(At::Newest)?)
         })?;
+        let sample = self.sample_stat(seq);
+        self.in_session()?;
+        sample
+    }
+
+    fn sample_stat(&mut self, seq: Seq) -> Result<Stat, Error> {
         let others = readers::list(&mut self.system)?;
         let counted = readers::count(others.iter().chain(self.own.iter().map(Rc::as_ref)), seq);
         let numbers = self.system.segments()?;
@@ -1399,7 +1418,7 @@ impl<S: System> Hold<S> {
         let words = self.locked(|hold| Ok(hold.lock.words(hold.lock.state().in_use)))?;
         let read = verify_commit(self.system.data()?, words.committed, words.catalog, words.space);
         reader.check()?;
-        Ok(Verified { seq: words.committed, pages: read? })
+        Ok(Verified { seq: words.committed, visible: words.committed, pages: read? })
     }
 
     /// The journal, as this process has it.
@@ -1439,32 +1458,59 @@ impl<S: System> Hold<S> {
     /// other process's alike. Nothing if the journal no longer holds every commit after `after`, its segments trimmed
     /// past them: a process that fell that far behind asks the stamps instead.
     ///
-    /// It reads the journal from the head of its newest run each time it is asked, and stops at the committed
+    /// At the published head no journal access is needed. Otherwise it reads from the head of
+    /// the newest run and stops at the committed
     /// number: a record past it is not published, and may yet be written over.
     ///
     /// # Errors
     ///
     /// [`Error::Poisoned`] and [`Error::Expired`], as a read is refused, and what reading the journal refuses.
     pub fn changes(&mut self, after: Seq) -> Result<Option<Vec<(Seq, tracked::Ranges)>>, Error> {
+        let mut changes = Vec::new();
+        let floor = self.change_window(Some(after), &mut changes)?;
+        Ok((after >= floor).then_some(changes))
+    }
+
+    /// The least number after which the journal holds every change, as [Hold::changes] judges it.
+    /// Stops at the first published commit without collecting operations or ranges.
+    ///
+    /// # Errors
+    ///
+    /// As [Hold::changes].
+    pub fn changes_floor(&mut self) -> Result<Seq, Error> {
+        self.change_window(None, &mut Vec::new())
+    }
+
+    fn change_window(&mut self, after: Option<Seq>, changes: &mut Vec<(Seq, tracked::Ranges)>) -> Result<Seq, Error> {
         let committed = self.lock.committed();
+        if after == Some(committed) {
+            // Even an empty answer must belong to the session that supplied the published head.
+            self.in_session()?;
+            return Ok(committed);
+        }
         let (database, size) = (self.journal.database(), self.journal.size());
         let mut journal = Journal::open(&mut self.system, database, size)?;
         let mut reading = journal.read();
         // A trim deletes whole segments, so the journal may begin inside a transaction whose first parts are gone:
         // the first commit read is whole only if the end of a transaction was read before it.
-        let (mut changes, mut parts, mut first, mut ended) = (Vec::new(), Vec::new(), None, false);
+        let (mut parts, mut first, mut ended) = (Vec::new(), None, false);
         while let Some((_, record)) = reading.next(&mut self.system)? {
-            let done: Vec<tree::Done> = record.ops().filter_map(|op| tree::Done::of(&op)).collect();
+            let done = || record.ops().filter_map(|op| tree::Done::of(&op));
             match record.kind {
-                Kind::Part => parts.extend(done),
+                Kind::Part => {
+                    if after.is_some() {
+                        parts.extend(done());
+                    }
+                }
                 Kind::Seal { .. } => {}
                 Kind::Commit { seq, .. } if seq <= committed => {
                     first.get_or_insert((seq, ended));
-                    parts.extend(done);
-                    let all = core::mem::take(&mut parts);
+                    let Some(after) = after else { break };
                     if seq > after {
-                        changes.push((seq, tracked::dirty(&all)));
+                        parts.extend(done());
+                        changes.push((seq, tracked::dirty(&parts)));
                     }
+                    parts.clear();
                 }
                 Kind::Commit { .. } => break,
                 _ => {
@@ -1477,14 +1523,15 @@ impl<S: System> Hold<S> {
         // after it: the next place of its epoch, or the database's first. Where that cannot be told, across the
         // end of an epoch or with the journal beginning inside the commit, it is answered as not there: the stamps
         // answer instead, which costs more and misses nothing.
-        let held = match first {
-            None => committed <= after,
-            Some((first, _)) if first <= after => true,
-            Some((first, whole)) => whole && (Some(first) == after.next() || first == Seq::new(1, 1)),
+        let floor = match first {
+            None => committed,
+            Some((seq, false)) => seq,
+            Some((seq, true)) if seq == Seq::new(1, 1) => Seq::NONE,
+            Some((seq, true)) => Seq::new(seq.epoch(), seq.place().saturating_sub(1)),
         };
         // As a read ends: what was read under a flag set, or a generation moved, is not given.
         self.in_session()?;
-        Ok(held.then_some(changes))
+        Ok(floor)
     }
 
     /// Sleep until a commit after `after` is published, by any process, and say the committed number then; or
@@ -1608,10 +1655,14 @@ impl<S: System> Hold<S> {
         let read = reader.read(|tree| Ok(tree.tracked().unwrap_or_default()))?;
         let since = reader.seq();
         drop(reader);
-        let changed = match self.changes(since)? {
-            Some(commits) => commits.iter().any(|(_, changed)| read.meets(changed)),
-            None => changed_by_stamps(&mut self.tree, &read, since)?,
-        };
+        // The writer is held and reader.read checked expiry. Preserve marks even when no validation
+        // work remains. A changed head still needs the exact journal or a conservative stamp check.
+        let changed = !read.is_empty()
+            && since != self.tree.seq(At::Newest)?
+            && match self.changes(since)? {
+                Some(commits) => commits.iter().any(|(_, changed)| read.meets(changed)),
+                None => self.tree.ranges_changed_since(At::Newest, &read, since)?,
+            };
         if changed {
             return Err(Error::Changed);
         }
@@ -2035,9 +2086,21 @@ impl<S: System> Hold<S> {
             let leased: Vec<Extent> = hold.lock.leases().map(|(_, _, extent)| extent).chain([extent]).collect();
             hold.tree.hold_out(&leased)?;
             hold.tree.store_mut().room_for(first + pages).map_err(tree::Error::from)?;
-            let entry = hold.lock.lease(hold.system.me(), extent).expect("an entry is free");
-            Ok(Lease { entry, first: page, pages })
+            Ok(hold.take_lease(page, pages))
         })
+    }
+
+    /// Under the writer lock, each entry is given out at most once per turn. Keep its turn locally, as
+    /// only the process that holds the lease can return it while it lives.
+    fn take_lease(&mut self, first: PageNumber, pages: u64) -> Lease {
+        let owner = self.system.me();
+        let turn = self.takes_took.expect("the writer lock is held");
+        let entry = self.lock.lease(owner, (first.get(), pages)).expect("an entry is free");
+        if self.lease_turns.is_empty() {
+            self.lease_turns.resize(LEASES, 0);
+        }
+        self.lease_turns[entry] = turn;
+        Lease { entry, owner, turn, first, pages }
     }
 
     /// Write bytes into a leased extent, from its page `skip` on, outside any lock. What is left of the last page is zero.
@@ -2203,13 +2266,31 @@ impl<S: System> Hold<S> {
         self.end_leases(core::slice::from_ref(&lease), false)
     }
 
+    /// Return the leases together under one writer lock, including any a commit has already ended.
+    /// On success the list is empty. On refusal it is unchanged and may be offered again.
+    ///
+    /// # Errors
+    ///
+    /// [`tree::Error::WriteOpen`] while a write is open, and what the system refuses.
+    pub fn try_end_leases(&mut self, leases: &mut Vec<Lease>) -> Result<(), Error> {
+        if !leases.is_empty() {
+            self.end_leases(leases, false)?;
+            leases.clear();
+        }
+        Ok(())
+    }
+
     /// End leases of this process's, and then, if `session`, say whether the session is the one it attached under: they
     /// are ended either way, since a recovery leaves the leases of a process that lives.
     fn end_leases(&mut self, leases: &[Lease], session: bool) -> Result<(), Error> {
         self.locked(|hold| {
             let me = hold.system.me();
             for lease in leases {
-                // Ended by its link already, its entry may be another's since.
+                // A later turn may have given this entry to this same process again. An attachment
+                // made again has its own process number, and takes no lease of the previous one's.
+                if lease.owner != me || hold.lease_turns.get(lease.entry) != Some(&lease.turn) {
+                    continue;
+                }
                 let still = hold.lock.leases().any(|(entry, whose, extent)| {
                     entry == lease.entry && whose == me && extent == (lease.first.get(), lease.pages)
                 });
@@ -2251,7 +2332,6 @@ impl<S: System> Hold<S> {
             hold.ready()?;
             hold.end_the_gone_s_leases()?;
             hold.hold_out()?;
-            let me = hold.system.me();
             let store = hold.tree.store_mut();
             let (end, mut file) = (store.end(), store.room());
             let mut free: Vec<Extent> = hold.tree.space().free().collect();
@@ -2275,9 +2355,8 @@ impl<S: System> Hold<S> {
             let mut leases = Vec::new();
             // Leased in the lock file, where other processes hold it out. This one gives nothing out until they end.
             for extent in free.into_iter().take(entries) {
-                let entry = hold.lock.lease(me, extent).expect("an entry is free");
                 let first = PageNumber::new(extent.0).expect("a free page is a page");
-                leases.push(Lease { entry, first, pages: extent.1 });
+                leases.push(hold.take_lease(first, extent.1));
             }
             Ok((cut, leases))
         })?;
@@ -3251,34 +3330,6 @@ impl<S: System> Drop for SyncLocked<'_, S> {
     }
 }
 
-/// Whether the stamps say a commit after `since` may have changed what `read` holds: each range of each tree it read,
-/// by the tree's pages, a tree not there by its name's entry; and each name it read whose tree's keys it did not, and
-/// each range of names, by the catalog's pages.
-fn changed_by_stamps<F: File>(tree: &mut Db<F>, read: &tracked::Ranges, since: Seq) -> Result<bool, Error> {
-    let trees: Vec<&[u8]> = read.of_trees().map(|(name, _)| name).collect();
-    for (name, ranges) in read.of_trees() {
-        for range in ranges {
-            if tree.changed_since(At::Newest, name, range, since)? {
-                return Ok(true);
-            }
-        }
-    }
-    for names in read.of_catalog() {
-        // A tree whose keys were read is answered by them: its root says when it was made, swapped or named again,
-        // and its name's entry, which every commit that changes it writes, would be changed by any key.
-        if let (Bound::Included(name), Bound::Included(end)) = names
-            && name == end
-            && trees.contains(&name.as_slice())
-        {
-            continue;
-        }
-        if tree.names_changed_since(At::Newest, names, since)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// A database opened without its lock file, which writes nothing (`docs/design.md`, Read-only media; the model is
 /// `models::read_only`). It asks the system for the data file, the journal's segments and each segment that is
 /// there, and of those it only reads: it makes nothing, takes no lock and no slot, and syncs nothing, so it opens a
@@ -3307,6 +3358,8 @@ pub struct Unlocked<S: System> {
     on: Seq,
     /// The newest commit it replayed, or its checkpoint's: the commit it reads.
     seq: Seq,
+    /// Whether that commit has any tree besides the epoch history.
+    user_trees: bool,
     /// What the record of the checkpoint it stands on says of its catalog's root and of its space.
     standing: (Option<(Child, u8)>, Option<Spill>),
     db: Db<S::File>,
@@ -3370,6 +3423,7 @@ impl<S: System> Unlocked<S> {
             }
             None => return Err(Error::NoCheckpoint),
         };
+        let mut user_trees = tree.has_user_trees()?;
         tree.begin_in_memory(on)?;
         let mut newest = on;
         // A transaction's parts, read before its commit record: its operations are theirs and then the commit's.
@@ -3395,9 +3449,11 @@ impl<S: System> Unlocked<S> {
             for done in before.iter().chain(&record.ops) {
                 tree.apply(&done.op())?;
             }
-            if tree.content(At::Writing)? != content {
+            let (hash, present) = tree.content_and_user_trees(At::Writing)?;
+            if hash != content {
                 return Err(Error::Replayed { seq });
             }
+            user_trees = present;
             newest = seq;
         }
         tree.end_replay()?;
@@ -3407,6 +3463,7 @@ impl<S: System> Unlocked<S> {
             segment,
             on,
             seq: newest,
+            user_trees,
             standing,
             db: tree,
             journal,
@@ -3426,6 +3483,12 @@ impl<S: System> Unlocked<S> {
     #[must_use]
     pub fn seq(&self) -> Seq {
         self.seq
+    }
+
+    /// Whether the commit read after replay has any tree besides the epoch history.
+    #[must_use]
+    pub fn has_user_trees(&self) -> bool {
+        self.user_trees
     }
 
     /// Read: `read` is given the tree, to read at [`At::Writing`], and what it answers is answered once the
@@ -3455,7 +3518,7 @@ impl<S: System> Unlocked<S> {
         let (catalog, space) = self.standing;
         let read = verify_commit(self.system.data()?, self.on, catalog, space);
         self.check()?;
-        Ok(Verified { seq: self.on, pages: read? })
+        Ok(Verified { seq: self.on, visible: self.seq, pages: read? })
     }
 
     /// How many bytes of the journal it has read, its open's reading among them.

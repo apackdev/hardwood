@@ -64,6 +64,49 @@ fn a_value_with_a_head_over_several_runs_written_again_leaves_the_file_as_it_was
     assert_eq!(db.get(At::Newest, b"t", b"v"), Ok(Some(value)));
 }
 
+/// A catalog of many small trees, with two names alike past a page, a long key, a large value and another
+/// over several runs. Verification follows roots directly and bounds each request for spilled bytes.
+#[test]
+fn verify_walks_the_catalog_once_and_reads_large_spills_in_pieces() {
+    use hardwood_kernel::system::File;
+    use hardwood_sim::Asked;
+
+    let mut db = made();
+    let mut name = vec![b'x'; 32 * PAGE + 1];
+    let key = bytes(1, 70 * PAGE + 37);
+    let mut value = bytes(2, 257 * PAGE);
+    value.extend_from_slice(b"unique-tail");
+    commit(&mut db, |db| {
+        for n in 0..400u32 {
+            db.put(&n.to_be_bytes(), b"k", b"v").expect("it is put");
+        }
+        db.put(&name, &key, &value).expect("it is put");
+        name.push(b'y');
+        db.put(&name, b"k", &bytes(4, value.len())).expect("it is put");
+    });
+    commit(&mut db, |db| assert_eq!(db.append(&name, b"k", &bytes(3, 37 * PAGE + 4)), Ok(true)));
+    assert!(db.root(At::Newest).expect("a commit").expect("a root").height > 1);
+    db.forget();
+    db.store_mut().file_mut().forget_log();
+    let searches = db.catalog_searches();
+    db.verify(Seq::NONE).expect("it verifies");
+    assert_eq!(db.catalog_searches(), searches);
+    let file = db.store().file();
+    let mut copied = 0;
+    for (asked, _) in file.log() {
+        if let Asked::CopyOut { len, .. } = asked {
+            assert!(len <= 64 * 1024, "asked for {len} bytes at once");
+            copied += len;
+        }
+    }
+    assert!(copied > 400 * PAGE + 2 * value.len() + key.len());
+
+    // The last piece of the original, unappended value is checked too.
+    let tail = file.bytes().chunks(PAGE).position(|page| page.starts_with(b"unique-tail")).expect("a tail");
+    db.store_mut().file_mut().write((tail * PAGE) as u64, b"!").expect("it is changed");
+    assert!(db.verify(Seq::NONE).is_err());
+}
+
 /// The first page of the file whose bytes begin with `len` of `byte`, if one does.
 fn page_of(file: &[u8], byte: u8, len: usize) -> Option<usize> {
     file.chunks(PAGE).position(|page| page[..len].iter().all(|b| *b == byte))

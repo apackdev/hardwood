@@ -20,6 +20,13 @@ whoever writes this up.
 
 ## What was found
 
+- **2026-12-18, the kernel's writer. An empty database can have a catalog.** Reviewing the open in elmdb#382
+  showed that a caller inferred emptiness from a change query. A simple check for a catalog root under the
+  writer would refuse an empty database opened again, since beginning the next epoch can make that root.
+  A unit that tracked all names was refused at that very step, so the check and its tracked ranges both
+  exclude the epoch history. A read-only open needs the answer after journal replay, which can have made
+  or dropped the last user tree since the checkpoint.
+
 - **2026-12-11, the kernel's writer. design.md said segments were made ahead of need, and they never were.** W22,
   from hardwood-performance's count (97 segments made in 480 flushes of a reply appended to): design.md had said
   since 60ad280 that segments are made ahead, so that their syncs are never on a commit's path, and no claim held
@@ -357,6 +364,14 @@ whoever writes this up.
 For the kernel's writer and the reviewer to fill from their own work: a defect a model found before the code
 was written, a survivor of a mutant run that showed a test checked nothing, a property no run could break. Each
 with what kind of check it was, and whether a test of the ordinary kind would have found it.
+
+- **2026-12-18, elmdb integration. Verifying a checkpoint filled the application's cache.** Elmdb's release
+  check opened a graph, read one row and changed it. From 5,000 to 10,000 entities it kept another 183,948
+  bytes, against 160,000 allowed. A heap profile attributed 106,912 bytes of that difference to whole pages
+  from the verification walk. The catalog is used again to find the trees. The pages below their roots
+  are read in a single pass, so the walk now shares its own small cache across all those trees. A first
+  application lookup may copy a page again. The checksums, stamp comparisons and spill checks stay in place.
+  `verifying_leaves_the_user_pages_for_the_reads_that_need_them` checks both the walk and the later read.
 
 - **2026-12-11, the kernel's writer. A panic in the mark left the writer lock held for good.** D2c's first build
   marked why the writer lock was held just after taking it, and made the guard that lets the lock go on an unwind
@@ -995,3 +1010,19 @@ with what kind of check it was, and whether a test of the ordinary kind would ha
   wrong all the same: master's test of a tree written over and over found the file grown by two thirds over four
   thousand commits, and the crafted history had asserted the wrong thing of it. The end is now taken only when
   nothing is free, and with that the one step in a thousand whose own pages took a fifth run is gone.
+
+## A tracked read across the journal boundary
+
+- Asking for the stamp of a page is itself a read. Updating a neighboring key changed the answer
+  while a normal point lookup stayed the same. Stamp queries now record that distinction. The same
+  snapshot operation checks captured dependencies for a watch and a unit after the journal is trimmed.
+  This lets a watch include native cursor pins without having to open the kernel's cursor tree.
+- Checking the published sequence used to list segments and walk the retained journal even when no
+  commit followed the read. The counted test now measures both listings and copies. The sorted-range
+  test counts comparisons for interleaved disjoint points, where every pair used to be visited.
+- A dropped value can still need a lease returned between two calls of a writing unit. A successful
+  borrow of the handle says nothing about who holds the writer. Return pending leases together when
+  the writer is released and distinguish later reuse of the same slot and pages.
+- A value with several runs has a head in addition to its payload pages. Verification now counts
+  that head, checks spilled data in bounded pieces and follows roots directly from the catalog.
+  A read-only report distinguishes the checkpoint walked from the snapshot visible after replay.

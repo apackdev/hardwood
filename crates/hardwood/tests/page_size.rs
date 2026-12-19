@@ -6,7 +6,7 @@
 use std::ops::Bound;
 use std::path::PathBuf;
 
-use hardwood::{Db, Error, Options};
+use hardwood::{Db, Error, Options, ReadCounts};
 
 fn fresh(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("hardwood-page-size-{name}-{}", std::process::id()));
@@ -42,6 +42,7 @@ fn a_database_made_with_larger_pages_reads_back_what_it_wrote_and_keeps_its_size
         }
         assert!(all(&db) == given, "{bytes}: as it was written");
         drop(db);
+        assert_eq!(hardwood::ReadOnly::open(&dir).expect("read only").page_size(), bytes);
         // Opened again with another size, or none, it is at the size it was made with.
         for asked in [Options::default(), Options::default().page_size(4096)] {
             let db = Db::open_with(&dir, asked).expect("it opens");
@@ -52,6 +53,38 @@ fn a_database_made_with_larger_pages_reads_back_what_it_wrote_and_keeps_its_size
         assert_eq!(data % u64::from(bytes), 0, "{bytes}: the file is of whole pages");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn a_snapshot_counts_whole_pages_at_the_file_size_and_spilled_bytes_as_copied() {
+    let dir = fresh("counts");
+    let db = Db::open_with(&dir, Options::default().page_size(8192)).expect("it is made");
+    let value = vec![7; 9001];
+    db.write(|tx| tx.put(b"t", b"k", &value)).expect("it is committed");
+    drop(db);
+    let db = Db::open(&dir).expect("it opens");
+    for pass in 0..2 {
+        db.read(|snap| {
+            assert_eq!(snap.read_counts(), ReadCounts::default());
+            assert_eq!(snap.get(b"t", b"k")?.as_ref(), Some(&value));
+            let first = snap.read_counts();
+            assert_eq!(first.pages_read, snap.pages_read());
+            assert_eq!(first.page_bytes, first.pages_read * 8192);
+            if pass == 0 {
+                assert!(first.pages_read > 0);
+                assert_eq!(first.partial_bytes, 0);
+            }
+            assert_eq!((first.overflow_reads, first.overflow_bytes), (1, 9001));
+            // A second get can reuse the tree pages. The value is copied again, at its actual length.
+            assert_eq!(snap.get(b"t", b"k")?.as_ref(), Some(&value));
+            let second = snap.read_counts().since(first);
+            assert_eq!((second.overflow_reads, second.overflow_bytes), (1, 9001));
+            Ok::<_, Error>(())
+        })
+        .expect("it is read");
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

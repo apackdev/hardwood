@@ -476,6 +476,14 @@ impl core::ops::Deref for Under {
 }
 
 impl Under {
+    /// What the catalog says of a tree's root, if it has one.
+    fn root(entry: &catalog::Entry<'_>) -> Option<Under> {
+        entry.root.map(|(page, checksum, stamp)| {
+            let (interval, count, hash) = (entry.swapped, entry.count, entry.hash);
+            Under::new(Child { page, checksum, stamp, interval, count, hash }, entry.summary)
+        })
+    }
+
     fn new(child: Child, summary: &[u8]) -> Under {
         let mut kept = [0; catalog::SUMMARY];
         kept[..summary.len().min(catalog::SUMMARY)].copy_from_slice(&summary[..summary.len().min(catalog::SUMMARY)]);
@@ -3118,6 +3126,26 @@ mod tests {
             delete_long(&mut db, &[], Some(&entries[1].0));
             assert!(fenced_down(&mut db) >= 5, "{depth}");
         }
+    }
+
+    #[test]
+    fn verifying_leaves_the_user_pages_for_the_reads_that_need_them() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        for n in 0..100u32 {
+            db.put(b"t", &n.to_be_bytes(), &[7; 250]).expect("it is put");
+        }
+        db.commit().expect("it commits");
+        let pages = tree_pages(&mut db);
+        assert!(pages.len() > 4);
+        db.forget();
+        let before = db.store().pages_read();
+        db.verify(Seq::NONE).expect("it verifies");
+        assert!(db.store().pages_read() - before > pages.len() as u64, "the tree and its catalog were read");
+        assert!(pages.iter().all(|page| !db.kept.has(*page)), "a walk leaves no user pages in the cache");
+        let key = 7u32.to_be_bytes();
+        assert!(db.get(At::Newest, b"t", &key).expect("it is read").is_some());
+        assert!(pages.iter().any(|page| db.kept.has(*page)), "the read keeps its own pages");
     }
 
     /// Every page of the newest commit's tree `t`, but those of keys and values in pages of their own.

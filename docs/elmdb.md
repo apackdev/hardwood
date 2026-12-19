@@ -78,6 +78,13 @@ Most of v2's storage-facing code exists to work around something LMDB's interfac
 
 ## elmdb on top
 
+When there is no elmdb metadata, an opener must distinguish an empty database from another application's
+database. `Snap::has_user_trees` answers that question for a committed snapshot. Under the writer, read the
+metadata again in case another opener initialized first. If it is still absent, initialize only when
+`Tx::started_with_user_trees` returns `Ok(false)`. Even an empty named tree or a feed cursor tree counts.
+The kernel's epoch history alone is safe because opening and taking the writer can create it on an otherwise
+empty database.
+
 Each elmdb layer gets smaller, and its hot path changes shape. This is a sketch made before v2 landed. v3's design, which opens once v2 has, replaces it layer by layer.
 
 | Layer | What it becomes | What changes algorithmically |
@@ -106,12 +113,12 @@ An earlier plan did put it there, behind v2's `KvStore`, in a stage of its own. 
 
 **What v3 is.** Everything in [elmdb on top](#elmdb-on-top), with one change of file format. It is designed after v2 lands, by asking how each layer is best re-made on the kernel as it then stands, and that design can ask the kernel to change. v2 hasn't shipped, so "v3" here means that redesign and that format, whatever number it ships under.
 
-**What v2 settles now so that v3 is seamless.** v3 should be a change callers don't see and a migration that needs no one. Three things in v2 decide that, and none of them touches v2's storage. They are recommendations to v2, not decisions it has made.
+**What v2 settles now so that v3 is seamless.** The original goal was an automatic migration without caller changes. Three things in v2 decide that, and none of them touches v2's storage. They are recommendations to v2, not decisions it has made.
 
 | v2 settles | Because in v3 |
 | --- | --- |
 | The public shape of a commit: a sequence number and something to wait on for durability, not only a mode chosen at open | `durable(seq)` replaces strict versus grouped. If v2's callers already hold a sequence number and wait on it, v3 changes what is behind the call and not the call |
-| A `dump` that is lossless and carries its version | v2's `dump` into v3's `load` is the migration. Whatever `dump` loses in v2 is lost for good in v3. The audit found the value codec lossy at the JS boundary |
+| A `dump` that is lossless and carries its version | An importer would need every value. Elmdb's v3 loader only accepts dump version 3. Version 2 needs conversion and cannot be loaded directly |
 | A format version at the level of the database | v3 has to recognise a v2 file and import it or refuse it, never misread it. The audit found v2 has none |
 
 What v2 does not do is grow a storage seam shaped for the kernel. `KvStore` stays what LMDB needs, and v3 deletes it.

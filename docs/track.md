@@ -4497,6 +4497,7 @@ landing. A new request gets a row here in the pull request that answers it.
 | Issue | What is asked | Where it is | Whose |
 | --- | --- | --- | --- |
 | #263 | An open of a directory mounted read-only | [D2](#d2-an-open-that-writes-nothing), the second way | The kernel's writer |
+| elmdb#382 | Decide whether a database without application metadata has any other trees | `use.initialize`, snapshot and writer checks in `crates/exemplars/tests/initialize.rs` | The kernel's writer |
 | #204 | What an open restored; a restore of many trees | [E1](#e1-what-is-left-of-204): closed, by the tests named on the issue and the reading of #319 | The kernel's writer |
 | #275 | Larger branch pages, before the format is fixed | [E2](#e2-what-a-larger-page-buys): decided by the owner, 2026-12-17: the page stays 4 KiB and the format as it is. Closed | The measurer read; the owner decided |
 | #274 | Reads that hand a closure the bytes | [E3](#e3-reads-by-closure), with R7 to R9: built | The read path's writer |

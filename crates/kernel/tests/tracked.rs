@@ -138,6 +138,32 @@ fn a_read_a_commit_changes_recorded_a_range_the_commit_says_it_changed() {
     assert!(changed > 1000 && kept > 1000, "{changed} reads a commit changed, {kept} it did not");
 }
 
+/// With no page kept, the presence check reads at most the catalog root, even when its only name spills.
+#[test]
+fn user_trees_are_answered_by_the_root_alone() {
+    use hardwood_kernel::tree::{CURSORS, EPOCHS};
+    use hardwood_sim::Call;
+
+    let long = vec![b'x'; 32 << 10];
+    for name in [EPOCHS, CURSORS, b"", b"epochs", &long] {
+        let mut db = Db::create(Sim::new(), 4096, WHICH).expect("it is made");
+        db.track();
+        assert_eq!(db.has_user_trees(), Ok(false));
+        let read = db.tracked().expect("the names checked");
+        db.begin().expect("it begins");
+        db.create_tree(name, Layout::default()).expect("a named tree with no rows");
+        assert_eq!(read.meets(&dirty(db.done().expect("the tree is made"))), name != EPOCHS);
+        db.commit().expect("it is committed");
+        db.forget();
+        let before = db.store().file().asked(Call::CopyOut).0;
+        assert_eq!(db.has_user_trees(), Ok(name != EPOCHS));
+        assert!(db.store().file().asked(Call::CopyOut).0 <= before + 1);
+        db.forget();
+        db.store_mut().file_mut().refuse_next(Call::CopyOut);
+        assert!(db.has_user_trees().is_err(), "a failed read cannot mean empty");
+    }
+}
+
 /// Another process's commits, read from the journal with what each changed, after a number it has seen: a tracked
 /// read it made before is met by the commit that changed what it read, and by no other. Once checkpoints have
 /// trimmed the journal past a number, the commits after it are not all there, and it is told so.

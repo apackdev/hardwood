@@ -134,7 +134,7 @@ that exists only to carry v2 across.
 | --- | --- | --- |
 | While v2 lands | Stages 0 to 2: measured, modelled, a tree, a commit protocol | v2 lands on LMDB, with LMDB's defects fixed on LMDB. Nothing in it changes for the kernel |
 | Once v2 has landed | Stages 3 to 5, the ones shaped most by what a consumer needs | v3's design opens: how each layer is re-made on the kernel's primitives. It reads the kernel as built so far and can ask it to change |
-| After stage 5's gate | Changes v3 asks for | v3 is built. One format change, and one migration: v2's `dump` into v3's `load` |
+| After stage 5's gate | Changes v3 asks for | v3 is built. Elmdb owns migration. Its v3 loader accepts dump version 3. A v2 dump (version 2) would need a separate conversion before loading |
 
 - **v2 never waits for the kernel and never depends on it.** If stage 5's gate is not met within the budget stage 0
   sets, elmdb stays on v2 over LMDB, which by then is a landed product, and libmdbx is the fallback to measure.
@@ -772,6 +772,17 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   costs is read.
 - **What v3 asks of the door.** elmdb's seam (spankyed/elmdb#308, `docs/v3/seam.md` at a1f0d697) uses only names the
   door has, and asks for more. Each is decided here and built where it says; none changes what is built so far.
+  - **A feed without a scan for every pruning decision.** `Db::changes_floor()` reports the earliest
+    position for which `Db::changes` can answer, reading only through the first committed record without
+    building changed ranges. A caller can retire an unretained prefix with one observation. A consumer
+    still checks its actual read for a later trim.
+  - **What reads copy.** `Snap::read_counts()` counts bytes in whole pages, parts, and overflow copies
+    separately. `Snap::pages_read()` retains its meaning of whole pages copied. The file's own page size
+    is available on a read-only attachment too.
+  - **Initialization without a catalog listing.** A change query may conservatively report a change. An opener
+    needs an exact answer before creating its first trees. `Snap::has_user_trees` and
+    `Tx::started_with_user_trees` check the committed catalog, excluding only epoch history, in constant time
+    (`use.initialize`). This requires no change to the file format.
   - **A read that becomes a write.** One tracked snapshot at S, held across many reads without the writer; at its
     first write the writer is taken at W, and the unit is refused if a commit in (S, W] changed a range it read,
     absent keys and scanned gaps among them: by the journal's ranges while it holds (S, W], and by stamps once it
@@ -1129,7 +1140,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     - **The page size of a database an open makes.** `Options::page_size(bytes)`, a power of two from 4 to 64 KiB
       as the format takes (`file::Header::new`), and `Error::PageSize` for another, before the directory is made. A
       database that is there is opened at its own size whatever the option says, as SQLite's `page_size` is, and
-      `Db::page_size()` says which: a refusal on a difference would have the caller remember what each database was
+      `Db::page_size()` or `ReadOnly::page_size()` says which: a refusal on a difference would have the caller remember what each database was
       made with, which its file says already. The default is 4 KiB, and stays so (2026-12-17, the owner, on
       track.md's E2, hardwood#275). Built (2026-12-09): `crates/hardwood/tests/page_size.rs`.
     - **Opens for tests: a feed cap and no sync.** An open takes options, and these are two: the journal kept for

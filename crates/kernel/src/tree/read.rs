@@ -1130,10 +1130,7 @@ impl<F: File> Db<F> {
             None => None,
             Some(bytes) => {
                 let entry = catalog::Entry::read(&bytes)?;
-                let root = entry.root.map(|(page, checksum, stamp)| {
-                    let (interval, count, hash) = (entry.swapped, entry.count, entry.hash);
-                    Node::Page(Under::new(Child { page, checksum, stamp, interval, count, hash }, entry.summary))
-                });
+                let root = Under::root(&entry).map(Node::Page);
                 let (height, created, swapped, layout) = (entry.height, entry.created, entry.swapped, entry.layout);
                 Some(Tree { root, height, created, swapped, layout })
             }
@@ -1195,6 +1192,36 @@ impl<F: File> Db<F> {
     /// [`Error::NoWrite`], [`Error::NoSuchHold`], and what reading a page can answer.
     pub fn made(&mut self, at: At, tree: &[u8]) -> Result<Option<Seq>, Error> {
         self.reading(at, tree, |_, tree| Ok(tree.map(|tree| tree.created)))
+    }
+
+    /// Whether the newest committed catalog has any name besides [`EPOCHS`], including [`CURSORS`]. The
+    /// catalog of a write in progress is the one it began from. A read-only open that replayed the journal
+    /// uses the names it saw during replay instead of asking this of its checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// What reading the catalog root can answer.
+    pub fn has_user_trees(&mut self) -> Result<bool, Error> {
+        self.record(|read| {
+            // Taking the writer can itself create EPOCHS after a reopen. That alone must not refuse an upgrade.
+            read.names((Bound::Unbounded, Bound::Excluded(EPOCHS.to_vec())));
+            read.names((Bound::Excluded(EPOCHS.to_vec()), Bound::Unbounded));
+        });
+        let Some(root) = self.root(At::Newest)? else { return Ok(false) };
+        // A root with one child gives way to it at commit. Only a leaf can have a single name. A reader's
+        // root has no count (follow_root_to_read), so use the leaf itself, already kept when a snapshot begins.
+        if root.height > 1 {
+            return Ok(true);
+        }
+        let child = root.child;
+        let bytes = self.store.page(&mut self.kept, child.page, Some((child.checksum, child.stamp)))?;
+        let leaf = Leaf::open(&bytes)?;
+        if leaf.len() > 1 {
+            return Ok(true);
+        }
+        // A name with a spill cannot be this short. Even a very long name costs no further page.
+        let key = leaf.key(0)?;
+        Ok(key.rest.is_some() || EPOCHS.strip_prefix(leaf.prefix()) != Some(key.here))
     }
 
     /// The names of the trees there are, in order.
@@ -1280,7 +1307,7 @@ impl<F: File> Db<F> {
         if keys.windows(2).any(|pair| pair[0].as_ref() > pair[1].as_ref()) {
             return Err(Error::OutOfOrder);
         }
-        self.record(|read| keys.iter().for_each(|key| read.key(tree, key.as_ref())));
+        self.record(|read| read.keys(tree, keys));
         self.reading(at, tree, |db, tree| {
             match tree.and_then(|tree| tree.root.as_ref().map(|root| (root, tree.height))) {
                 Some((root, height)) => db.many_in(root, height, keys, 0, each),
@@ -1745,6 +1772,19 @@ impl<F: File> Db<F> {
         self.delete(CURSORS, name).map(|_| ())
     }
 
+    fn cursor_seq(bytes: &[u8]) -> Result<Seq, Error> {
+        bytes.try_into().map(Seq::from_bytes).map_err(|_| Error::NotTheTree(Malformed::OverLimit))
+    }
+
+    /// A single native cursor. As with any get, even a miss records just the requested key and tree name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::get`].
+    pub fn cursor(&mut self, at: At, name: &[u8]) -> Result<Option<Seq>, Error> {
+        self.get_with(at, CURSORS, name, Self::cursor_seq)?.transpose()
+    }
+
     /// Every consumer's cursor as of a commit, by name.
     ///
     /// # Errors
@@ -1756,9 +1796,7 @@ impl<F: File> Db<F> {
             Err(Error::NoSuchTree) => return Ok(Vec::new()),
             rows => rows?,
         };
-        let seq =
-            |bytes: &[u8]| bytes.try_into().map(Seq::from_bytes).map_err(|_| Error::NotTheTree(Malformed::OverLimit));
-        rows.into_iter().map(|(name, value)| Ok((name, seq(&value)?))).collect()
+        rows.into_iter().map(|(name, value)| Ok((name, Self::cursor_seq(&value)?))).collect()
     }
 
     /// Have the newest commit be one another process made and published: its sequence number, its catalog's

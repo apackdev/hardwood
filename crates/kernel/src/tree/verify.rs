@@ -3,6 +3,82 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// The catalog and the trees it names share one walk. Its cache goes away with it.
+struct Walk {
+    since: Seq,
+    again: Seq,
+    kept: Kept,
+    piece: Bytes,
+    last_name: Option<Name>,
+}
+
+/// Maximum size of the byte buffer shared by the spill checks and catalog comparisons.
+const PIECE: usize = 64 * 1024;
+
+/// What the catalog keeps of a name or separator, prefix included. Keep only this much of the previous one
+/// to check the order, even across leaves.
+struct Name {
+    here: Bytes,
+    rest: Option<Spill>,
+}
+
+impl Name {
+    fn len(&self) -> u64 {
+        self.here.len() as u64 + self.rest.map_or(0, |rest| rest.len)
+    }
+
+    /// A piece of a long name. A key has at most one run and never a head.
+    fn read<F: File>(&self, store: &Store<F>, at: u64, into: &mut [u8]) -> Result<(), Error> {
+        let start = usize::try_from(at).unwrap_or(usize::MAX).min(self.here.len());
+        let take = (self.here.len() - start).min(into.len());
+        into[..take].copy_from_slice(&self.here[start..start + take]);
+        if take < into.len() {
+            let rest = self.rest.ok_or(Malformed::Reserved)?;
+            store.read_spilled(rest.page, at.saturating_sub(self.here.len() as u64), &mut into[take..])?;
+        }
+        Ok(())
+    }
+
+    fn precedes<F: File>(&self, next: &Name, store: &Store<F>, piece: &mut Bytes) -> Result<bool, Error> {
+        let here = self.here.len().min(next.here.len());
+        let order = self.here[..here].cmp(&next.here[..here]);
+        if order != Ordering::Equal {
+            return Ok(order.is_lt());
+        }
+        // Only a tie in the bytes held in the catalog can require looking again at a spill.
+        let both = self.len().min(next.len());
+        if both > here as u64 {
+            piece.resize(PIECE, 0);
+            let (left, right) = piece.split_at_mut(PIECE / 2);
+            for at in (here as u64..both).step_by(left.len()) {
+                let take = (both - at).min(left.len() as u64) as usize;
+                self.read(store, at, &mut left[..take])?;
+                next.read(store, at, &mut right[..take])?;
+                let order = left[..take].cmp(&right[..take]);
+                if order != Ordering::Equal {
+                    return Ok(order.is_lt());
+                }
+            }
+        }
+        Ok(self.len() < next.len())
+    }
+
+    fn check<F: File>(
+        last: &mut Option<Name>,
+        prefix: &[u8],
+        key: Part<'_>,
+        store: &Store<F>,
+        piece: &mut Bytes,
+    ) -> Result<(), Error> {
+        let next = Name { here: [prefix, key.here].concat(), rest: key.rest };
+        if let Some(before) = last {
+            rising(before.precedes(&next, store, piece)?)?;
+        }
+        *last = Some(next);
+        Ok(())
+    }
+}
+
 impl<F: File> Db<F> {
     /// Hold the newest commit's tree to what it says of itself, as a recovery holds a checkpoint's: every page
     /// stamped after `since`, the commit of the checkpoint before it, read against the checksum and the stamp its
@@ -35,35 +111,42 @@ impl<F: File> Db<F> {
     }
 
     fn verified(&mut self, since: Seq, again: Seq) -> Result<(), Error> {
+        self.sets_out();
         let commit = self.commits[self.commits.len() - 1];
         let Some(catalog) = commit.catalog else { return Ok(()) };
-        // The names are listed first: listing them sets the count out, and the catalog's walk counts what its names
-        // spill into, which nothing after it reads.
-        let names = self.trees(At::Newest)?;
-        self.sets_out();
-        self.verify_under(&catalog.child, commit.height, since, again)?;
-        for name in names {
-            if let Some(Tree { root: Some(Node::Page(root)), height, .. }) = self.committed(commit, &name)? {
-                self.verify_under(&root.child, height, since, again)?;
-            }
-        }
-        Ok(())
+        let mut walk = Walk { since, again, kept: Kept::new(1), piece: Vec::new(), last_name: None };
+        self.verify_under(&catalog.child, commit.height, true, &mut walk)
     }
 
     /// Every page under a child stamped after `since`, held to what its parent says, with what it spills; and those
     /// not stamped after `again` written again.
-    fn verify_under(&mut self, child: &Child, level: u8, since: Seq, again: Seq) -> Result<(), Error> {
-        if child.stamp <= since {
+    fn verify_under(&mut self, child: &Child, level: u8, catalog: bool, walk: &mut Walk) -> Result<(), Error> {
+        if child.stamp <= walk.since {
             return Ok(());
         }
         self.goes_into(1)?;
-        let bytes = self.store.page(&mut self.kept, child.page, Some((child.checksum, child.stamp)))?;
-        let (mut spills, mut children) = (Vec::new(), Vec::new());
+        let bytes = self.store.page(&mut walk.kept, child.page, Some((child.checksum, child.stamp)))?;
         match (page::Header::read(&bytes)?.kind, level) {
             (Kind::Leaf, 1) => {
-                for cell in Leaf::open(&bytes)?.cells() {
+                let leaf = Leaf::open(&bytes)?;
+                // A catalog entry fits in a cell at every page size.
+                if catalog && !leaf.every_value_here() {
+                    return Err(Error::NotTheTree(Malformed::Reserved));
+                }
+                for cell in leaf.cells() {
                     let cell = cell?;
-                    spills.extend(cell.key.rest.into_iter().chain(cell.value.rest));
+                    if let Some(rest) = cell.key.rest {
+                        self.verify_spill(&rest, walk)?;
+                    }
+                    if catalog {
+                        Name::check(&mut walk.last_name, leaf.prefix(), cell.key, &self.store, &mut walk.piece)?;
+                        let entry = catalog::Entry::read(cell.value.here)?;
+                        if let Some(root) = Under::root(&entry) {
+                            self.verify_under(&root.child, entry.height, false, walk)?;
+                        }
+                    } else if let Some(rest) = cell.value.rest {
+                        self.verify_spill(&rest, walk)?;
+                    }
                 }
             }
             (Kind::Branch, 2..) => {
@@ -71,10 +154,17 @@ impl<F: File> Db<F> {
                 if branch.is_empty() {
                     return Err(Error::NotTheTree(Malformed::Reserved));
                 }
-                for entry in branch.entries() {
+                let mut last = None;
+                for (nth, entry) in branch.entries().enumerate() {
                     let entry = entry?;
-                    spills.extend(entry.key.rest);
-                    children.push(entry.child);
+                    if let Some(rest) = entry.key.rest {
+                        self.verify_spill(&rest, walk)?;
+                    }
+                    // The first separator is a fence and is never compared by a search.
+                    if catalog && nth > 0 {
+                        Name::check(&mut last, branch.prefix(), entry.key, &self.store, &mut walk.piece)?;
+                    }
+                    self.verify_under(&entry.child, level - 1, catalog, walk)?;
                 }
             }
             (Kind::Leaf, _) | (Kind::Head | Kind::Space, 2..) => {
@@ -82,23 +172,39 @@ impl<F: File> Db<F> {
             }
             (Kind::Branch | Kind::Head | Kind::Space, _) => return Err(Error::NotTheTree(Malformed::NotA(Kind::Leaf))),
         }
-        let written = child.stamp <= again;
-        if written {
+        if child.stamp <= walk.again {
             own(&mut self.store)?.write(child.page, &bytes)?;
         }
-        for spill in &spills {
-            // What lies elsewhere is of one cell, or of one entry, alone.
-            self.goes_into(spill.len.div_ceil(self.store.page_size() as u64))?;
-            let bytes = self.spilled(spill)?;
-            // It may be older than its leaf, which carries it on: nothing says which commit wrote it.
-            if again != Seq::NONE {
-                self.write_spilled_again(spill, &bytes)?;
-            }
-        }
-        for child in &children {
-            self.verify_under(child, level - 1, since, again)?;
-        }
         Ok(())
+    }
+
+    /// The head, if any, occupies a page in addition to the runs. Only the last run can have a partial page.
+    fn verify_spill(&mut self, spill: &Spill, walk: &mut Walk) -> Result<(), Error> {
+        let size = self.store.page_size() as u64;
+        self.goes_into(spill.len.div_ceil(size) + u64::from(spill.head))?;
+        if walk.again != Seq::NONE {
+            // A spill can be older than its leaf. Write back the very bytes checked.
+            let bytes = self.spilled(spill)?;
+            return self.write_spilled_again(spill, &bytes);
+        }
+        // Hash every byte from the file, even when the head carries the state for resuming an append.
+        let (runs, _) = self.lying(spill)?;
+        let mut hash = Blake3::new();
+        let mut left = spill.len;
+        let piece = &mut walk.piece;
+        if piece.is_empty() {
+            piece.resize(PIECE, 0);
+        }
+        for run in runs {
+            let len = left.min(run.pages * size);
+            for at in (0..len).step_by(piece.len()) {
+                let take = (len - at).min(piece.len() as u64) as usize;
+                self.store.read_spilled(run.page, at, &mut piece[..take])?;
+                hash.update(&piece[..take]);
+            }
+            left -= len;
+        }
+        if left == 0 && hash.finish_128() == spill.hash { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) }
     }
 
     /// Write again a value that lies in pages of its own, as it was read: its bytes where they lie, and its head.

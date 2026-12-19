@@ -19,6 +19,7 @@ impl<F: File> Db<F> {
     ///
     /// As [`Db::trees`].
     pub fn changed_since(&mut self, at: At, tree: &[u8], range: &Range, since: Seq) -> Result<bool, Error> {
+        self.record(Ranges::observe_stamps);
         let asked = self.reading(at, tree, |db, tree| {
             // A tree made since has no page older than that, and the interval of a tree's root is when it was last
             // swapped or named again: what is asked of the root says both.
@@ -44,7 +45,10 @@ impl<F: File> Db<F> {
     ///
     /// As [`Db::trees`].
     pub fn names_changed_since(&mut self, at: At, names: &Range, since: Seq) -> Result<bool, Error> {
-        self.record(|read| read.names(names.clone()));
+        self.record(|read| {
+            read.observe_stamps();
+            read.names(names.clone());
+        });
         let commit = self.commit_at(at)?;
         if let Some(write) = self.written().filter(|_| at == At::Writing)
             && write.trees.keys().any(|name| names.contains(name))
@@ -57,6 +61,45 @@ impl<F: File> Db<F> {
         // The catalog's root's interval is the commit that last had it give way (`Db::build`), as a tree's root's is
         // its swapped: one that gave way since covers names its other entries covered, which its entries do not say.
         self.changed_under(&Node::Page(catalog), commit.height, names, since)
+    }
+
+    /// Test a tracked read against this snapshot, including kernel-owned trees and catalog-only
+    /// dependencies. Use the tree's own stamps for a name already checked through its keys.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::changed_since`].
+    pub fn ranges_changed_since(&mut self, at: At, read: &Ranges, since: Seq) -> Result<bool, Error> {
+        if read.is_empty() {
+            return Ok(false);
+        }
+        self.record(Ranges::observe_stamps);
+        let here = self.seq(at)?;
+        if here == since && at != At::Writing {
+            return Ok(false);
+        }
+        if read.observes_stamps() || here < since {
+            return Ok(true);
+        }
+        for (name, ranges) in read.of_trees() {
+            for range in ranges {
+                if self.changed_since(at, name, range, since)? {
+                    return Ok(true);
+                }
+            }
+        }
+        for names in read.of_catalog() {
+            if let (Bound::Included(name), Bound::Included(end)) = names
+                && name == end
+                && read.read_keys(name)
+            {
+                continue;
+            }
+            if self.names_changed_since(at, names, since)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn changed_under(&mut self, node: &Node, level: u8, range: &Range, since: Seq) -> Result<bool, Error> {

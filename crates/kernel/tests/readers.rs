@@ -216,6 +216,30 @@ fn a_verify_whose_session_ends_while_it_reads_is_expired() {
     assert!(said.iter().filter(|said| **said == 2).count() <= 2, "what it read, though its read expired: {said:?}");
 }
 
+/// End the session before each call in turn, including the samples taken after the writer lock is released.
+/// A stat spanning two generations must be retried.
+#[test]
+fn a_stat_whose_session_ends_during_sampling_is_refused() {
+    for at in 0.. {
+        let machine = Machine::new();
+        let mut hold = Hold::make(crate::between::process(&machine), PAGE, WHICH, LEAST, 1).expect("it is made");
+        let me = hold.system().me();
+        let other = Hold::open(machine.process(), WHICH, LEAST).expect("it joins");
+        let recover = move || {
+            let lock = other.lock_file();
+            lock.recovered(lock.poison());
+        };
+        let mut answer = None;
+        let ran = crate::between::between(me, at, recover, || answer = Some(hold.stat()));
+        let answer = answer.expect("it answered");
+        if !ran {
+            assert!(answer.is_ok(), "{answer:?}");
+            break;
+        }
+        assert_eq!(answer, Err(Error::Expired), "generation moved at call {at}");
+    }
+}
+
 /// A session poisoned, or a recovery run with the process attached (its generation moved): its readers are
 /// expired, and it neither starts a read nor writes, being expired itself.
 #[test]
