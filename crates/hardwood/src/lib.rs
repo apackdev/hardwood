@@ -237,7 +237,9 @@ impl From<commit::Error> for Error {
             // The data file says nothing, and its journal says there was something; a record was written whole and is not
             // one there is; a segment's header is not one, or not of this database, or not of the number it is named by;
             // a seal names a segment that is not the next; a data file whose header is written has no journal, which is
-            // made before it; or no checkpoint a recovery may start from is whole.
+            // made before it; no checkpoint a recovery may start from is whole; a commit done again comes to another
+            // content hash than its record says, as one begun from an older checkpoint than its session's does where the
+            // journal is cut short before that; or a record is of an epoch no kernel begins.
             found @ (commit::Error::Journal(
                 journal::Error::Used(_)
                 | journal::Error::Record { .. }
@@ -247,7 +249,9 @@ impl From<commit::Error> for Error {
                 | journal::Error::Seal { .. }
                 | journal::Error::NoJournal,
             )
-            | commit::Error::NoCheckpoint) => Error::Damaged(Refused(found)),
+            | commit::Error::NoCheckpoint
+            | commit::Error::Replayed { .. }
+            | commit::Error::EpochsSpent) => Error::Damaged(Refused(found)),
             commit::Error::System(fault) => faulted(fault),
             commit::Error::Unknown => Error::Unknown,
             commit::Error::NoLease => Error::NoLease,

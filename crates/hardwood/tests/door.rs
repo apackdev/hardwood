@@ -1516,3 +1516,58 @@ fn damage_is_answered_as_damaged_wherever_it_is_found() {
     assert!(matches!(read, Err(Error::Damaged(_))), "no journal, opened to read: {read:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The newest commit of a session that ended without a checkpoint, its record whole, which says another content hash than
+/// the one its operations come to: an open does it again, and refuses it as damage, as `docs/format.md` calls it. A
+/// byte changed in a record met so too: one that ends the journal before the checkpoint its session moved to has an
+/// open begin from an older one, whose pages may have been given out since.
+#[test]
+fn a_commit_done_again_to_another_hash_is_refused_as_damage() {
+    use hardwood_format::hash::crc32c;
+    use hardwood_format::journal;
+    let dir = fresh("replayed");
+    let copy = dir.with_extension("copy");
+    let _ = std::fs::remove_dir_all(&copy);
+    let db = Db::open(&dir).expect("it opens");
+    for n in 0..3u32 {
+        db.write(|tx| tx.put(b"t", &n.to_be_bytes(), b"v")).expect("it is committed");
+    }
+    // The files as a process killed now leaves them: its commits are in the journal, after the session's checkpoint.
+    std::fs::create_dir(&copy).expect("it is made");
+    for entry in std::fs::read_dir(&dir).expect("it is there") {
+        let entry = entry.expect("listed");
+        let name = entry.file_name();
+        if name.to_string_lossy() == "data" || name.to_string_lossy().starts_with("journal-") {
+            std::fs::copy(entry.path(), copy.join(name)).expect("it is copied");
+        }
+    }
+    drop(db);
+    let segment = std::fs::read_dir(&copy)
+        .expect("it is there")
+        .map(|entry| entry.expect("listed").path())
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("journal-")))
+        .max()
+        .expect("there is a segment");
+    let mut bytes = std::fs::read(&segment).expect("it is there");
+    let (mut at, mut newest) = (journal::Segment::BYTES, None);
+    while let Ok(record) = journal::Record::read(&bytes[at..]) {
+        newest = Some((at, record.bytes(), matches!(record.kind, journal::Kind::Commit { .. })));
+        at += record.bytes();
+    }
+    let (at, len, commit) = newest.expect("a record");
+    assert!(commit, "the newest record is a commit");
+    // Its content hash, bytes 48..64, said otherwise, and its checksum written again over the whole record.
+    bytes[at + 48] ^= 1;
+    bytes[at + 4..at + 8].fill(0);
+    let sum = crc32c(0, &bytes[at..at + len]);
+    bytes[at + 4..at + 8].copy_from_slice(&sum.to_le_bytes());
+    assert_eq!(journal::Record::read(&bytes[at..]).map(|record| record.bytes()), Ok(len), "it is whole");
+    std::fs::write(&segment, &bytes).expect("it is written");
+    let opened = Db::open(&copy).map(|_| ());
+    assert!(
+        matches!(&opened, Err(error @ Error::Damaged(_)) if format!("{error:?}").contains("Replayed")),
+        "{opened:?}"
+    );
+    let _ = std::fs::remove_dir_all(&copy);
+    let _ = std::fs::remove_dir_all(&dir);
+}

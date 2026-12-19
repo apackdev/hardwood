@@ -85,7 +85,9 @@ pub enum Error {
     Poisoned,
     /// The lock file is not laid out for this database.
     NotLaidOut,
-    /// A dead writer's record, replayed, does not come to the content hash it carries: a kernel's fault.
+    /// A record done again does not come to the content hash it carries: the journal is damaged, or cut short before
+    /// the checkpoint its session moved to, so that what is done again begins from an older one whose pages were
+    /// given out since; or a kernel's fault.
     Replayed {
         /// The commit it is of.
         seq: Seq,
