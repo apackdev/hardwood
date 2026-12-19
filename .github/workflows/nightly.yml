@@ -37,8 +37,9 @@ jobs:
         with:
           persist-credentials: false
       # One test at a time: each says in its mark what it takes, and the model runs take gigabytes each, more than
-      # a runner holds if several run at once.
-      - run: cargo test --workspace -- --ignored --test-threads=1
+      # a runner holds if several run at once. But for the two inside a host, which no runner has the programs of until
+      # they are put there: `hosts.yml` does, and runs both each night.
+      - run: cargo test --workspace -- --ignored --test-threads=1 --skip a_fault_in_node --skip a_fault_in_electron
       # Files drawn and opened are of a build without checks (`crates/checks/src/files.rs`).
       - run: cargo test --release -p hardwood-checks --test all -- --ignored files
 
@@ -130,6 +131,9 @@ jobs:
       - run: cargo "+$NIGHTLY" miri nextest run --no-fail-fast ${{ matrix.tests }}
 
   # The crates that may hold `unsafe` (`xtask/src/layers.rs`), their tests run under AddressSanitizer.
+  #
+  # But for the library that is let go of (`crates/probes/tests/unloaded.rs`): one built with the sanitizer does not load
+  # into a test program, which has none of its symbols to give it.
   sanitizers:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -141,6 +145,7 @@ jobs:
       - run: >
           cargo "+$NIGHTLY" test -Zbuild-std --target x86_64-unknown-linux-gnu
           -p hardwood-probes -p hardwood-measure
+          -- --skip the_library_the_fault_handler_is_in_is_never_unloaded
         env:
           RUSTFLAGS: -Zsanitizer=address
           RUSTDOCFLAGS: -Zsanitizer=address

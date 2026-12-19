@@ -321,6 +321,20 @@ const CLAIMS: &[Claim] = &[
         &[by(1, Os)],
     )
     .only_where("windows", None),
+    // The map's fault handler in a process that is not ours. Windows reads with `pread`, and has none.
+    claim(
+        "os.fault-handler-stays-loaded",
+        "A library that has put the map's fault handler in place is never unloaded, whoever lets go of it.",
+        &[by(5, Os)],
+    )
+    .only_where("unix", None),
+    claim(
+        "os.fault-in-a-host",
+        "In Node and in Electron, in its main process and in one it starts, a fault of the map's copy is an error and \
+         the process goes on, and any other fault does what it does there with no database open.",
+        &[by(5, Os)],
+    )
+    .only_where("unix", None),
     // The tree and the page store.
     claim(
         "tree.matches-reference",
