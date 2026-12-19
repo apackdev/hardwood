@@ -93,8 +93,7 @@ otherwise: a [head](#a-head), by the length and the hash of its value, which it 
 [space](#a-space-page) chain, by the hash of its bytes. Each comes to its own checksum as well.
 
 **Room left between** a page's slots and its cells or entries is written as zeros, and no reader looks at it. Nor does
-one look at what follows bytes that lie elsewhere in their last page, also written as zeros, or at a branch's
-[fence](#a-branch). Cells and entries lie against each other with nothing between them.
+one look at what follows bytes that lie elsewhere in their last page, also written as zeros. Cells and entries lie against each other with nothing between them.
 
 ### Limits
 
@@ -193,7 +192,8 @@ A child:
 An entry covers the keys from its separator up to, and not with, the next entry's; the last covers the rest of what the
 branch covers. A separator need not be a key of the tree, and is held to the same [limits](#limits) as a key. **The first separator is a fence:** it is what the branch's
 parent has as the separator for this branch, and is empty on the way down to the tree's least key. No search compares it,
-and no reader holds it to anything: a fence that is not its parent's separator is not damage.
+and no reader holds it to its parent's separator: a fence that is not that is no damage. A rest it has lies elsewhere as
+any separator's does, held to its hash where it is read, and its pages are the tree's.
 
 ### A head
 
@@ -357,7 +357,9 @@ The journal is segments, each a file that begins with a header of 44 bytes:
 | 40..44 | checksum of bytes 0..40 |
 
 Records follow from byte 44, each where the one before ends. A segment is made at its full length and filled in, so what
-is past its last record is zeros, or what is left of a record that was cut short.
+is past its last record is zeros, or what is left of a record that was cut short. That length is 1048668 bytes or more,
+room for the header, the longest record and a seal after it: the kernel makes them of 16 MiB, and the example's is of the
+least.
 
 ### A record
 
@@ -382,7 +384,7 @@ is past its last record is zeros, or what is left of a record that was cut short
 | 6 | vouch: says only what its header does | nothing |
 
 A record of kind 3 to 6 ends with what it has. A commit's epoch is the one in the record's header, and an epoch record stands
-on a commit of an older epoch. A record that breaks any of this is not one there is, though it comes to its checksum.
+on a commit of an older epoch, or on zero, as a first session's does. A record that breaks any of this is not one there is, though it comes to its checksum.
 
 ### Held before
 
@@ -443,10 +445,11 @@ What each does, where the name alone does not say:
   its layout. Its two names are two: a tree swapped with itself is left as it is, and no record says it.
 - **8** puts a row in [`\0epochs`](#the-kernels-own-trees), and makes that tree if it is not there. The key is the epoch, and
   the value the place and then the epoch of this commit: the same numbers as here, the other way round in their bytes.
-- **9** names a value longer than 1024 bytes. Its hash is taken as it is said, and is held to the bytes when the value is read.
+- **9** names a value longer than 1024 bytes. Its hash is taken as it is said, and is held to the bytes when the value is
+  read: doing the operation does not read them.
 - **11** has a catalog entry with a root, and with bytes 18..26 and 50..58 zero, the commit itself being both. Each
-  extent is the first page (6) and how many pages (8). The extents are every page the tree has, its keys and values that
-  lie elsewhere among them, and every page of each is the tree's: the root among them, whose stamp is an older commit.
+  extent is the first page (6) and how many pages (8). The extents are every page the tree has, the rests of its keys,
+  values and separators that lie elsewhere among them, a fence's too, and every page of each is the tree's: the root among them, whose stamp is an older commit.
 - **12** changes nothing. It says that what the transaction wrote changes how something is stored and not what it means.
 
 A record whose operation asks for a tree that is not there, or makes one that is, is damaged.
@@ -501,7 +504,8 @@ before the newest. Take the first whose pages are as they are said to be. Of the
 and of each tree stamped after what is held before it, from the root, and the hash of everything that lies elsewhere and
 is named by those: a page stamped no later than that is not read, nor anything under it. Of an older one, it is every page from the root, and everything elsewhere. A page that comes to
 its checksum and its stamp and breaks any rule of this document is not as it is said to be, as one that does not come to
-them: try the next. If none will do, or there is none:
+them: try the next. Two things are not held here, as no reader of rows needs them: a head's chaining values, and that a
+page's stamp is no later than the commit. If none will do, or there is none:
 
 - begin from a database with no trees, if what is held before the newest is zero and the run begins at segment 0;
 - otherwise the database can't be opened.
@@ -513,6 +517,12 @@ is not, the database is damaged.
 
 Parts with no commit after them are a transaction that was never made. What there is after the last commit is the
 newest state.
+
+**What is read is what rows lie in.** Past what step 5 reads to choose where to begin, a page and bytes that lie
+elsewhere are held to what names them when a row that lies in them is read, and not before. What no row of the newest
+state lies in is not read, and is no damage: a value under the checkpoint that a later commit replaced, or one that
+operation 9 named and a later commit replaced. A reader of every row that meets damage in what a row lies in refuses
+that read, as the kernel refuses the read and not the open.
 
 **Operations 9 and 11 name pages in the data file**, written and synced before the record was. Every other operation has
 in it all it needs.
