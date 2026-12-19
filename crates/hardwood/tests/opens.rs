@@ -127,6 +127,33 @@ fn a_cursor_further_behind_than_the_cap_unless_one_is_given_is_answered_as_no_lo
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Attaching again follows the directory this handle opened, even if its original path now names another one.
+#[cfg(unix)]
+#[test]
+fn reattaching_keeps_the_directory_of_the_first_open() {
+    use hardwood_kernel::lockfile::LockFile;
+    use hardwood_kernel::system::System;
+    let dir = fresh("redirected");
+    let (original, other, alias) = (dir.join("original"), dir.join("other"), dir.join("alias"));
+    std::fs::create_dir_all(&original).expect("it is made");
+    std::fs::create_dir_all(&other).expect("it is made");
+    std::os::unix::fs::symlink(&original, &alias).expect("the link is made");
+    let db = Db::open(&alias).expect("it opens");
+    let (_, commit) = db.write(|tx| tx.put(b"t", b"k", b"original")).expect("it commits");
+    db.wait_durable(commit.seq).expect("it syncs");
+    std::fs::remove_file(&alias).expect("the link is removed");
+    std::os::unix::fs::symlink(&other, &alias).expect("the link names the other directory");
+    let mut outside = hardwood_sys::Directory::open(&original).expect("the original opens");
+    LockFile::new(outside.shared(LockFile::<hardwood_sys::Words>::WORDS).expect("its memory")).poison();
+    std::thread::spawn(move || Db::open(&original).expect("another thread recovers it").committed())
+        .join()
+        .expect("the thread ends");
+    assert_eq!(db.read(|snap| snap.get(b"t", b"k")).expect("it attaches again").0, Some(b"original".to_vec()));
+    assert!(!other.join("data").exists());
+    drop((db, outside));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A feed cap given by a second open of a database this thread has open is the one it keeps once its process
 /// attaches again: opened with none, opened again with a cap of one segment, its process expired by a recovery
 /// another made, its cursor's journal is not kept past the cap however much is written after.

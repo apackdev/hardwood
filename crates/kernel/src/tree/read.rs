@@ -1130,10 +1130,7 @@ impl<F: File> Db<F> {
             None => None,
             Some(bytes) => {
                 let entry = catalog::Entry::read(&bytes)?;
-                let root = entry.root.map(|(page, checksum, stamp)| {
-                    let (interval, count, hash) = (entry.swapped, entry.count, entry.hash);
-                    Node::Page(Under::new(Child { page, checksum, stamp, interval, count, hash }, entry.summary))
-                });
+                let root = Under::root(&entry).map(Node::Page);
                 let (height, created, swapped, layout) = (entry.height, entry.created, entry.swapped, entry.layout);
                 Some(Tree { root, height, created, swapped, layout })
             }
@@ -1310,7 +1307,7 @@ impl<F: File> Db<F> {
         if keys.windows(2).any(|pair| pair[0].as_ref() > pair[1].as_ref()) {
             return Err(Error::OutOfOrder);
         }
-        self.record(|read| keys.iter().for_each(|key| read.key(tree, key.as_ref())));
+        self.record(|read| read.keys(tree, keys));
         self.reading(at, tree, |db, tree| {
             match tree.and_then(|tree| tree.root.as_ref().map(|root| (root, tree.height))) {
                 Some((root, height)) => db.many_in(root, height, keys, 0, each),
@@ -1775,6 +1772,19 @@ impl<F: File> Db<F> {
         self.delete(CURSORS, name).map(|_| ())
     }
 
+    fn cursor_seq(bytes: &[u8]) -> Result<Seq, Error> {
+        bytes.try_into().map(Seq::from_bytes).map_err(|_| Error::NotTheTree(Malformed::OverLimit))
+    }
+
+    /// A single native cursor. As with any get, even a miss records just the requested key and tree name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::get`].
+    pub fn cursor(&mut self, at: At, name: &[u8]) -> Result<Option<Seq>, Error> {
+        self.get_with(at, CURSORS, name, Self::cursor_seq)?.transpose()
+    }
+
     /// Every consumer's cursor as of a commit, by name.
     ///
     /// # Errors
@@ -1786,9 +1796,7 @@ impl<F: File> Db<F> {
             Err(Error::NoSuchTree) => return Ok(Vec::new()),
             rows => rows?,
         };
-        let seq =
-            |bytes: &[u8]| bytes.try_into().map(Seq::from_bytes).map_err(|_| Error::NotTheTree(Malformed::OverLimit));
-        rows.into_iter().map(|(name, value)| Ok((name, seq(&value)?))).collect()
+        rows.into_iter().map(|(name, value)| Ok((name, Self::cursor_seq(&value)?))).collect()
     }
 
     /// Have the newest commit be one another process made and published: its sequence number, its catalog's

@@ -1393,7 +1393,7 @@ fn stat_and_verify_say_what_the_files_hold() {
     let (inside, _) = db.read_kept(|_| db.stat()).expect("it reads");
     assert_eq!((inside.reads, inside.kept_reads, inside.oldest_kept), (1, 1, Some(stat.seq)), "{inside:?}");
     let verified = db.verify().expect("it verifies");
-    assert_eq!(verified.seq, stat.seq);
+    assert_eq!((verified.seq, verified.visible), (stat.seq, stat.seq));
     if stat.dropped == 0 {
         assert_eq!(verified.pages, stat.kept, "{stat:?}");
     }
@@ -1407,6 +1407,66 @@ fn stat_and_verify_say_what_the_files_hold() {
     unit.abort().expect("it is given up");
     adds_up(&db.stat().expect("it is said"));
     drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every value appended to has a head in addition to its data pages. Appending again can replace the head
+/// and the partially filled last page, without keeping either old page.
+#[test]
+fn verify_counts_one_head_per_appended_value() {
+    for page in [4096, 65_536] {
+        let dir = fresh(&format!("verify-heads-{page}"));
+        let db = Db::open_with(&dir, hardwood::Options::default().page_size(page)).expect("it opens");
+        let check = || {
+            let stat = db.stat().expect("it is counted");
+            assert_eq!(stat.dropped, 0);
+            let verified = db.verify().expect("it verifies");
+            assert_eq!((verified.seq, verified.pages), (stat.seq, stat.kept), "{page}: {stat:?}");
+        };
+        let value = vec![3; 3 * page as usize];
+        db.write(|tx| {
+            for n in 0..8u8 {
+                tx.put(b"t", &[n], &value)?;
+            }
+            Ok::<_, Error>(())
+        })
+        .expect("they are put");
+        check();
+        db.write(|tx| tx.append(b"t", &[0], b"more")).expect("one grows");
+        check();
+        for more in [&value[..page as usize + 1], b"end"] {
+            db.write(|tx| {
+                for n in 0..8u8 {
+                    tx.append(b"t", &[n], more)?;
+                }
+                Ok::<_, Error>(())
+            })
+            .expect("all grow");
+            check();
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn read_only_verify_distinguishes_the_checkpoint_from_replay() {
+    let dir = fresh("verify-replay");
+    let mut checkpoint = (Seq::NONE, 0);
+    for value in *b"ab" {
+        let db = Db::open(&dir).expect("it opens");
+        let (_, commit) = db.write(|tx| tx.put(b"t", b"k", &[value])).expect("it commits");
+        let reader = hardwood::ReadOnly::open(&dir).expect("it replays");
+        let (read, seq) = reader.read(|snap| snap.get(b"t", b"k")).expect("it reads");
+        assert_eq!((read, seq), (Some(vec![value]), commit.seq));
+        let verified = reader.verify().expect("the checkpoint verifies");
+        assert_eq!(verified.visible, seq);
+        assert_eq!((verified.seq, verified.pages), checkpoint);
+        let latest = db.verify().expect("the newest commit verifies");
+        checkpoint = (latest.seq, latest.pages);
+        assert!(checkpoint.1 > 0);
+        // Closing the writer takes the checkpoint the next open will stand on.
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

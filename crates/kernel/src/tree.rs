@@ -476,6 +476,14 @@ impl core::ops::Deref for Under {
 }
 
 impl Under {
+    /// What the catalog says of a tree's root, if it has one.
+    fn root(entry: &catalog::Entry<'_>) -> Option<Under> {
+        entry.root.map(|(page, checksum, stamp)| {
+            let (interval, count, hash) = (entry.swapped, entry.count, entry.hash);
+            Under::new(Child { page, checksum, stamp, interval, count, hash }, entry.summary)
+        })
+    }
+
     fn new(child: Child, summary: &[u8]) -> Under {
         let mut kept = [0; catalog::SUMMARY];
         kept[..summary.len().min(catalog::SUMMARY)].copy_from_slice(&summary[..summary.len().min(catalog::SUMMARY)]);

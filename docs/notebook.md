@@ -1010,3 +1010,19 @@ with what kind of check it was, and whether a test of the ordinary kind would ha
   wrong all the same: master's test of a tree written over and over found the file grown by two thirds over four
   thousand commits, and the crafted history had asserted the wrong thing of it. The end is now taken only when
   nothing is free, and with that the one step in a thousand whose own pages took a fifth run is gone.
+
+## A tracked read across the journal boundary
+
+- Asking for the stamp of a page is itself a read. Updating a neighboring key changed the answer
+  while a normal point lookup stayed the same. Stamp queries now record that distinction. The same
+  snapshot operation checks captured dependencies for a watch and a unit after the journal is trimmed.
+  This lets a watch include native cursor pins without having to open the kernel's cursor tree.
+- Checking the published sequence used to list segments and walk the retained journal even when no
+  commit followed the read. The counted test now measures both listings and copies. The sorted-range
+  test counts comparisons for interleaved disjoint points, where every pair used to be visited.
+- A dropped value can still need a lease returned between two calls of a writing unit. A successful
+  borrow of the handle says nothing about who holds the writer. Return pending leases together when
+  the writer is released and distinguish later reuse of the same slot and pages.
+- A value with several runs has a head in addition to its payload pages. Verification now counts
+  that head, checks spilled data in bounded pieces and follows roots directly from the catalog.
+  A read-only report distinguishes the checkpoint walked from the snapshot visible after replay.

@@ -112,8 +112,7 @@ pub enum Error {
     /// A unit's first write found that a commit since its snapshot changed what it read ([`Db::begin`]). The unit is
     /// given up, and the caller begins again.
     Changed,
-    /// A write would begin while a unit of this database holds the writer: it would wait on a lock its own thread
-    /// holds. Nothing of the call is done.
+    /// A call needs the writer while a unit of this database holds it on the same thread. Nothing of the call is done.
     WriteOpen,
     /// The database was made with [`Options::test_no_sync`] and is opened without it, or the other way: whether a
     /// database syncs is chosen when it is made. Nothing of it was read but its data file's header, and nothing
@@ -920,14 +919,24 @@ impl<'r> Snap<'r> {
         Ok(self.tree.names_changed_since(self.at, names, since)?)
     }
 
+    /// Whether a read captured by [`Db::read_tracked`] at `since` may have changed. Use this when
+    /// [`Db::changes`] returns `None`. The snapshot checks all dependencies, including native cursors.
+    /// A false answer is valid through this snapshot's [`Snap::seq`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Snap::changed_since`].
+    pub fn ranges_changed_since(&mut self, read: &Ranges, since: Seq) -> Result<bool, Error> {
+        Ok(self.tree.ranges_changed_since(self.at, read, since)?)
+    }
+
     /// The feed consumer `name`'s cursor: the last commit it processed, if it has one.
     ///
     /// # Errors
     ///
     /// What the tree refuses.
     pub fn cursor(&mut self, name: &[u8]) -> Result<Option<Seq>, Error> {
-        let cursors = self.tree.cursors(self.at)?;
-        Ok(cursors.into_iter().find(|(held, _)| held == name).map(|(_, seq)| seq))
+        Ok(self.tree.cursor(self.at, name)?)
     }
 
     /// The row of `tree` with `n` before it: the row at an offset.
@@ -1091,8 +1100,7 @@ impl Unit<'_> {
         match core::mem::replace(&mut self.is, Is::Ended) {
             Is::Reading { reader, .. } => Ok(Commit { seq: reader.seq() }),
             Is::Writing => {
-                let committed = self.db.inner.hold.borrow_mut().commit();
-                let seq = committed?;
+                let seq = self.db.inner.finish_write(Hold::commit)?;
                 self.db.committed_by_this_thread();
                 Ok(Commit { seq })
             }
@@ -1108,7 +1116,7 @@ impl Unit<'_> {
     /// failed. It is given up all the same.
     pub fn abort(mut self) -> Result<(), Error> {
         match core::mem::replace(&mut self.is, Is::Ended) {
-            Is::Writing => Ok(self.db.inner.hold.borrow_mut().give_up()?),
+            Is::Writing => self.db.inner.finish_write(Hold::give_up),
             _ => Ok(()),
         }
     }
@@ -1150,11 +1158,18 @@ impl Drop for Unit<'_> {
             } else {
                 let _ = hold.give_up();
             }
+            self.db.inner.end_let_go(&mut hold);
         }
     }
 }
 
-/// A database, as this thread has it open.
+/// A database, as this thread has it open. All opens of the same directory on this thread share the writer.
+///
+/// Inside a write callback, including a [`Unit::read`] callback once the unit writes, use the supplied
+/// [`Tx`] or [`Snap`] for database operations. [`Db::page_size`], [`Db::restored`] and [`Db::checkpoint_failed`]
+/// are available there. [`Db::stat`], [`Db::verify`] and [`Db::stage`] return [`Error::WriteOpen`] there and between
+/// calls while the unit holds the writer. Other calls on the same database that borrow the kernel can panic
+/// inside the callback. Staged values and loads can be dropped at any time.
 #[derive(Clone)]
 pub struct Db {
     inner: Rc<Inner>,
@@ -1177,30 +1192,40 @@ struct Inner {
     wrote: Cell<bool>,
     /// What the last checkpoint a write took was refused with, if it was.
     checkpoint_failed: RefCell<Option<Error>>,
-    /// Leases of values let go while the database was in use, inside a write: ended as the next value is staged. A
-    /// database let go gives up what it leased with its own lock, and the next to lease ends it.
+    /// Leases of values and loads let go, kept until the kernel accepts their return.
     let_go: RefCell<Vec<Lease>>,
     /// The commit its open came back to, if the recovery found a write cut short.
     restored: Option<Seq>,
 }
 
 impl Inner {
-    /// End a lease of a value let go: now if the database is free, and if not, as the next value is staged. One a
-    /// commit ended by linking it is ended already, and nothing is done.
-    fn let_go(&self, lease: Lease) {
-        match self.hold.try_borrow_mut() {
-            Ok(mut hold) => {
-                let _ = hold.end_lease(lease);
-            }
-            Err(_) => self.let_go.borrow_mut().push(lease),
+    /// The kernel is borrowed during a write callback and the writer is still held between callbacks.
+    fn outside_write(&self) -> Result<RefMut<'_, Hold<Directory>>, Error> {
+        self.hold.try_borrow_mut().ok().filter(|hold| !hold.writing()).ok_or(Error::WriteOpen)
+    }
+
+    /// A drop can run during a callback or between calls, even for a link a savepoint may still undo.
+    fn let_go(&self, leases: impl IntoIterator<Item = Lease>) {
+        self.let_go.borrow_mut().extend(leases);
+        if let Ok(mut hold) = self.outside_write() {
+            self.end_let_go(&mut hold);
         }
     }
 
-    /// End the leases let go while the database was in use.
+    /// A failed return leaves the list intact for the next attempt. It cannot change the result of a write.
     fn end_let_go(&self, hold: &mut Hold<Directory>) {
-        for lease in self.let_go.take() {
-            let _ = hold.end_lease(lease);
-        }
+        let _ = hold.try_end_leases(&mut self.let_go.borrow_mut());
+    }
+
+    /// The writer has been let go even if the commit or abort was refused.
+    fn finish_write<T>(
+        &self,
+        finish: impl FnOnce(&mut Hold<Directory>) -> Result<T, commit::Error>,
+    ) -> Result<T, Error> {
+        let mut hold = self.hold.borrow_mut();
+        let result = finish(&mut hold);
+        self.end_let_go(&mut hold);
+        result.map_err(Error::from)
     }
 }
 
@@ -1210,6 +1235,8 @@ impl Drop for Inner {
     /// short ([`Db::restored`]); never waiting for a writer, which closes cleanly in its turn. A thread that is
     /// unwinding does none of it, and leaves what a close that was not clean leaves.
     fn drop(&mut self) {
+        // The last handle of this thread is gone. The table itself may already be gone at thread exit.
+        let _ = OPEN.try_with(|open| open.borrow_mut().remove(&self.dir));
         if !std::thread::panicking() {
             self.hold.get_mut().close(self.wrote.get());
         }
@@ -1343,7 +1370,11 @@ impl ReadOnly {
         self.unlocked.borrow().seq()
     }
 
-    /// Read every page of the commit it reads, as [`Db::verify`] does, and write nothing.
+    /// Read every page the checkpoint reaches, and write nothing. [`Verified::seq`] and [`Verified::pages`]
+    /// describe that checkpoint. With no checkpoint they are [`Seq::NONE`] and zero.
+    ///
+    /// [`Verified::visible`] is [`ReadOnly::seq`], including any later commits replayed in memory. Each replayed
+    /// commit was checked against its content hash when this handle opened.
     ///
     /// # Errors
     ///
@@ -1448,10 +1479,10 @@ impl Db {
             }
             return Ok(Db { inner });
         }
-        let mut hold = attach(dir, options)?;
+        let mut hold = attach(&key, options)?;
         let page_size = hold.tree().store().page_size() as u32;
         let inner = Rc::new(Inner {
-            dir: dir.to_path_buf(),
+            dir: key.clone(),
             page_size,
             options: Cell::new(options),
             restored: hold.restored(),
@@ -1522,9 +1553,10 @@ impl Db {
     /// as expired, and begun again.
     ///
     /// What else takes the writer waits for it, in every thread and process, and on the unit's own thread is refused
-    /// with [`Error::WriteOpen`]: a value staged or let go ([`Db::stage`]), so a value is staged before the unit's
-    /// first write or after it ends. A sync ([`Db::wait_durable`]) does not take it from a unit: on the unit's own
-    /// thread it makes the commit before the unit's write durable, under the lock the unit holds, and elsewhere it
+    /// with [`Error::WriteOpen`]. Stage a value before the unit's first write or after it ends. A value or load
+    /// dropped while it writes gives its leases back once the unit ends. A sync ([`Db::wait_durable`]) does not
+    /// take the writer from a unit. On the unit's own thread it makes the commit before the unit's write durable,
+    /// under the lock the unit holds, and elsewhere it
     /// syncs without the lock where its process vouches for every record it syncs, as LMDB's writer holds off writers
     /// alone. A process that cannot vouch waits for the unit, since appending again is the writer's: one that joined
     /// as a commit may have been appended, until it has had the writer once. Whether a number of an earlier epoch is
@@ -1635,7 +1667,9 @@ impl Db {
     /// Read one snapshot as [`Db::read`] does, and answer also with every range the read touched
     /// (`docs/design.md`, Tracked reads): a watch is those ranges and the commit read. It is stale once a commit
     /// after that one says it changed a range that meets one of them ([`Db::changes`]), or, for a watch that fell
-    /// behind the journal, once the stamps say so ([`Snap::changed_since`]).
+    /// behind the journal, once the stamps say so ([`Snap::ranges_changed_since`]). A read that
+    /// asks a stamp query itself is conservatively invalidated on any change, since even a
+    /// neighboring key can affect the answer.
     ///
     /// # Errors
     ///
@@ -1712,9 +1746,9 @@ impl Db {
         Err(Error::Poisoned)
     }
 
-    /// What the database's files hold as of the newest commit: how the data file's pages are used, how much journal is
-    /// kept, and who reads ([`Stat`]). It writes nothing and marks no read expired; it catches up to the newest commit
-    /// under the writer lock, as a write's beginning does.
+    /// Account for the newest commit's pages and sample the files and readers ([`Stat`]). It catches up under the
+    /// writer lock, then samples reader slots, the journal segment list and the data file's length separately.
+    /// It retries if the session changes between samples and marks no read expired.
     ///
     /// # Errors
     ///
@@ -1722,7 +1756,7 @@ impl Db {
     /// recovering and attaching again.
     pub fn stat(&self) -> Result<Stat, Error> {
         for _ in 0..AGAIN {
-            let asked = self.inner.hold.borrow_mut().stat();
+            let asked = self.inner.outside_write()?.stat();
             match asked {
                 Ok(stat) => return Ok(stat),
                 Err(refused) => self.mend(&refused)?,
@@ -1739,11 +1773,12 @@ impl Db {
     ///
     /// # Errors
     ///
+    /// [`Error::WriteOpen`] while a unit of this database holds the writer, including inside a write callback.
     /// [`Error::Damaged`] for the first page or value that is not what names it, its text saying which; and what the
     /// kernel refused, after recovering and attaching again.
     pub fn verify(&self) -> Result<Verified, Error> {
         for _ in 0..AGAIN {
-            let read = self.inner.hold.borrow_mut().verify();
+            let read = self.inner.outside_write()?.verify();
             match read {
                 Ok(verified) => return Ok(verified),
                 Err(refused) => self.mend(&refused)?,
@@ -1851,6 +1886,13 @@ impl Db {
         self.inner.hold.try_borrow_mut().expect("a value is staged outside a write")
     }
 
+    /// Retry a refused return before asking for space. A load can need a new extent at any row or on sealing.
+    fn leasing(&self) -> Result<RefMut<'_, Hold<Directory>>, Error> {
+        let mut hold = self.inner.outside_write()?;
+        hold.try_end_leases(&mut self.inner.let_go.borrow_mut())?;
+        Ok(hold)
+    }
+
     /// Stage a value of `len` bytes, to be given a piece at a time ([`Staged::fill`]), sealed and linked by a write
     /// ([`Tx::link`]): how a value written as it arrives, or too large to hold in memory, is put. One longer than a
     /// cell is written straight to pages leased to this process, outside the writer lock, and its commit writes
@@ -1858,23 +1900,16 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// [`Error::NoLease`] if every lease is taken, and what the kernel refused, after
-    /// recovering and attaching again.
-    ///
-    /// # Panics
-    ///
-    /// Inside a write.
+    /// [`Error::WriteOpen`] while a unit of this database holds the writer, [`Error::NoLease`] if every lease is
+    /// taken, and what the kernel refused, after recovering and attaching again.
     pub fn stage(&self, len: u64) -> Result<Staged, Error> {
-        let size = self.staging().tree().store().page_size();
+        let size = self.inner.outside_write()?.tree().store().page_size();
         let mut staged = Staged { db: self.clone(), len, written: 0, size, lease: None, held: Vec::new() };
         if len <= in_a_cell(size) {
             return Ok(staged);
         }
         for _ in 0..AGAIN {
-            let mut hold = self.staging();
-            self.inner.end_let_go(&mut hold);
-            let leased = hold.lease(len.div_ceil(size as u64));
-            drop(hold);
+            let leased = self.leasing()?.lease(len.div_ceil(size as u64));
             match leased {
                 Ok(lease) => {
                     staged.lease = Some(lease);
@@ -1948,16 +1983,12 @@ impl Loading {
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfOrder`] for a key that is not past the last one given; what the kernel
-    /// refuses as it leases more pages, [`Error::NoLease`] among it, and what the system refuses. Nothing of
-    /// the row is then taken, and it may be given again.
-    ///
-    /// # Panics
-    ///
-    /// Inside a write.
+    /// [`Error::WriteOpen`] while a unit of this database holds the writer, [`Error::OutOfOrder`] for a key that
+    /// is not past the last one given, and what the kernel refuses as it leases more pages, [`Error::NoLease`]
+    /// among it. Nothing of the row is then taken, and it may be given again.
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), Error> {
         let loading = self.loading.as_mut().expect("it is loading until it is sealed");
-        self.db.staging().load(loading, key, value).map_err(Error::from)
+        self.db.leasing()?.load(loading, key, value).map_err(Error::from)
     }
 
     /// Write its branches, sync it all and read it back: the tree, ready to be planted. Refused, it is let go with its
@@ -1967,14 +1998,10 @@ impl Loading {
     ///
     /// What [`Loading::put`] refuses as the last leaf and the branches are written; [`Error::Poisoned`] if the sync
     /// fails, as any of the data file does; and what reading it back refuses.
-    ///
-    /// # Panics
-    ///
-    /// Inside a write.
     pub fn seal(mut self) -> Result<Loaded, Error> {
         let loading = self.loading.as_mut().expect("it is loading until it is sealed");
         // Refused, it is let go with its leases, as a load dropped is.
-        let planted = self.db.staging().loaded(loading).map_err(Error::from)?;
+        let planted = self.db.leasing()?.loaded(loading).map_err(Error::from)?;
         let leases = self.loading.take().expect("it was loading").into_leases();
         Ok(Loaded { db: Some(self.db.clone()), leases, planted })
     }
@@ -1984,7 +2011,7 @@ impl Drop for Loading {
     /// Its pages are given back.
     fn drop(&mut self) {
         if let Some(loading) = self.loading.take() {
-            loading.into_leases().into_iter().for_each(|lease| self.db.inner.let_go(lease));
+            self.db.inner.let_go(loading.into_leases());
         }
     }
 }
@@ -2055,7 +2082,7 @@ impl Drop for Loaded {
     /// Its pages are given back, if no commit planted them.
     fn drop(&mut self) {
         if let Some(db) = &self.db {
-            self.leases.drain(..).for_each(|lease| db.inner.let_go(lease));
+            db.inner.let_go(self.leases.drain(..));
         }
     }
 }
@@ -2163,7 +2190,7 @@ impl Drop for Staged {
     /// Its pages are given back.
     fn drop(&mut self) {
         if let Some(lease) = self.lease.take() {
-            self.db.inner.let_go(lease);
+            self.db.inner.let_go([lease]);
         }
     }
 }
@@ -2198,7 +2225,7 @@ impl Drop for Sealed {
     /// Its pages are given back, if no commit linked them.
     fn drop(&mut self) {
         if let Some(lease) = self.lease.take() {
-            self.db.inner.let_go(lease);
+            self.db.inner.let_go([lease]);
         }
     }
 }
@@ -2221,6 +2248,49 @@ fn milliseconds_left(until: Option<Instant>, now: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_table_forgets_a_directory_with_its_last_handle() {
+        let base = std::env::temp_dir().join(format!("hardwood-open-table-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for n in 0..8 {
+            let db = Db::open(base.join(n.to_string())).expect("it opens");
+            let key = db.inner.dir.clone();
+            let again = Db::open(&key).expect("it opens again");
+            drop(db);
+            assert!(OPEN.with(|open| open.borrow().contains_key(&key)));
+            drop(again);
+            assert!(!OPEN.with(|open| open.borrow().contains_key(&key)));
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn retrying_a_return_cannot_end_a_later_lease_of_the_same_extent() {
+        let dir = std::env::temp_dir().join(format!("hardwood-retry-lease-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir).expect("it opens");
+        {
+            let mut hold = db.inner.hold.borrow_mut();
+            let mut pending = vec![hold.lease(2).expect("it is leased")];
+            let original = hold.lock_file().leases().next().expect("the leased extent");
+            hold.begin().expect("it takes the writer");
+            assert_eq!(hold.try_end_leases(&mut pending), Err(commit::Error::Tree(tree::Error::WriteOpen)));
+            assert_eq!(pending.len(), 1);
+            // Model a lease already ended under the writer before the caller retries its return.
+            hold.lock_file().end_lease(original.0);
+            hold.give_up().expect("it gives up the writer");
+            let next = hold.lease(2).expect("it is leased again");
+            assert_eq!(hold.lock_file().leases().next(), Some(original), "same slot, process and pages");
+            hold.try_end_leases(&mut pending).expect("the retry succeeds");
+            assert!(pending.is_empty());
+            assert_eq!(hold.lock_file().leases().next(), Some(original), "the later lease is still there");
+            hold.end_lease(next).expect("it ends");
+            assert_eq!(hold.lock_file().leases().count(), 0);
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// What is left of a wait is rounded up to the millisecond and given one more, never none while anything is left,
     /// and none once the time has gone by.

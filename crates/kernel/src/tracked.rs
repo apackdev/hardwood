@@ -33,6 +33,8 @@ pub struct Ranges {
     trees: BTreeMap<Bytes, Vec<Range>>,
     catalog: Vec<Range>,
     maintains: bool,
+    // A stamp can cover more than the keys asked for, including a sibling on the same catalog page.
+    stamps: bool,
 }
 
 /// Every key there is.
@@ -74,7 +76,7 @@ fn reaches(end: &Bound<Bytes>, start: &Bound<Bytes>) -> bool {
 }
 
 /// Whether a range holds any key at all.
-fn holds_any((start, end): &Range) -> bool {
+fn holds_any(start: &Bound<Bytes>, end: &Bound<Bytes>) -> bool {
     match (start, end) {
         (Bound::Unbounded, _) | (_, Bound::Unbounded) => true,
         (Bound::Included(a), Bound::Included(b)) => a <= b,
@@ -87,35 +89,89 @@ fn holds_any((start, end): &Range) -> bool {
     }
 }
 
-/// Whether two ranges share a key.
-fn meet(one: &Range, other: &Range) -> bool {
-    let start = if lower(&one.0, &other.0) == Ordering::Greater { &one.0 } else { &other.0 };
-    let end = if upper(&one.1, &other.1) == Ordering::Less { &one.1 } else { &other.1 };
-    holds_any(&(start.clone(), end.clone()))
+/// Which range is wholly before the other, or equal here if they share a key. Both already hold keys.
+fn compare(one: &Range, other: &Range) -> Ordering {
+    if !holds_any(&other.0, &one.1) {
+        Ordering::Less
+    } else if !holds_any(&one.0, &other.1) {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
 }
 
-/// Put `range` into `ranges`, kept in order of where each begins and merged with every one it meets or touches.
-fn add(ranges: &mut Vec<Range>, range: Range) {
-    if !holds_any(&range) {
-        return;
-    }
-    let (mut start, mut end) = range;
-    let mut kept = Vec::with_capacity(ranges.len() + 1);
-    for (held_start, held_end) in ranges.drain(..) {
-        if reaches(&held_end, &start) && reaches(&end, &held_start) {
-            if lower(&held_start, &start) == Ordering::Less {
-                start = held_start;
-            }
-            if upper(&held_end, &end) == Ordering::Greater {
-                end = held_end;
-            }
-        } else {
-            kept.push((held_start, held_end));
+/// A range wholly before the other's first cannot meet any later one either.
+fn sweep(mut ones: &[Range], mut others: &[Range], mut compare: impl FnMut(&Range, &Range) -> Ordering) -> bool {
+    while let (Some(one), Some(other)) = (ones.first(), others.first()) {
+        match compare(one, other) {
+            Ordering::Less => ones = &ones[1..],
+            Ordering::Greater => others = &others[1..],
+            Ordering::Equal => return true,
         }
     }
-    let at = kept.iter().position(|(held, _)| lower(held, &start) == Ordering::Greater).unwrap_or(kept.len());
-    kept.insert(at, (start, end));
-    *ranges = kept;
+    false
+}
+
+/// Put the next range in order after those kept. Only their last can reach it.
+fn append(ranges: &mut Vec<Range>, (start, end): Range) {
+    if let Some((_, last)) = ranges.last_mut()
+        && reaches(last, &start)
+    {
+        if upper(last, &end).is_lt() {
+            *last = end;
+        }
+    } else {
+        ranges.push((start, end));
+    }
+}
+
+/// Put a nonempty range into `ranges`, in order and merged with every one it meets or touches.
+fn add(ranges: &mut Vec<Range>, (start, mut end): Range) {
+    if ranges.last().is_none_or(|(last, _)| lower(last, &start).is_le()) {
+        append(ranges, (start, end));
+        return;
+    }
+    // Out of order. The ends are in order too, so find the first that could reach it.
+    let at = ranges.partition_point(|(_, held)| !reaches(held, &start));
+    if !reaches(&end, &ranges[at].0) {
+        ranges.insert(at, (start, end));
+        return;
+    }
+    if lower(&start, &ranges[at].0).is_lt() {
+        ranges[at].0 = start;
+    }
+    if upper(&end, &ranges[at].1).is_le() {
+        return;
+    }
+    let after = at + 1;
+    let count = ranges[after..].iter().take_while(|(held, _)| reaches(&end, held)).count();
+    for (_, held) in ranges.drain(after..after + count) {
+        if upper(&end, &held).is_lt() {
+            end = held;
+        }
+    }
+    ranges[at].1 = end;
+}
+
+/// Merge a batch in order. Keep the prefix already in place and visit the rest of each list once.
+fn merge(ranges: &mut Vec<Range>, mut batch: impl Iterator<Item = Range>) {
+    let Some(first) = batch.next() else { return };
+    let at = if ranges.last().is_none_or(|(last, _)| lower(last, &first.0).is_le()) {
+        ranges.len()
+    } else {
+        ranges.partition_point(|(start, _)| lower(start, &first.0).is_le())
+    };
+    let mut tail = ranges.split_off(at).into_iter().peekable();
+    append(ranges, first);
+    for range in batch {
+        while let Some(held) = tail.next_if(|(start, _)| lower(start, &range.0).is_le()) {
+            append(ranges, held);
+        }
+        append(ranges, range);
+    }
+    for held in tail {
+        append(ranges, held);
+    }
 }
 
 impl Ranges {
@@ -128,12 +184,12 @@ impl Ranges {
     /// Whether it holds no range.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.trees.is_empty() && self.catalog.is_empty()
+        !self.stamps && self.trees.is_empty() && self.catalog.is_empty()
     }
 
     /// A range of the keys of `tree`.
     pub fn range(&mut self, tree: &[u8], range: Range) {
-        if holds_any(&range) {
+        if holds_any(&range.0, &range.1) {
             add(self.trees.entry(tree.to_vec()).or_default(), range);
         }
     }
@@ -143,6 +199,18 @@ impl Ranges {
         self.range(tree, (Bound::Included(key.to_vec()), Bound::Included(key.to_vec())));
     }
 
+    /// Keys in order, as checked by [`crate::tree::Db::get_many_with`]. A key given twice is still one point.
+    pub(crate) fn keys<K: AsRef<[u8]>>(&mut self, tree: &[u8], keys: &[K]) {
+        if keys.is_empty() {
+            return;
+        }
+        let points = keys.iter().map(|key| {
+            let key = key.as_ref();
+            (Bound::Included(key.to_vec()), Bound::Included(key.to_vec()))
+        });
+        merge(self.trees.entry(tree.to_vec()).or_default(), points);
+    }
+
     /// Every key of `tree`.
     pub fn tree(&mut self, tree: &[u8]) {
         self.range(tree, ALL);
@@ -150,7 +218,9 @@ impl Ranges {
 
     /// A range of the names in the catalog.
     pub fn names(&mut self, range: Range) {
-        add(&mut self.catalog, range);
+        if holds_any(&range.0, &range.1) {
+            add(&mut self.catalog, range);
+        }
     }
 
     /// One name in the catalog.
@@ -164,17 +234,33 @@ impl Ranges {
         // Ranges together maintain only if every one of them did: a watch of what an exact index answers may pass
         // them over only then.
         self.maintains &= other.maintains;
+        self.stamps |= other.stamps;
         for (tree, ranges) in &other.trees {
-            ranges.iter().for_each(|range| self.range(tree, range.clone()));
+            merge(self.trees.entry(tree.clone()).or_default(), ranges.iter().cloned());
         }
-        other.catalog.iter().for_each(|range| self.names(range.clone()));
+        merge(&mut self.catalog, other.catalog.iter().cloned());
     }
 
-    /// Whether any range of this shares a key, or a name, with any of `other`'s.
+    pub(crate) fn observe_stamps(&mut self) {
+        self.stamps = true;
+    }
+
+    pub(crate) fn observes_stamps(&self) -> bool {
+        self.stamps
+    }
+
+    pub(crate) fn read_keys(&self, name: &[u8]) -> bool {
+        self.trees.contains_key(name)
+    }
+
+    /// Whether the ranges share a key or a name. A stamp query can change when a different key shares
+    /// its page, so a read that asked one meets any nonempty change.
     #[must_use]
     pub fn meets(&self, other: &Ranges) -> bool {
-        let any = |ones: &[Range], others: &[Range]| ones.iter().any(|one| others.iter().any(|o| meet(one, o)));
-        any(&self.catalog, &other.catalog)
+        let any = |ones: &[Range], others: &[Range]| sweep(ones, others, compare);
+        (self.stamps && !other.is_empty())
+            || (other.stamps && !self.is_empty())
+            || any(&self.catalog, &other.catalog)
             || self.trees.iter().any(|(tree, ranges)| other.trees.get(tree).is_some_and(|others| any(ranges, others)))
     }
 
@@ -245,6 +331,96 @@ mod tests {
 
     fn included(start: &[u8], end: &[u8]) -> Range {
         (Bound::Included(start.to_vec()), Bound::Included(end.to_vec()))
+    }
+
+    /// Intersect each pair directly, before either list is put in order or merged.
+    fn all_pairs(ones: &[Range], others: &[Range]) -> bool {
+        ones.iter().any(|one| {
+            others.iter().any(|other| {
+                let start = if lower(&one.0, &other.0).is_gt() { &one.0 } else { &other.0 };
+                let end = if upper(&one.1, &other.1).is_lt() { &one.1 } else { &other.1 };
+                holds_any(start, end)
+            })
+        })
+    }
+
+    #[test]
+    fn merging_and_sweeping_agree_with_inserting_and_trying_every_pair() {
+        let mut bounds = alloc::vec![Bound::Unbounded];
+        for key in [b"".as_slice(), b"a", b"a\0", b"a\0\0", b"b", b"\xff"] {
+            bounds.extend([Bound::Included(key.to_vec()), Bound::Excluded(key.to_vec())]);
+        }
+        let mut cases = Vec::new();
+        for start in &bounds {
+            for end in &bounds {
+                cases.push((start.clone(), end.clone()));
+            }
+        }
+        let catalog = |ranges: &[Range]| {
+            let mut result = Ranges::new();
+            for range in ranges {
+                result.names(range.clone());
+            }
+            result
+        };
+        for one in &cases {
+            let ones = [included(b"c", b"c"), included(b"a\0", b"a\0"), included(b"\0", b"\0"), one.clone()];
+            let left = catalog(&ones);
+            for other in &cases {
+                let others = [included(b"b", b"b"), other.clone(), included(b"a\0\0", b"a\0\0")];
+                let right = catalog(&others);
+                let expected = all_pairs(&ones, &others);
+                assert_eq!(left.meets(&right), expected, "{ones:?} against {others:?}");
+                assert_eq!(right.meets(&left), expected, "{others:?} against {ones:?}");
+
+                let mut merged = left.clone();
+                merged.extend(&right);
+                let mut inserted = right;
+                for range in &ones {
+                    inserted.names(range.clone());
+                }
+                assert_eq!(merged, inserted, "{ones:?} with {others:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn disjoint_interleaved_lists_take_at_most_one_comparison_per_point() {
+        let mut even = Ranges::new();
+        let mut odd = Ranges::new();
+        for n in 0..2048_u64 {
+            even.key(b"t", &(2 * n).to_be_bytes());
+            odd.key(b"t", &(2 * n + 1).to_be_bytes());
+        }
+        let (_, left) = even.of_trees().next().expect("even points");
+        let (_, right) = odd.of_trees().next().expect("odd points");
+        let mut pairs = 0;
+        assert!(!sweep(left, right, |one, other| {
+            pairs += 1;
+            compare(one, other)
+        }));
+        assert!(pairs < left.len() + right.len(), "{pairs} pairs");
+        even.extend(&odd);
+        let (_, points) = even.of_trees().next().expect("both sets");
+        assert_eq!(points.len(), 4096);
+        for (n, point) in points.iter().enumerate() {
+            let key = (n as u64).to_be_bytes();
+            assert_eq!(*point, included(&key, &key));
+        }
+    }
+
+    #[test]
+    fn overlapping_batches_keep_the_points_and_the_gaps() {
+        let mut read = Ranges::new();
+        read.keys::<&[u8]>(b"empty", &[]);
+        assert!(read.is_empty());
+        read.keys(b"t", &[b"c", b"f", b"h"]);
+        read.keys(b"t", &[b"a", b"c", b"d", b"d", b"i"]);
+        let mut expected = Ranges::new();
+        for key in [b"a", b"c", b"d", b"f", b"h", b"i"] {
+            expected.key(b"t", key);
+        }
+        assert_eq!(read, expected);
     }
 
     #[test]

@@ -267,6 +267,40 @@ fn a_second_writer_of_a_database_is_refused_while_a_unit_writes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The writer belongs to the open, even through another handle of this thread and between callbacks.
+#[test]
+fn stat_and_verify_are_refused_while_a_write_is_open_on_this_thread() {
+    let (dir, db) = made("write-open");
+    let again = Db::open(&dir).expect("it opens again");
+    let check = || {
+        for handle in [&db, &again] {
+            assert_eq!(handle.stat(), Err(Error::WriteOpen));
+            assert_eq!(handle.verify(), Err(Error::WriteOpen));
+        }
+    };
+    db.write(|tx| {
+        check();
+        tx.put(b"t", b"a", b"2")
+    })
+    .expect("it commits");
+    let mut unit = again.begin().expect("it begins");
+    unit.write(|tx| {
+        check();
+        tx.seq()
+    })
+    .expect("it takes the writer");
+    check();
+    unit.read(|snap| {
+        check();
+        snap.seq()
+    })
+    .expect("it still reads");
+    unit.abort().expect("it gives up");
+    assert_eq!(db.stat().expect("it is counted").seq, again.verify().expect("it is verified").seq);
+    drop((db, again));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A unit dropped while it writes is given up, and lets the writer go; one aborted is too.
 #[test]
 fn a_unit_dropped_or_aborted_is_given_up() {
@@ -541,4 +575,70 @@ fn a_unit_that_writes_does_not_hold_off_another_s_sync() {
     assert_eq!(db.durable(committed), Ok(Durability::Durable));
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stamp_answers_are_tracked_even_when_a_neighbor_changed_the_page() {
+    use std::ops::Bound;
+    for names in [false, true] {
+        let (dir, db) = made("tracked-stamp");
+        let since = db.committed();
+        let point = (Bound::Included(b"a".to_vec()), Bound::Included(b"a".to_vec()));
+        let check = |snap: &mut hardwood::Snap<'_>| {
+            if names {
+                snap.names_changed_since(&(Bound::Unbounded, Bound::Unbounded), since)
+            } else {
+                snap.changed_since(b"t", &point, since)
+            }
+        };
+        let mut unit = db.begin().expect("it begins");
+        assert_eq!(unit.read(check), Ok(false));
+        let (was, at, reads) = db.read_tracked(check).expect("it reads");
+        assert!(!was);
+        let mut combined = hardwood::Ranges::new();
+        combined.extend(&reads);
+        assert!(!db.read(|snap| snap.ranges_changed_since(&combined, at)).expect("same snapshot").0);
+        let (_, _, ordinary) = db.read_tracked(|s| s.get(b"t", b"a")).expect("a point read");
+        db.write(|tx| tx.put(b"t", b"b", b"two")).expect("another key on the same page");
+        assert!(db.read(check).expect("fresh answer").0);
+        let changes = db.changes(at).expect("it reads").expect("retained");
+        let dirty = &changes[0].1;
+        assert!(dirty.meets(&combined) && combined.meets(dirty));
+        assert!(!dirty.meets(&ordinary), "ordinary get remains exact");
+        assert!(db.read(|snap| snap.ranges_changed_since(&combined, at)).expect("by stamps").0);
+        assert_eq!(unit.write(|tx| tx.seq()), Err(Error::Changed));
+        drop(unit);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_cursor_depends_only_on_its_pin_and_survives_stamp_validation() {
+    let (dir, db) = made("tracked-cursor");
+    let base = db.committed();
+    db.write(|tx| {
+        tx.advance(b"a", None, base)?;
+        tx.advance(b"b", None, base)
+    })
+    .expect("both cursors exist");
+    let mut unit = db.begin().expect("it begins");
+    assert_eq!(unit.read(|s| s.cursor(b"a")), Ok(Some(base)));
+    let next = db.committed();
+    db.write(|tx| tx.advance(b"b", Some(base), next)).expect("only b moves");
+    unit.write(|tx| tx.seq()).expect("a is unchanged");
+    unit.abort().expect("release the writer");
+    for name in [b"a", b"missing".as_slice()] {
+        let (held, since, reads) = db.read_tracked(|s| s.cursor(name)).expect("a point read");
+        let mut unit = db.begin().expect("it begins");
+        assert_eq!(unit.read(|s| s.cursor(name)), Ok(held));
+        db.write(|tx| tx.put(b"other", b"k", name)).expect("a different tree");
+        assert!(!db.read(|s| s.ranges_changed_since(&reads, since)).expect("unchanged").0);
+        db.write(|tx| tx.advance(name, held, since)).expect("pin moved or created");
+        assert!(db.read(|s| s.ranges_changed_since(&reads, since)).expect("changed").0);
+        assert_eq!(unit.write(|tx| tx.seq()), Err(Error::Changed));
+    }
+    assert_eq!(db.read(|s| s.get(b"\0cursors", b"a")), Err(Error::Reserved));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
 }
