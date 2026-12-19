@@ -635,6 +635,15 @@ impl Space {
         }
     }
 
+    /// Hold out again what is free of what is leased, after pages were given that a lease lies on: a replay holds out
+    /// what the records ahead of it name, and a write it replays may let go of a value whose pages one of those records
+    /// leased again.
+    pub fn hold_out_given(&mut self) {
+        if !self.leased.is_empty() {
+            self.hold_out_again();
+        }
+    }
+
     /// The free extents, in the order they lie in.
     pub fn free(&self) -> impl Iterator<Item = Extent> + '_ {
         self.free.iter().map(|(&first, &pages)| {
