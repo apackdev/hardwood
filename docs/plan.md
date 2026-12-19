@@ -22,7 +22,11 @@ built first, and everything else that was marked for it comes after it (the owne
 3. **Node and Electron.** The map's fault handler run inside each, a fault in the copy and one outside it.
 4. **The format's specification**, written once those questions are answered. Written (2026-12-17):
    [format.md](format.md), read by someone who had not seen the code, and its examples held to it
-   (`format.the-examples-are-the-kernel-s`).
+   (`format.the-examples-are-the-kernel-s`). Then a reader written from it alone (2026-12-19) read 8 databases the
+   kernel wrote and 556 copies of them with one byte changed. It never read rows other than the kernel's, nor a copy
+   the kernel refused. Where it refused what the kernel read, the document now says what the kernel does. The one
+   exception is a tree swapped with itself, which the kernel journalled as a swap of two: it now leaves the tree as it
+   is and journals nothing, as the reference answers it.
 5. **`stat` and `verify` at the door.**
 
 Then the stage is passed, on one whole run started by hand at the commit that holds them. v3's word is given: elmdb's

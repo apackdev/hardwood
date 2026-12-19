@@ -33,7 +33,8 @@ hand, byte by byte, in `crates/checks/tests/golden.rs`. The [examples](#examples
   never anything else, so a page number of zero means there is no page.
 - **A sequence number** is 8 bytes. Its upper 32 bits are an **epoch** and its lower 32 a **place** in it, so that
   comparing two as numbers puts commits in order. Zero is none: the database before its first commit. Each session that
-  writes has an epoch later than any before it and below 2^31, and its commits have the places 1, 2, 3 and on in it.
+  writes has an epoch later than any before it and below 2^31, and its commits have the places 1, 2, 3 and on in it. No
+  epoch is held to be the first: the kernel's first session has epoch 1, and a reader takes whatever the first is.
 - **A stamp** is the sequence number of the commit that wrote a page. The pages of a tree built outside any commit and
   then made one ([operation 11](#an-operation)) have that of the commit that was newest as the building began.
 
@@ -69,7 +70,9 @@ Its first bytes are the header, written once when the file is made. The rest of 
 Read them in this order: the first eight bytes, the checksum, the version, the page size.
 
 Pages follow one after another, and the file is a whole number of them long: a file of another length was cut short. It may
-be longer than its pages in use, and what lies in a page that nothing names is nothing.
+be longer than its pages in use, and what lies in a page that nothing names is nothing. It may be shorter than the end
+[the space says](#a-space-page) too, where pages free at its end were given back to the system: every page from the end
+of the file to that end is free.
 
 ## A page
 
@@ -89,8 +92,9 @@ stamp are what was said of it. The first alone does not tell a page left as it w
 otherwise: a [head](#a-head), by the length and the hash of its value, which it says too; and the last page of a
 [space](#a-space-page) chain, by the hash of its bytes. Each comes to its own checksum as well.
 
-**Room left between** a page's slots and its cells or entries is written as zeros, and is the one thing no reader looks
-at. Cells and entries lie against each other with nothing between them.
+**Room left between** a page's slots and its cells or entries is written as zeros, and no reader looks at it. Nor does
+one look at what follows bytes that lie elsewhere in their last page, also written as zeros, or at a branch's
+[fence](#a-branch). Cells and entries lie against each other with nothing between them.
 
 ### Limits
 
@@ -112,7 +116,8 @@ A key or a value longer than that lies in pages of its own, and is named by 30 b
 | 8..14 | the first page they lie in |
 | 14..30 | their hash |
 
-The bytes fill whole pages one after another from that page, with no page header, and the last is filled out with zeros.
+The bytes fill whole pages one after another from that page, with no page header, and the last is filled out with zeros,
+which [no reader looks at](#a-page).
 A value that has been appended to lies in more than one run of pages instead, and the page named is its
 [head](#a-head). Whatever holds the spill says which.
 
@@ -141,7 +146,8 @@ A cell:
 | v | the value; or with bit 1, 30 bytes: a spill of all of it |
 
 The key is the prefix, then the bytes here, then the bytes elsewhere. A key goes on elsewhere only where the cell has as
-much of it as the [limit](#limits) lets it, and never with a head. A value lies elsewhere only where it is longer than
+much of it as the [limit](#limits) lets it, and the spill of its rest names its first page, never a head: bit 2 is of
+the value alone. A value lies elsewhere only where it is longer than
 the limit.
 
 Bit 0 of the page's byte 1 is set if no cell has bit 1, and not otherwise. No tree has a leaf with no cells, a tree with no
@@ -186,7 +192,8 @@ A child:
 
 An entry covers the keys from its separator up to, and not with, the next entry's; the last covers the rest of what the
 branch covers. A separator need not be a key of the tree, and is held to the same [limits](#limits) as a key. **The first separator is a fence:** it is what the branch's
-parent has as the separator for this branch, and is empty on the way down to the tree's least key. No search compares it.
+parent has as the separator for this branch, and is empty on the way down to the tree's least key. No search compares it,
+and no reader holds it to anything: a fence that is not its parent's separator is not damage.
 
 ### A head
 
@@ -239,7 +246,8 @@ whole: no list goes on in the next.
 Beginning from nothing, do what each page says from the chain's first to its last. What leaves a list was in it, and what
 joins it was not. Each free and each waiting list is in order, with no entry twice: free extents by first page, waiting
 ones by commit, as a number of 64 bits, and then first page. Every extent has at least one page, none is page 0, and none
-goes past the end that the same page says.
+goes past the end that the same page says. That end may be past the end of the data file, whose last free pages were
+[given back](#the-data-file): those pages are free, as the lists say.
 
 - **A free extent** holds nothing, and any commit may write there.
 - **A waiting extent** is used by nothing since the commit it names, and is written over only once no reader and no
@@ -294,8 +302,11 @@ keys, so two fields say when that was. A program that reads the rows alone needs
   separator to the next. It says nothing of which keys there are in it.
 - **In the catalog** (bytes 18..26 of a value): the commit that last put a page it did not write itself in place as the root.
   A rename and a swap do, as does making a tree of pages already written, and so does a commit by which the tree lost its
-  top levels and a page under them became the root. The catalog's own root says the same in bytes 18..26 of the child a
-  [checkpoint](#a-checkpoint) has.
+  top levels and a page under them became the root. A tree first made has zero there.
+- **Of the catalog's own root** (bytes 18..26 of the child a [checkpoint](#a-checkpoint) has): the commit that last put
+  a root in place over the names it covers. That is the commit that first wrote the catalog, or one by which it lost
+  its top levels; any other commit keeps what the root before it said. So unlike a tree's, a catalog first written has
+  its own commit there.
 
 ### Summaries
 
@@ -429,13 +440,13 @@ What each does, where the name alone does not say:
 - **2, 3, 5** do nothing where there is nothing to take away. 2 and 3 leave a tree that has no keys left.
 - **4** and **11** make a tree of a name no tree has.
 - **6** gives a tree that is there a name no tree has. **7** gives each of two trees that are there the other's name, with
-  its layout.
+  its layout. Its two names are two: a tree swapped with itself is left as it is, and no record says it.
 - **8** puts a row in [`\0epochs`](#the-kernels-own-trees), and makes that tree if it is not there. The key is the epoch, and
   the value the place and then the epoch of this commit: the same numbers as here, the other way round in their bytes.
 - **9** names a value longer than 1024 bytes. Its hash is taken as it is said, and is held to the bytes when the value is read.
 - **11** has a catalog entry with a root, and with bytes 18..26 and 50..58 zero, the commit itself being both. Each
-  extent is the first page (6) and how many pages (8). Every page of each is the tree's, the root among them, and the root's
-  stamp is an older commit.
+  extent is the first page (6) and how many pages (8). The extents are every page the tree has, its keys and values that
+  lie elsewhere among them, and every page of each is the tree's: the root among them, whose stamp is an older commit.
 - **12** changes nothing. It says that what the transaction wrote changes how something is stored and not what it means.
 
 A record whose operation asks for a tree that is not there, or makes one that is, is damaged.
@@ -467,7 +478,8 @@ its kind, its operations or what it says, the database is damaged, or is of a ve
 take it for the end.
 
 After a seal, go on at byte 44 of the segment it names, and read nothing more of the one it is in. If that segment is not
-there the journal ends with the seal.
+there the journal ends with the seal. Where a segment's records end without a seal, the journal ends there, and the
+segments after it in the run are not read.
 
 **The end is no damage:** it is where the last write before a loss of power got to. A record damaged in the middle of the
 journal reads as the end too, since nothing after it follows anything, and this format does not tell the two apart.
@@ -485,8 +497,11 @@ The newest in the list is the one of the highest commit. What is held before it 
 otherwise what its own record says. With no checkpoint in the list, it is zero.
 
 **5. The one to begin from.** Try those in the list from the newest down, and none of a commit older than what is held
-before the newest. Take the first whose pages are all as they are said to be: every page of the catalog and of each tree,
-from the root, and the hash of everything that lies elsewhere. If none will do, or there is none:
+before the newest. Take the first whose pages are as they are said to be. Of the newest, that is every page of the catalog
+and of each tree stamped after what is held before it, from the root, and the hash of everything that lies elsewhere and
+is named by those: a page stamped no later than that is not read, nor anything under it. Of an older one, it is every page from the root, and everything elsewhere. A page that comes to
+its checksum and its stamp and breaks any rule of this document is not as it is said to be, as one that does not come to
+them: try the next. If none will do, or there is none:
 
 - begin from a database with no trees, if what is held before the newest is zero and the run begins at segment 0;
 - otherwise the database can't be opened.
@@ -513,13 +528,16 @@ may add).
 - **A program that meets a version it does not know refuses the database**, and does not call it damaged. A header whose
   checksum is right and whose version is another is whole.
 - **What is added is something refused here:** a kind of page or of record, an operation, or a bit that is zero now. So a
-  program that follows this document and passes nothing over can't misread a newer database.
+  program that follows this document and passes nothing over can't misread a newer database. In a database at version 8
+  each of them is damage: a version that adds one says another version in the journal's headers, which is refused before
+  anything it adds is met.
 
 ## Examples
 
 Each is held to the code by `crates/checks/tests/specification.rs`. A line has the place of its first byte and then bytes
 in hexadecimal; after the bar is what they are. A line with no bar goes on with the one above. **Every byte not shown is
-zero.** A commit is written here as its epoch and its place.
+zero.** A commit is written here as its epoch and its place. Bytes are shown as they lie, so a number, a checksum among
+them, is shown least significant byte first: the checksum `0xE3069283` would be shown `839206e3`.
 
 ### The two sums
 
@@ -708,6 +726,21 @@ Page 4 is the last of the space, which a reader of the rows has no need of:
   42: 000000000000000000000000 | nothing is free, waiting or dropped, and nothing was
 ```
 
+Page 1 is the first of the space, which page 4 names as the one before it:
+
+```text space-first
+   0: 04                       | a space page
+   1: 00                       | zero
+   2: 0000                     | zero
+   4: 64484ed0                 | checksum of the page
+   8: 0100000001000000         | its stamp: commit 1, 1, the making of the database
+  16: 000000000000             | no page before it
+  22: 00000000                 | so no checksum
+  26: 0000000000000000         | and no stamp
+  34: 0200000000000000         | two pages are given out: 0 and 1
+  42: 000000000000000000000000 | nothing is free, waiting or dropped, and nothing was
+```
+
 Commit 1, 3 wrote pages as well. They are in the file, and no checkpoint names them yet: what it did is in the journal, and
 from there a reader has it. Opened with those pages zero, the database is the same.
 
@@ -715,7 +748,7 @@ from there a reader has it. Opened with those pages zero, the database is the sa
 
 Of a tree that keeps a sum of the four bytes at 0 of its values, and the least and the greatest of the two at 4. It has the
 keys `row/1` to `row/5`. Their values are of 1000 bytes, and begin `00000001 0101`, `00000002 0102` and on to
-`00000005 0105`.
+`00000005 0105`; the other 994 bytes of `row/n` are each the byte `n`.
 
 ```text branch
    0: 02                               | a branch

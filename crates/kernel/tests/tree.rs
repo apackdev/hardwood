@@ -312,6 +312,11 @@ fn trees_are_made_with_a_layout_named_again_and_taken_away() {
     assert_eq!(db.get(At::Writing, b"u", b"j"), Ok(Some(b"short".to_vec())));
     assert_eq!(db.put(b"t", b"j", b"short"), Err(Error::ValueLacksField));
     assert_eq!(db.swap(b"t", b"gone"), Err(Error::NoSuchTree));
+    // A tree swapped with itself is as it was, and nothing is done of it that a record would say.
+    let done = db.done().expect("a write is open").len();
+    assert_eq!(db.swap(b"u", b"u"), Ok(()));
+    assert_eq!(db.done().expect("a write is open").len(), done);
+    assert_eq!(db.get(At::Writing, b"u", b"j"), Ok(Some(b"short".to_vec())));
     assert_eq!(db.commit(), Ok(2));
     assert_eq!(db.trees(At::Newest), Ok(vec![b"t".to_vec(), b"u".to_vec()]));
     assert_eq!(db.get(At::Newest, b"t", b"k"), Ok(Some(b"123456".to_vec())));

@@ -169,6 +169,14 @@ fn each_example_is_what_the_kernel_writes() {
     is_shown("catalog", page(&data, catalog.page));
     is_shown("leaf", page(&data, fruit));
     is_shown("space", page(&data, space));
+    // The one before it, whose checksum and stamp the last says: the chain shown is whole.
+    let last = page(&data, space);
+    let first = PageNumber::new(u64::from_le_bytes([&last[16..22], &[0, 0][..]].concat().try_into().expect("eight")));
+    assert_eq!(first.map(PageNumber::get), Some(1), "the document says it is page 1");
+    let first = page(&data, first.expect("it is one"));
+    is_shown("space-first", first);
+    let carried = crc32c(0, &[&first[..4], &[0; 4], &first[8..]].concat());
+    assert_eq!((carried.to_le_bytes(), &first[8..16]), (last[22..26].try_into().expect("four"), &last[26..34]));
 
     let (data, segment) = larger();
     let (catalog, _) = checkpoint(&segment);
@@ -188,8 +196,8 @@ fn each_example_is_what_the_kernel_writes() {
 fn the_database_shown_is_one_that_opens_to_the_rows_said() {
     for space in [true, false] {
         let mut data = vec![0; small().0.len()];
-        for (name, number) in [("header", 0), ("leaf", 2), ("catalog", 3), ("space", 4)] {
-            if name != "space" || space {
+        for (name, number) in [("header", 0), ("space-first", 1), ("leaf", 2), ("catalog", 3), ("space", 4)] {
+            if !name.starts_with("space") || space {
                 data[number * PAGE..][..PAGE].copy_from_slice(&shown(name, PAGE));
             }
         }

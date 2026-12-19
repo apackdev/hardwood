@@ -673,7 +673,8 @@ impl<F: File> Db<F> {
         Ok(())
     }
 
-    /// Give each of two trees what the other holds, its layout with it.
+    /// Give each of two trees what the other holds, its layout with it. A tree swapped with itself is left as it is,
+    /// and nothing is journalled of it: a record of a swap names two trees (`docs/format.md`).
     ///
     /// # Errors
     ///
@@ -683,6 +684,9 @@ impl<F: File> Db<F> {
         let (Some(held), Some(others)) = (self.fetch(one)?, self.fetch(other)?) else {
             return Err(Error::NoSuchTree);
         };
+        if one == other {
+            return Ok(());
+        }
         // Each name has a root this commit did not write there.
         let now = self.making();
         self.set(one, Some(Tree { swapped: now, ..others }));
