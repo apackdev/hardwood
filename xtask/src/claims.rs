@@ -437,6 +437,29 @@ const CLAIMS: &[Claim] = &[
         &[by(5, Sim)],
     ),
     claim(
+        "stat.every-page-counted",
+        "Every page the data file has given out is counted once by a stat: the file's own first page, or kept, free, \
+         leased or waiting. What it calls kept is what the newest commit reaches, with the pages that say where its \
+         space is and those under the subtrees not yet taken apart; and the journal is its segments' bytes up to its \
+         tail.",
+        &[by(5, Sim)],
+    ),
+    claim(
+        "stat.reads-counted",
+        "A stat counts every read that has a slot, of every process, and the kept ones apart, with the oldest snapshot \
+         of each and the pages the commits after it stopped using; and it marks no read expired and writes and syncs \
+         nothing, where no writer died in a write.",
+        &[by(5, Sim)],
+    ),
+    claim(
+        "verify.every-page-read",
+        "A verify reads from the file every page the newest commit reaches, of its catalog, its trees, its values and \
+         long keys, the head of a value among them, and the pages that say where its space is, each held to what names \
+         it, though the process read it before; and an open that writes nothing reads so every page of the checkpoint \
+         it stands on.",
+        &[by(5, Sim)],
+    ),
+    claim(
         "format.an-end-is-held-by-the-head",
         "The end of a value that has a head is held to the value's whole hash by the chaining values the head keeps \
          and the bytes from where any of its subtrees begins, with nothing before those read.",

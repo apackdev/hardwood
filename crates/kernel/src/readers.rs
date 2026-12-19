@@ -213,6 +213,44 @@ fn look_at<W: Shared>(slots: &W, at: usize, newest: Seq, now: u64, lease: u64) -
     }
 }
 
+/// What the slots of some blocks say, looked at and not marked ([`count`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Counted {
+    /// How many slots have a reader: starting, given a snapshot or holding one, and not marked expired.
+    pub reading: u64,
+    /// How many of them are kept: no writer marks them expired.
+    pub kept: u64,
+    /// The oldest snapshot any of them holds, or was given.
+    pub oldest: Option<Seq>,
+    /// The oldest snapshot a kept one holds, or was given.
+    pub oldest_kept: Option<Seq>,
+}
+
+/// What the slots of `blocks` say, as [`look_through`] reads them, and with nothing given and nothing marked: a
+/// reader whose lease has run out is counted, as it is until a writer looks. Each slot is loaded once, while readers
+/// come and go, so what is counted is what each slot said as it was loaded.
+pub fn count<'a, W: Shared + 'a>(blocks: impl IntoIterator<Item = &'a W>, newest: Seq) -> Counted {
+    let mut counted = Counted::default();
+    for slots in blocks {
+        for at in 0..SLOTS {
+            let held = match Slot::read(slots.load(2 * at), newest) {
+                Slot::Empty | Slot::Expired => continue,
+                Slot::Pending => None,
+                Slot::Given(seq) | Slot::Holding(seq) => Some(seq),
+            };
+            let kept = slots.load(2 * at + 1) == KEPT;
+            let older = |oldest: Option<Seq>| held.into_iter().chain(oldest).min();
+            counted.reading += 1;
+            if kept {
+                counted.kept += 1;
+                counted.oldest_kept = older(counted.oldest_kept);
+            }
+            counted.oldest = older(counted.oldest);
+        }
+    }
+    counted
+}
+
 /// A reader's start in a slot of its own, `committed` the lock file's committed number: mark, load, swap, and take
 /// what a writer gave it. Say the number it holds. Its lease begins `now`, or never if `now` is [`KEPT`].
 ///
@@ -303,6 +341,65 @@ mod tests {
             self.words[word].set(was.wrapping_add(more));
             was
         }
+    }
+
+    /// The words of a block of slots, as a process's own are.
+    struct Block(Vec<Cell<u64>>);
+
+    impl Shared for Block {
+        fn words(&self) -> usize {
+            self.0.len()
+        }
+
+        fn load(&self, word: usize) -> u64 {
+            self.0[word].get()
+        }
+
+        fn store(&self, word: usize, value: u64) {
+            self.0[word].set(value);
+        }
+
+        fn swap(&self, word: usize, current: u64, new: u64) -> Result<u64, u64> {
+            let was = self.0[word].get();
+            if was == current {
+                self.0[word].set(new);
+                Ok(was)
+            } else {
+                Err(was)
+            }
+        }
+
+        fn add(&self, word: usize, more: u64) -> u64 {
+            let was = self.0[word].get();
+            self.0[word].set(was.wrapping_add(more));
+            was
+        }
+    }
+
+    /// Every slot with a reader is counted, a pending one among them though it holds nothing yet, and which of them are
+    /// kept, and the oldest snapshot each kind holds or was given; and no word is changed.
+    #[test]
+    fn every_slot_with_a_reader_is_counted_and_none_is_changed() {
+        let newest = Seq::new(5, 9);
+        let block = Block((0..WORDS).map(|_| Cell::new(0)).collect());
+        let slots = [
+            (Slot::Empty, 0),
+            (Slot::Pending, 40),
+            (Slot::Given(Seq::new(5, 3)), 40),
+            (Slot::Holding(Seq::new(5, 7)), KEPT),
+            (Slot::Expired, KEPT),
+            (Slot::Pending, KEPT),
+            (Slot::Holding(Seq::new(5, 8)), 40),
+        ];
+        for (at, (slot, began)) in slots.into_iter().enumerate() {
+            block.store(2 * at, slot.word());
+            block.store(2 * at + 1, began);
+        }
+        let words: Vec<u64> = block.0.iter().map(Cell::get).collect();
+        let counted = count([&block], newest);
+        assert_eq!((counted.reading, counted.kept), (5, 2), "{counted:?}");
+        assert_eq!((counted.oldest, counted.oldest_kept), (Some(Seq::new(5, 3)), Some(Seq::new(5, 7))));
+        assert_eq!(block.0.iter().map(Cell::get).collect::<Vec<_>>(), words, "nothing is marked or given");
     }
 
     /// A kept reader whose swap to holding goes right after a writer reads its slot pending keeps its mark: the

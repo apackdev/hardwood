@@ -83,6 +83,8 @@ mod spills;
 mod staged;
 #[path = "starting.rs"]
 mod starting;
+#[path = "stat.rs"]
+mod stat;
 #[path = "tracked.rs"]
 mod tracked;
 #[path = "units.rs"]

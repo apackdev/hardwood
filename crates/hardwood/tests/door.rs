@@ -1359,3 +1359,215 @@ fn openers_that_are_never_stopped_give_up_on_the_sync_lock_nowhere() {
     assert_eq!((one.sync_lock_passed(), two.sync_lock_passed()), (0, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What stat says of a database at the door: every page given out counted once, the data file's length, the journal's
+/// segments, and the reads running; and verify reads every page the newest commit reaches, as many as stat calls kept
+/// where no subtree waits to be taken apart. A unit that holds the writer has both answered so.
+#[test]
+fn stat_and_verify_say_what_the_files_hold() {
+    use hardwood::ReadOnly;
+    let dir = fresh("stat");
+    let db = Db::open(&dir).expect("it opens");
+    let adds_up = |stat: &hardwood::Stat| {
+        assert_eq!(stat.given_out, 1 + stat.kept + stat.free + stat.leased + stat.waiting, "{stat:?}");
+    };
+    adds_up(&db.stat().expect("it is said"));
+    // A tree whose name lies in pages of its own, which the catalog's leaf names and verify reads.
+    db.write(|tx| tx.put(&[b'n'; 3000], b"k", b"v")).expect("it is committed");
+    for n in 0..50u32 {
+        db.write(|tx| tx.put(b"t", &n.to_be_bytes(), &vec![n as u8; 5000])).expect("it is committed");
+    }
+    let stat = db.stat().expect("it is said");
+    adds_up(&stat);
+    assert!(stat.kept >= 100, "two pages of each value: {stat:?}");
+    assert_eq!(stat.file_bytes, std::fs::metadata(dir.join("data")).expect("it is there").len());
+    let segments: Vec<u64> = std::fs::read_dir(&dir)
+        .expect("it is there")
+        .map(|entry| entry.expect("listed"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("journal-"))
+        .map(|entry| entry.metadata().expect("it is there").len())
+        .collect();
+    assert_eq!(stat.segments, segments.len() as u64);
+    assert!(stat.journal_bytes > 0 && stat.journal_bytes <= segments.iter().sum(), "{stat:?}, {segments:?}");
+    assert_eq!((stat.reads, stat.kept_reads, stat.oldest_read), (0, 0, None));
+    let (inside, _) = db.read_kept(|_| db.stat()).expect("it reads");
+    assert_eq!((inside.reads, inside.kept_reads, inside.oldest_kept), (1, 1, Some(stat.seq)), "{inside:?}");
+    let verified = db.verify().expect("it verifies");
+    assert_eq!(verified.seq, stat.seq);
+    if stat.dropped == 0 {
+        assert_eq!(verified.pages, stat.kept, "{stat:?}");
+    }
+    let read_only = ReadOnly::open(&dir).expect("it opens");
+    assert!(read_only.verify().is_ok());
+    drop(read_only);
+    let mut unit = db.begin().expect("it begins");
+    unit.write(|tx| tx.put(b"t", b"in a unit", b"1")).expect("it is written");
+    assert_eq!(db.stat(), Err(Error::WriteOpen));
+    assert_eq!(db.verify(), Err(Error::WriteOpen));
+    unit.abort().expect("it is given up");
+    adds_up(&db.stat().expect("it is said"));
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Damage is answered as damage wherever it is found: a value whose page was written over, by a read of it and by
+/// verify, though the database opens, since no open reads a page stamped before the checkpoint before the newest; by
+/// an open, once a later checkpoint's leaf carries that value on, and so neither checkpoint is whole; a segment whose
+/// header is whole and says another database or another number; and a data file whose journal is gone.
+#[test]
+fn damage_is_answered_as_damaged_wherever_it_is_found() {
+    use hardwood::ReadOnly;
+    use hardwood_format::hash::crc32c;
+    use hardwood_format::journal;
+    let dir = fresh("damaged");
+    let value = vec![0xA7; 20_000];
+    // Two sessions, each closed with a checkpoint: the value's pages, and its leaf, are under the one before the newest.
+    for (tree, key, written) in [(&b"a"[..], &b"long"[..], &value[..]), (b"b", b"short", b"1")] {
+        let db = Db::open(&dir).expect("it opens");
+        db.write(|tx| tx.put(tree, key, written)).expect("it is committed");
+    }
+    let data = dir.join("data");
+    let damaged = || {
+        let whole = std::fs::read(&data).expect("it is there");
+        let page = (0..whole.len() / 4096)
+            .find(|page| whole[page * 4096..page * 4096 + 64].iter().all(|byte| *byte == 0xA7))
+            .expect("the value's first page");
+        let mut bytes = whole.clone();
+        bytes[page * 4096 + 7] ^= 1;
+        std::fs::write(&data, &bytes).expect("it is written");
+        whole
+    };
+    let whole = damaged();
+    let db = Db::open(&dir).expect("it opens, reading nothing of the value");
+    let got = |db: &Db, tree: &[u8], key: &[u8]| db.read(|snap| snap.get(tree, key)).map(|(got, _)| got);
+    assert!(matches!(got(&db, b"a", b"long"), Err(Error::Damaged(_))), "{:?}", got(&db, b"a", b"long"));
+    assert_eq!(got(&db, b"b", b"short"), Ok(Some(b"1".to_vec())));
+    assert!(matches!(db.verify(), Err(Error::Damaged(_))), "{:?}", db.verify());
+    drop(db);
+    let read_only = ReadOnly::open(&dir).expect("it opens");
+    assert!(matches!(read_only.verify(), Err(Error::Damaged(_))), "{:?}", read_only.verify());
+    drop(read_only);
+    std::fs::write(&data, &whole).expect("it is written");
+    let db = Db::open(&dir).expect("it opens");
+    assert!(db.verify().is_ok());
+    // A leaf that carries the value on, in the newest checkpoint: an open reads the value, and neither checkpoint is whole.
+    db.write(|tx| tx.put(b"a", b"beside", b"it")).expect("it is committed");
+    drop(db);
+    let whole = damaged();
+    let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));
+    assert!(matches!(opened, Err(Error::Damaged(_))), "{opened:?}");
+    assert!(matches!(read, Err(Error::Damaged(_))), "opened to read: {read:?}");
+    std::fs::write(&data, &whole).expect("it is written");
+    // A segment's header, whole, of another database, and of another number.
+    let segment = std::fs::read_dir(&dir)
+        .expect("it is there")
+        .map(|entry| entry.expect("listed").path())
+        .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("journal-")))
+        .expect("there is a segment");
+    let header = std::fs::read(&segment).expect("it is there");
+    for (at, changed) in [(16, "another database"), (32, "another number")] {
+        let mut bytes = header.clone();
+        bytes[at] ^= 1;
+        let sum = crc32c(0, &bytes[..40]);
+        bytes[40..44].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(&segment, &bytes).expect("it is written");
+        let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));
+        assert!(matches!(opened, Err(Error::Damaged(_))), "{changed}: {opened:?}");
+        assert!(matches!(read, Err(Error::Damaged(_))), "{changed}, opened to read: {read:?}");
+        std::fs::write(&segment, &header).expect("it is written");
+    }
+    // A segment of the run whose header is not one, with a whole one after it: no making cut short, which only the
+    // highest may be.
+    let number = u64::from_le_bytes(header[32..40].try_into().expect("eight bytes"));
+    let named = |number: u64| dir.join(format!("journal-{number:016}"));
+    assert_eq!(segment, named(number), "a segment is named by its number");
+    let database = header[16..32].try_into().expect("sixteen bytes");
+    let next = journal::Segment { database, number: number + 1 };
+    std::fs::write(named(number + 1), next.to_bytes()).expect("it is written");
+    let mut bytes = header.clone();
+    bytes[0] ^= 1;
+    std::fs::write(&segment, &bytes).expect("it is written");
+    let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));
+    assert!(matches!(opened, Err(Error::Damaged(_))), "a header that is not one: {opened:?}");
+    assert!(matches!(read, Err(Error::Damaged(_))), "a header that is not one, opened to read: {read:?}");
+    std::fs::write(&segment, &header).expect("it is written");
+    std::fs::remove_file(named(number + 1)).expect("it is removed");
+    // A seal, whole and following the newest record, that names a segment that is not the next.
+    let (mut at, mut newest) = (journal::Segment::BYTES, None);
+    while let Ok(record) = journal::Record::read(&header[at..]) {
+        newest = Some((record.epoch, record.durable, record.chain()));
+        at += record.bytes();
+    }
+    let (epoch, durable, follows) = newest.expect("a record");
+    let mut bytes = header.clone();
+    bytes.resize(bytes.len().max(at + 4096), 0);
+    let seal = journal::Kind::Seal { next: number + 2 };
+    let sealed = journal::Writer::new(&mut bytes[at..], seal, epoch, durable, follows).expect("there is room").finish();
+    assert_eq!(journal::Record::read(&bytes[at..]).ok().map(|record| record.bytes()), Some(sealed), "a whole record");
+    std::fs::write(&segment, &bytes).expect("it is written");
+    let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));
+    assert!(matches!(opened, Err(Error::Damaged(_))), "a seal naming another segment: {opened:?}");
+    assert!(matches!(read, Err(Error::Damaged(_))), "a seal naming another segment, opened to read: {read:?}");
+    std::fs::write(&segment, &header).expect("it is written");
+    // A data file whose header is written has a journal, which is made before it.
+    std::fs::remove_file(&segment).expect("it is removed");
+    let (opened, read) = (Db::open(&dir).map(|_| ()), ReadOnly::open(&dir).map(|_| ()));
+    assert!(matches!(opened, Err(Error::Damaged(_))), "no journal: {opened:?}");
+    assert!(matches!(read, Err(Error::Damaged(_))), "no journal, opened to read: {read:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The newest commit of a session that ended without a checkpoint, its record whole, which says another content hash than
+/// the one its operations come to: an open does it again, and refuses it as damage, as `docs/format.md` calls it. A
+/// byte changed in a record met so too: one that ends the journal before the checkpoint its session moved to has an
+/// open begin from an older one, whose pages may have been given out since.
+#[test]
+fn a_commit_done_again_to_another_hash_is_refused_as_damage() {
+    use hardwood_format::hash::crc32c;
+    use hardwood_format::journal;
+    let dir = fresh("replayed");
+    let copy = dir.with_extension("copy");
+    let _ = std::fs::remove_dir_all(&copy);
+    let db = Db::open(&dir).expect("it opens");
+    for n in 0..3u32 {
+        db.write(|tx| tx.put(b"t", &n.to_be_bytes(), b"v")).expect("it is committed");
+    }
+    // The files as a process killed now leaves them: its commits are in the journal, after the session's checkpoint.
+    std::fs::create_dir(&copy).expect("it is made");
+    for entry in std::fs::read_dir(&dir).expect("it is there") {
+        let entry = entry.expect("listed");
+        let name = entry.file_name();
+        if name.to_string_lossy() == "data" || name.to_string_lossy().starts_with("journal-") {
+            std::fs::copy(entry.path(), copy.join(name)).expect("it is copied");
+        }
+    }
+    drop(db);
+    let segment = std::fs::read_dir(&copy)
+        .expect("it is there")
+        .map(|entry| entry.expect("listed").path())
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("journal-")))
+        .max()
+        .expect("there is a segment");
+    let mut bytes = std::fs::read(&segment).expect("it is there");
+    let (mut at, mut newest) = (journal::Segment::BYTES, None);
+    while let Ok(record) = journal::Record::read(&bytes[at..]) {
+        newest = Some((at, record.bytes(), matches!(record.kind, journal::Kind::Commit { .. })));
+        at += record.bytes();
+    }
+    let (at, len, commit) = newest.expect("a record");
+    assert!(commit, "the newest record is a commit");
+    // Its content hash, bytes 48..64, said otherwise, and its checksum written again over the whole record.
+    bytes[at + 48] ^= 1;
+    bytes[at + 4..at + 8].fill(0);
+    let sum = crc32c(0, &bytes[at..at + len]);
+    bytes[at + 4..at + 8].copy_from_slice(&sum.to_le_bytes());
+    assert_eq!(journal::Record::read(&bytes[at..]).map(|record| record.bytes()), Ok(len), "it is whole");
+    std::fs::write(&segment, &bytes).expect("it is written");
+    let opened = Db::open(&copy).map(|_| ());
+    assert!(
+        matches!(&opened, Err(error @ Error::Damaged(_)) if format!("{error:?}").contains("Replayed")),
+        "{opened:?}"
+    );
+    let _ = std::fs::remove_dir_all(&copy);
+    let _ = std::fs::remove_dir_all(&dir);
+}

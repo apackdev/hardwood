@@ -38,8 +38,8 @@ use hardwood_format::Malformed;
 use hardwood_format::file::{Database, Header};
 use hardwood_format::leaf::{Limits, Spill};
 pub use hardwood_format::seq::Seq;
-pub use hardwood_kernel::commit::Durability;
 use hardwood_kernel::commit::{self, Hold, Lease, Reader, Unlocked};
+pub use hardwood_kernel::commit::{Durability, Stat, Verified};
 use hardwood_kernel::journal::{self, Journal, SEGMENT};
 use hardwood_kernel::store;
 use hardwood_kernel::system::Fault;
@@ -194,6 +194,8 @@ impl From<tree::Error> for Error {
             tree::Error::TreeThere => Error::TreeThere,
             tree::Error::OutOfOrder => Error::OutOfOrder,
             tree::Error::Store(store) => stored(store),
+            // A page whole and not what the tree has there, or a value not what its hash says.
+            found @ tree::Error::NotTheTree(_) => Error::Damaged(Refused(commit::Error::Tree(found))),
             error => Error::Other(Refused(commit::Error::Tree(error))),
         }
     }
@@ -232,11 +234,24 @@ impl From<commit::Error> for Error {
             commit::Error::Journal(journal::Error::Segment { why: Malformed::UnknownVersion(version), .. }) => {
                 Error::UnknownVersion { version }
             }
-            // The data file says nothing, and its journal says there was something; or a record was written whole and is not
-            // one there is.
-            found @ commit::Error::Journal(journal::Error::Used(_) | journal::Error::Record { .. }) => {
-                Error::Damaged(Refused(found))
-            }
+            // The data file says nothing, and its journal says there was something; a record was written whole and is not
+            // one there is; a segment's header is not one, or not of this database, or not of the number it is named by;
+            // a seal names a segment that is not the next; a data file whose header is written has no journal, which is
+            // made before it; no checkpoint a recovery may start from is whole; a commit done again comes to another
+            // content hash than its record says, as one begun from an older checkpoint than its session's does where the
+            // journal is cut short before that; or a record is of an epoch no kernel begins.
+            found @ (commit::Error::Journal(
+                journal::Error::Used(_)
+                | journal::Error::Record { .. }
+                | journal::Error::Segment { .. }
+                | journal::Error::Misnumbered { .. }
+                | journal::Error::OtherDatabase { .. }
+                | journal::Error::Seal { .. }
+                | journal::Error::NoJournal,
+            )
+            | commit::Error::NoCheckpoint
+            | commit::Error::Replayed { .. }
+            | commit::Error::EpochsSpent) => Error::Damaged(Refused(found)),
             commit::Error::System(fault) => faulted(fault),
             commit::Error::Unknown => Error::Unknown,
             commit::Error::NoLease => Error::NoLease,
@@ -1279,6 +1294,16 @@ impl ReadOnly {
         self.unlocked.borrow().seq()
     }
 
+    /// Read every page of the commit it reads, as [`Db::verify`] does, and write nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Damaged`] for the first page or value that is not what names it, and [`Error::Expired`] if a writer
+    /// moved the checkpoints past it while it read, as [`ReadOnly::read`] answers.
+    pub fn verify(&self) -> Result<Verified, Error> {
+        Ok(self.unlocked.borrow_mut().verify()?)
+    }
+
     /// Read, and answer with what `read` answered and the number of the commit it read.
     ///
     /// Each `read` ends by checking the journal's checkpoints, once for the whole `read` and not once a get: it reads
@@ -1613,6 +1638,46 @@ impl Db {
             let read = self.inner.hold.borrow_mut().changes(after);
             match read {
                 Ok(changes) => return Ok(changes),
+                Err(refused) => self.mend(&refused)?,
+            }
+        }
+        Err(Error::Poisoned)
+    }
+
+    /// What the database's files hold as of the newest commit: how the data file's pages are used, how much journal is
+    /// kept, and who reads ([`Stat`]). It writes nothing and marks no read expired; it catches up to the newest commit
+    /// under the writer lock, as a write's beginning does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WriteOpen`] while a unit of this database holds the writer; and what the kernel refused, after
+    /// recovering and attaching again.
+    pub fn stat(&self) -> Result<Stat, Error> {
+        for _ in 0..AGAIN {
+            let asked = self.inner.hold.borrow_mut().stat();
+            match asked {
+                Ok(stat) => return Ok(stat),
+                Err(refused) => self.mend(&refused)?,
+            }
+        }
+        Err(Error::Poisoned)
+    }
+
+    /// Read every page the newest commit reaches, and every value and long key that lies in pages of its own, from the
+    /// file and not from what was read before, each held to what names it ([`Verified`]). An open reads what was
+    /// written since the checkpoint before the newest, and a read what it is asked for; this reads all of it. It reads
+    /// under a kept read ([`Db::read_kept`]), so that what it reads is not given out again and it does not expire,
+    /// however long it takes, and writes nothing but that read's slot.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Damaged`] for the first page or value that is not what names it, its text saying which; and what the
+    /// kernel refused, after recovering and attaching again.
+    pub fn verify(&self) -> Result<Verified, Error> {
+        for _ in 0..AGAIN {
+            let read = self.inner.hold.borrow_mut().verify();
+            match read {
+                Ok(verified) => return Ok(verified),
                 Err(refused) => self.mend(&refused)?,
             }
         }

@@ -37,9 +37,12 @@ impl<F: File> Db<F> {
     fn verified(&mut self, since: Seq, again: Seq) -> Result<(), Error> {
         let commit = self.commits[self.commits.len() - 1];
         let Some(catalog) = commit.catalog else { return Ok(()) };
+        // The names are listed first: listing them sets the count out, and the catalog's walk counts what its names
+        // spill into, which nothing after it reads.
+        let names = self.trees(At::Newest)?;
         self.sets_out();
         self.verify_under(&catalog.child, commit.height, since, again)?;
-        for name in self.trees(At::Newest)? {
+        for name in names {
             if let Some(Tree { root: Some(Node::Page(root)), height, .. }) = self.committed(commit, &name)? {
                 self.verify_under(&root.child, height, since, again)?;
             }

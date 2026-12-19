@@ -27,7 +27,9 @@ built first, and everything else that was marked for it comes after it (the owne
    the kernel refused. Where it refused what the kernel read, the document now says what the kernel does. The one
    exception is a tree swapped with itself, which the kernel journalled as a swap of two: it now leaves the tree as it
    is and journals nothing, as the reference answers it.
-5. **`stat` and `verify` at the door.**
+5. **`stat` and `verify` at the door.** Built (2026-12-17): `Db::stat`, `Db::verify` and `ReadOnly::verify`, held by
+   `stat.every-page-counted`, `stat.reads-counted` and `verify.every-page-read`; and damage found anywhere is
+   `Error::Damaged` (design.md, What ships with it).
 
 Then the stage is passed, on one whole run started by hand at the commit that holds them. v3's word is given: elmdb's
 #382, merged 2026-12-17, says the door and the format serve it as they are ([below](#how-a-gate-is-passed)). What v3
@@ -593,7 +595,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   read.
 - **What a kept read holds back is not reported.** design.md has `stat` say what a running backup holds; a kept
   slot is told from the others only by its word for when its lease began, and nothing reads that out yet. Stage 5,
-  with `stat`.
+  with `stat`. Built (2026-12-17): `Stat::kept_reads`, `oldest_kept` and `held_by_kept`, the pages that commits after
+  the oldest kept read stopped using (`stat.reads-counted`).
 - **A key no record holds is refused.** A record is at most 1 MiB and an operation is never cut between records
   (`format::journal`). A value no record holds is written into pages of the write's own and linked, and bytes
   appended are added a record's worth at a time (Long values inside a write), but an operation whose key alone a
@@ -623,7 +626,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 - **How often a read of what was dropped was put off is not reported.** A commit, once made, reads some of what
   earlier commits dropped whole; a read the system refuses there is put off and not lost, since the subtree
   stays among those dropped and the next commit reads it. The kernel counts each (`Db::put_off`), and nothing
-  tells a caller. Stage 5, with `stat`.
+  tells a caller. Stage 5, with `stat`. Built (2026-12-17): `Stat::put_off`, of the process since it opened, and
+  `Stat::dropped`, the subtrees not yet taken apart.
 - **A value in pages of its own is written again whenever its leaf is.** A leaf read into memory holds its
   values whole, and written again it spills each of them again, changed or not: a put beside a large value
   costs that value's pages. Stage 4, with big values, where a value's pages are named and left where they lie. Built:
@@ -836,7 +840,9 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     length, pages kept, free and waiting, the journal's length, and readers. `Db::vacuum`, a step taken when asked,
     once the vacuum is in. And a hot backup is a kept read (`Db::read_kept`) exported, which `export` says. An export
     of a database made with `test_no_sync` is one too: its file begins as the database's does. Stage 5, with
-    `verify`, `stat`, `dump` and `export`; the vacuum's call once it lands.
+    `verify`, `stat`, `dump` and `export`; the vacuum's call once it lands. Built (2026-12-17): `Db::stat` has each of
+    those numbers, `file_bytes`, `kept`, `free`, `waiting`, `journal_bytes` and `reads`, and `Db::verify`; `dump`,
+    `export` and the vacuum's call come after stage 5.
 - **What v3's write path asks besides** (hardwood#204, from v3's write path spiked over the door: spankyed/elmdb,
   `spike/hardwood-v3-write-path` at bd044c4f). Each is decided here and built at stage 5 with the door's interface.
   - **A unit held, and not only a closure.** elmdb-node drives a unit from JavaScript one call at a time, and a closure
@@ -901,7 +907,9 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     Built (2026-12-07): `Unknown`, `NoLease`, `TooLarge`, `TreeThere`, `OutOfOrder`, `Changed`, `WriteOpen`,
     `Expired`, `Poisoned`, and for what an open finds `NotHardwood`, `UnknownVersion` and `Damaged`, which is also a
     database that does not verify: a page not whole or not what its parent says, read at any time, and whose text
-    says which page and what was wrong. A file with no room to grow is `Full`: the system's disk full or quota
+    says which page and what was wrong. Since 2026-12-17 it is also a value not what its hash says, a page whole and
+    not what the tree has there, and what the journal says that is damage (design.md, What ships with it): these
+    were `Other`. A file with no room to grow is `Full`: the system's disk full or quota
     reached (ENOSPC, EDQUOT, and Windows' disk-full codes), or the 2^48 pages a page number reaches, as design.md's
     failure table has it (found in review: it was `Other` at first, which a caller cannot match). A system's other
     refusals are `Io` by their kind. The rest is `Other(Refused)`, whose text says what it was and which has no accessor:
