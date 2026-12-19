@@ -197,6 +197,94 @@ fn a_staged_value_let_go_or_linked_gives_its_lease_back() {
 }
 
 #[test]
+fn a_unit_returns_dropped_leases_as_soon_as_it_lets_the_writer_go() {
+    let dir = fresh("unit-leases");
+    let db = Db::open(&dir).expect("it opens");
+    for round in 0..4 * LEASES {
+        let inside = db.stage(5000).expect("it is staged");
+        let between = db.stage(5000).expect("it is staged");
+        let mut unit = db.begin().expect("it begins");
+        unit.write(|tx| {
+            drop(inside);
+            assert_eq!(db.stage(5000).map(drop), Err(Error::WriteOpen));
+            tx.seq()
+        })
+        .expect("it takes the writer");
+        drop(between);
+        assert_eq!(db.stage(5000).map(drop), Err(Error::WriteOpen));
+        match round % 3 {
+            0 => unit.abort().expect("it gives up"),
+            1 => drop(unit),
+            _ => {
+                unit.commit().expect("it commits");
+            }
+        }
+        assert_eq!(db.stat().expect("it is counted").leased, 0, "round {round}");
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_link_dropped_before_the_write_ends_may_be_rolled_back_committed_or_refused() {
+    let dir = fresh("dropped-links");
+    let db = Db::open(&dir).expect("it opens");
+    let seal = |byte| {
+        let mut staged = db.stage(5000).expect("it is staged");
+        staged.fill(&[byte; 5000]).expect("it is filled");
+        staged.seal().expect("it is sealed")
+    };
+    let (kept, undone) = (seal(1), seal(2));
+    let mut unit = db.begin().expect("it begins");
+    unit.write(move |tx| tx.link(b"t", b"kept", &kept)).expect("it is linked");
+    let mark = unit.savepoint().expect("it is marked");
+    unit.write(|tx| tx.link(b"t", b"undone", &undone)).expect("it is linked");
+    drop(undone);
+    unit.rollback(mark).expect("the second link is undone");
+    unit.commit().expect("the first link commits");
+    assert_eq!(db.stat().expect("it is counted").leased, 0);
+    assert_eq!(read(&db, b"kept"), Some(vec![1; 5000]));
+    assert_eq!(read(&db, b"undone"), None);
+
+    let twice = seal(3);
+    let refused = db.write(move |tx| {
+        tx.link(b"t", b"one", &twice)?;
+        tx.link(b"t", b"two", &twice)
+    });
+    assert_eq!(refused.map(drop), Err(Error::from(commit::Error::NotLeased)));
+    assert_eq!(db.stat().expect("it is counted").leased, 0, "the commit was refused");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unplanted_loads_return_every_lease_on_an_early_exit() {
+    let dir = fresh("dropped-loads");
+    let db = Db::open(&dir).expect("it opens");
+    let load = || {
+        let mut loading = db.load();
+        // Inline values fill multiple leaves before sealing, so even the unfinished load holds leases.
+        for n in 0..200u8 {
+            loading.put(&[n], &[n; 512]).expect("it is given a row");
+        }
+        loading
+    };
+    let unfinished = load();
+    let before = db.stat().expect("it is counted").leased;
+    assert!(before > 0);
+    let unplanted = load().seal().expect("it is sealed");
+    assert!(db.stat().expect("it is counted").leased > before);
+    let refused = db.write(move |_| {
+        drop((unfinished, unplanted));
+        Err::<(), _>(Error::Reserved)
+    });
+    assert_eq!(refused.map(drop), Err(Error::Reserved));
+    assert_eq!(db.stat().expect("it is counted").leased, 0);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_lease_let_go_inside_a_write_is_given_up_with_the_database() {
     let dir = fresh("closed");
     let db = Db::open(&dir).expect("it opens");

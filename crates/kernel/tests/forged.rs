@@ -232,6 +232,13 @@ fn rows_and_names_out_of_order_are_refused() {
     }
     let (forged, root) = twice();
     assert_eq!(forged.of(root, 2).trees(At::Newest), Err(NO_TREE), "a name twice");
+    // Two otherwise valid empty trees on separate catalog leaves, the second name out of order.
+    let empty = [0; Entry::FIXED];
+    for name in [b"a", b"b"] {
+        let mut forged = Forged::new();
+        let names = (forged.leaf(&[(b"b", &empty)]), forged.leaf(&[(name, &empty)]));
+        assert_eq!(forged.of_names(names).verify(Seq::NONE), Err(NO_TREE));
+    }
 }
 
 /// A leaf with no rows under branches that each name the one below thirty times over: nothing is out of order, for there

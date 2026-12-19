@@ -256,7 +256,7 @@ fn a_byte_changed_in_any_page_the_newest_commit_reaches_is_found() {
     let runs: u64 = newest.runs.iter().map(|(_, pages)| pages).sum();
     let heads = newest.reached.len() as u64 - newest.leaves - newest.branches - runs;
     assert!(newest.branches > 0 && runs > 0 && heads > 0 && !chain.is_empty(), "{heads} heads: {newest:?}");
-    assert!(whole.pages >= newest.leaves + newest.branches + chain.len() as u64, "{whole:?}");
+    assert_eq!(whole.pages, pages.len() as u64, "{whole:?}");
     let mut writer = machine.process();
     let mut data = writer.data().expect("there is data");
     for page in pages {
@@ -302,6 +302,9 @@ fn an_open_that_writes_nothing_verifies_the_checkpoint_it_stands_on() {
     let mut unlocked = Unlocked::open(machine.process(), WHICH, LEAST).expect("it opens");
     let whole = unlocked.verify().expect("it verifies");
     assert_eq!((unlocked.on(), whole.seq), (checkpoint, checkpoint));
+    assert_eq!(whole.pages, pages.len() as u64);
+    assert_eq!(whole.visible, unlocked.seq());
+    assert!(whole.visible > whole.seq);
     let mut writer = machine.process();
     let mut data = writer.data().expect("there is data");
     for page in pages {

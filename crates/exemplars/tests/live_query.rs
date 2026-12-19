@@ -3,8 +3,8 @@
 //!
 //! A watch is the answer, the commit it was read at, and the ranges the read touched (`Db::read_tracked`). After a
 //! commit it asks for every commit since (`Db::changes`) and is stale if one of them says it changed a range that
-//! meets one of its own. A watch the journal no longer holds every commit for asks the stamps of each of its ranges
-//! instead (`Snap::changed_since`), and a change of the names of the trees is stale whatever the stamps say.
+//! meets one of its own. If the journal no longer covers the read, the snapshot checks all
+//! dependencies together, including the names of trees and any native cursors.
 
 mod helper;
 
@@ -21,8 +21,6 @@ struct View {
     orders: u64,
     total: Option<Vec<u8>>,
 }
-
-const ALL: (Bound<Vec<u8>>, Bound<Vec<u8>>) = (Bound::Unbounded, Bound::Unbounded);
 
 fn region(name: &str) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
     (Bound::Included(format!("{name}/").into_bytes()), Bound::Excluded(format!("{name}0").into_bytes()))
@@ -53,50 +51,29 @@ impl Watch {
         Watch { name, shown, read_at, ranges, runs: 1 }
     }
 
-    /// Whether a commit after the one read changed what was read.
-    fn stale(&self, db: &Db) -> bool {
+    /// A clean check advances only to the last commit it actually checked. Another writer can publish
+    /// between this check and any later call to Db::committed.
+    fn checked(&self, db: &Db) -> (bool, Seq) {
         match db.changes(self.read_at).expect("the journal is read") {
-            Some(commits) => commits.iter().any(|(_, changed)| self.ranges.meets(changed)),
-            // Fallen behind the journal: the stamps, range by range, of each tree it read; and of a name it read whose
-            // tree's keys it did not, the whole tree. A listing of the names has no stamp and is stale.
-            None => {
-                db.read(|snap| {
-                    let trees: Vec<&[u8]> = self.ranges.of_trees().map(|(tree, _)| tree).collect();
-                    for (tree, ranges) in self.ranges.of_trees() {
-                        for range in ranges {
-                            if snap.changed_since(tree, range, self.read_at)? {
-                                return Ok(true);
-                            }
-                        }
-                    }
-                    for name in self.ranges.of_catalog() {
-                        match name {
-                            (Bound::Included(one), Bound::Included(end)) if one == end => {
-                                if !trees.contains(&one.as_slice()) && snap.changed_since(one, &ALL, self.read_at)? {
-                                    return Ok(true);
-                                }
-                            }
-                            _ => return Ok(true),
-                        }
-                    }
-                    Ok::<_, Error>(false)
-                })
-                .expect("it reads")
-                .0
-            }
+            Some(commits) => (
+                commits.iter().any(|(_, changed)| self.ranges.meets(changed)),
+                commits.last().map_or(self.read_at, |(seq, _)| *seq),
+            ),
+            None => db.read(|snap| snap.ranges_changed_since(&self.ranges, self.read_at)).expect("it reads"),
         }
     }
 
     /// After a commit: run the read again if it is stale, and say whether it ran. Either way the watch is of the
     /// newest commit after, since a commit that did not change what it read leaves the answer as it is.
     fn after_a_commit(&mut self, db: &Db) -> bool {
-        if self.stale(db) {
+        let (stale, through) = self.checked(db);
+        if stale {
             let (shown, read_at, ranges) = view(db, self.name).expect("it reads");
             (self.shown, self.read_at, self.ranges) = (shown, read_at, ranges);
             self.runs += 1;
             return true;
         }
-        self.read_at = db.committed();
+        self.read_at = through;
         false
     }
 }
@@ -192,10 +169,10 @@ fn a_watch_behind_the_journal_asks_the_stamps() {
         db.write(|tx| tx.put(b"bulk", &n.to_be_bytes(), &vec![n as u8; 900 << 10]).map(|_| ())).expect("it commits");
     }
     assert_eq!(db.changes(eu.read_at).expect("the journal is read"), None, "the journal was trimmed past the watch");
-    assert!(!eu.stale(&db), "the stamps say the region is as it was");
+    assert!(!eu.checked(&db).0, "the stamps say the region is as it was");
     put(&db, b"orders", "eu/2");
     assert_eq!(db.changes(eu.read_at).expect("the journal is read"), None, "still behind it");
-    assert!(eu.stale(&db), "the stamps say the region changed");
+    assert!(eu.checked(&db).0, "the stamps say the region changed");
     assert!(eu.after_a_commit(&db));
     assert_eq!((eu.shown.orders, eu.runs), (2, 2));
 }

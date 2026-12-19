@@ -127,6 +127,7 @@ fn rooms_held() -> i64 {
 struct Counts {
     asked: AtomicU64,
     copying: AtomicU64,
+    listings: AtomicU64,
     copies: AtomicU64,
     copied: AtomicU64,
     of_data: AtomicU64,
@@ -334,6 +335,7 @@ impl System for Counted {
     }
 
     fn segments(&self) -> Result<Vec<u64>, Fault> {
+        self.counts.listings.fetch_add(1, Relaxed);
         self.directory.segments()
     }
 
@@ -1369,4 +1371,35 @@ fn what_undoes_a_write_s_changes_of_the_space_is_kept_in_room_the_space_has() {
     let after = most_asked_at_once();
     assert!(after >= 800 * 32, "the mark after a long write asks for room of its own: {after}");
     space.assert_whole();
+}
+
+/// Checking a snapshot at the head does no journal work even under the writer lock.
+#[test]
+fn a_watch_and_an_upgrade_at_the_published_head_skip_the_journal() {
+    let dir = fresh("at-head");
+    let counts = Arc::new(Counts::default());
+    let directory = Directory::open(&dir).expect("it opens").without_sync();
+    let system = Counted { directory, counts: Arc::clone(&counts) };
+    let mut hold = Hold::make(system, PAGE, WHICH, LEAST, 1).expect("it is made");
+    for n in 0..32u8 {
+        hold.transact(|tree| tree.put(b"t", b"k", &[n; 8192]).map(|_| ())).expect("it commits");
+    }
+    let mut reader = hold.read().expect("a snapshot");
+    reader
+        .read(|tree| {
+            tree.track();
+            tree.get(At::Newest, b"t", b"k").map(|_| ())
+        })
+        .expect("the key is read");
+    let before = counts.read();
+    let listings = counts.listings.load(Relaxed);
+    assert_eq!(hold.changes(reader.seq()), Ok(Some(Vec::new())));
+    hold.begin_from(reader, 1).expect("nothing changed");
+    hold.tree().rollback(1).expect("the mark was preserved");
+    hold.give_up().expect("the writer is released");
+    let cost = counts.read().since(before);
+    assert_eq!(cost.copies, cost.of_data, "no journal reads");
+    assert_eq!(counts.listings.load(Relaxed), listings, "no segment listings");
+    drop(hold);
+    let _ = std::fs::remove_dir_all(dir);
 }
