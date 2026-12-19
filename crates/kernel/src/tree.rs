@@ -3120,6 +3120,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn verifying_leaves_the_user_pages_for_the_reads_that_need_them() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        for n in 0..100u32 {
+            db.put(b"t", &n.to_be_bytes(), &[7; 250]).expect("it is put");
+        }
+        db.commit().expect("it commits");
+        let pages = tree_pages(&mut db);
+        assert!(pages.len() > 4);
+        db.forget();
+        let before = db.store().pages_read();
+        db.verify(Seq::NONE).expect("it verifies");
+        assert!(db.store().pages_read() - before > pages.len() as u64, "the tree and its catalog were read");
+        assert!(pages.iter().all(|page| !db.kept.has(*page)), "a walk leaves no user pages in the cache");
+        let key = 7u32.to_be_bytes();
+        assert!(db.get(At::Newest, b"t", &key).expect("it is read").is_some());
+        assert!(pages.iter().any(|page| db.kept.has(*page)), "the read keeps its own pages");
+    }
+
     /// Every page of the newest commit's tree `t`, but those of keys and values in pages of their own.
     fn tree_pages(db: &mut Db<Memory>) -> BTreeSet<PageNumber> {
         let newest = db.commits[db.commits.len() - 1];

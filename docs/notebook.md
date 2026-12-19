@@ -365,6 +365,14 @@ For the kernel's writer and the reviewer to fill from their own work: a defect a
 was written, a survivor of a mutant run that showed a test checked nothing, a property no run could break. Each
 with what kind of check it was, and whether a test of the ordinary kind would have found it.
 
+- **2026-12-18, elmdb integration. Verifying a checkpoint filled the application's cache.** Elmdb's release
+  check opened a graph, read one row and changed it. From 5,000 to 10,000 entities it kept another 183,948
+  bytes, against 160,000 allowed. A heap profile attributed 106,912 bytes of that difference to whole pages
+  from the verification walk. The catalog is used again to find the trees. The pages below their roots
+  are read in a single pass, so the walk now shares its own small cache across all those trees. A first
+  application lookup may copy a page again. The checksums, stamp comparisons and spill checks stay in place.
+  `verifying_leaves_the_user_pages_for_the_reads_that_need_them` checks both the walk and the later read.
+
 - **2026-12-11, the kernel's writer. A panic in the mark left the writer lock held for good.** D2c's first build
   marked why the writer lock was held just after taking it, and made the guard that lets the lock go on an unwind
   after that. The mark may call the system to wake a waiter, and a panic there unwound past a lock with no guard:

@@ -41,10 +41,13 @@ impl<F: File> Db<F> {
         // spill into, which nothing after it reads.
         let names = self.trees(At::Newest)?;
         self.sets_out();
-        self.verify_under(&catalog.child, commit.height, since, again)?;
+        // The catalog is read again to find each tree. The walk below those roots is one pass.
+        // Reuse a branch and a leaf across all trees without displacing or retaining application pages.
+        self.verify_under(&catalog.child, commit.height, since, again, None)?;
+        let mut walk = Kept::new(1);
         for name in names {
             if let Some(Tree { root: Some(Node::Page(root)), height, .. }) = self.committed(commit, &name)? {
-                self.verify_under(&root.child, height, since, again)?;
+                self.verify_under(&root.child, height, since, again, Some(&mut walk))?;
             }
         }
         Ok(())
@@ -52,12 +55,20 @@ impl<F: File> Db<F> {
 
     /// Every page under a child stamped after `since`, held to what its parent says, with what it spills; and those
     /// not stamped after `again` written again.
-    fn verify_under(&mut self, child: &Child, level: u8, since: Seq, again: Seq) -> Result<(), Error> {
+    fn verify_under(
+        &mut self,
+        child: &Child,
+        level: u8,
+        since: Seq,
+        again: Seq,
+        mut walk: Option<&mut Kept>,
+    ) -> Result<(), Error> {
         if child.stamp <= since {
             return Ok(());
         }
         self.goes_into(1)?;
-        let bytes = self.store.page(&mut self.kept, child.page, Some((child.checksum, child.stamp)))?;
+        let kept = walk.as_deref_mut().unwrap_or(&mut self.kept);
+        let bytes = self.store.page(kept, child.page, Some((child.checksum, child.stamp)))?;
         let (mut spills, mut children) = (Vec::new(), Vec::new());
         match (page::Header::read(&bytes)?.kind, level) {
             (Kind::Leaf, 1) => {
@@ -86,6 +97,7 @@ impl<F: File> Db<F> {
         if written {
             own(&mut self.store)?.write(child.page, &bytes)?;
         }
+        drop(bytes);
         for spill in &spills {
             // What lies elsewhere is of one cell, or of one entry, alone.
             self.goes_into(spill.len.div_ceil(self.store.page_size() as u64))?;
@@ -96,7 +108,7 @@ impl<F: File> Db<F> {
             }
         }
         for child in &children {
-            self.verify_under(child, level - 1, since, again)?;
+            self.verify_under(child, level - 1, since, again, walk.as_deref_mut())?;
         }
         Ok(())
     }
