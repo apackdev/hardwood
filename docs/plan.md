@@ -522,8 +522,6 @@ Not claims yet: each needs a decision before it can be one.
   number has not moved. That is the check again, kept for the one path, and it does not rest on what a writer
   gives: so it holds under either start. `reclaim.rs` holds it (`Root::AsHeldWhereNewest`, #373).
 - Tail-merge exactness: that BM25 statistics and vector recall are the same with a tail as without.
-- Whether Electron's Crashpad pre-empts the fault handler on macOS. It can only be answered inside Electron, so its
-  check will live with elmdb's Node binding.
 - Which of the rules of which checkpoint a recovery starts from the kernel still needs, now that the empty database is
   held until a checkpoint is published before the newest (#428). In `stands.rs`'s runs, every checkpoint but the newest
   verified whole and the empty database tried while the journal is whole are no longer reached without: what a
@@ -739,20 +737,20 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   reaches read as zeros, and are told as damaged, poisoning the store, where `pread` says they are past the end.
   No read a snapshot makes reaches them, since a cut takes only what is free and no lower than what is leased, so
   what differs is how a read that should not have been made is named. Stage 5, with the door's interface.
-- **The map's handler runs on two of its four targets.** The handler and the copy (`crates/sys/src/mapped.rs`) are run
+- **The map's handler runs on three of its four targets.** The handler and the copy (`crates/sys/src/mapped.rs`) are run
   by `crates/sys/tests/mapped.rs`, which reads and faults through them, and faults in children where the handler
   before is the system's, a plain one and one given the fault's information, and signals raised in children where it
-  is the system's or a plain one for that signal alone, on Linux on x86 and macOS on Arm, where CI runs. Linux on Arm
-  and macOS on x86, whose signal contexts are read by branches of their own, were compiled and assembled by hand and
-  are run nowhere. No plant of the handler, the copy's way out or the chaining to the handler before is run on a
+  is the system's or a plain one for that signal alone, on Linux on x86 and macOS on Arm, where CI runs. Linux on Arm,
+  whose signal context is read by a branch of its own, is run by `hosts.yml`. macOS on x86, which has one too, was
+  compiled and assembled by hand and is run nowhere. No plant of the handler, the copy's way out or the chaining to the handler before is run on a
   machine of ours, since they raise real signals: their mutants are run by the mutants workflow in CI, on Linux on x86
   (#222). Stage 5.
-- **The map's handler is not held in a JS host.** A host's runtime puts handlers of its own, and what the
-  crate's tests show of one put before it is not shown of these: Node's handler for WebAssembly's traps is put
-  before this one, which is the order that sends a trap to it; a handler left pointing into a library that was
-  unloaded, which the chain would call; and on macOS a crash reporter, Electron's, that takes `EXC_BAD_ACCESS` as
-  a Mach exception before it is a signal, so that a fault in the copy may never reach the handler. A probe in Node
-  and in Electron, each faulting in the copy and outside it, says. Stage 5, with v3's host.
+- **A crash reporter started after the map's handler, in the same process on Linux, reports a fault that was an error.**
+  It gets each fault first, writes a report of a crash, and sends the fault on, so the read answers its error and the
+  process goes on. It is so in Electron's main process alone (`crates/probes/tests/hosts.rs`): a process Electron starts
+  has the reporter from its beginning, and on macOS a reporter takes nothing that a handler has answered. Such a fault
+  is of a file cut short by something other than the kernel, or of a disk that fails. elmdb's binding says it: start
+  the reporter before a database is opened in the main process. After stage 5, with v3's host.
 - **Windows reads with `pread`.** The map there reserves address space and maps the file in sections as it
   grows, a path design.md's One reservation calls unverified, with its own fault handling (an in-page exception
   and a vectored handler). Stage 5.

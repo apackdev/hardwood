@@ -179,6 +179,7 @@ fn the_child() {
     assert_eq!(page(&one, 0), Ok(vec![0; 4096]));
     match how.as_str() {
         "unreadable" | "default" | "plain" | "told" => read_the_unreadable(),
+        "reads" => {}
         #[cfg(target_os = "linux")]
         "sent-ignored" => {
             // Each code a signal sent has here, `SI_TKILL` by `raise` and `SI_USER` as by `kill`, each sent to this
@@ -287,4 +288,38 @@ fn a_stack_that_overflows_is_said_as_the_standard_library_says_it() {
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("has overflowed its stack"), "{said}");
     assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{said}");
+}
+
+/// A program whose first argument is the path of a pipe nobody writes to reads through the map and goes on: what Linux
+/// says the program is called is that argument, and it is not opened to keep the program's own code in memory.
+#[test]
+fn a_program_named_as_a_pipe_is_not_opened_by_its_name() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::process::CommandExt as _;
+    let dir = fresh("named");
+    std::fs::create_dir_all(&dir).expect("it is made");
+    let pipe = dir.join("pipe");
+    let named = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("a path has no zero");
+    // SAFETY: a string with a zero at its end, there until the call returns.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0, "it is made");
+    let mut child = Command::new(std::env::current_exe().expect("it is known"))
+        .arg0(&pipe)
+        .args(["--exact", "the_child", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "reads")
+        .env(DIR, dir.join("data"))
+        .spawn()
+        .expect("it runs");
+    let began = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("it is waited for") {
+            break Some(status);
+        }
+        if began.elapsed() > std::time::Duration::from_secs(60) {
+            let _ = (child.kill(), child.wait());
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(status.is_some_and(|status| status.success()), "it reads and ends: {status:?}");
 }
