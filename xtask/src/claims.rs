@@ -425,6 +425,12 @@ const CLAIMS: &[Claim] = &[
         &[by(5, Sim)],
     ),
     claim(
+        "format.the-examples-are-the-kernel-s",
+        "Each example of the format's specification is byte for byte what the kernel writes of the rows it is said to be \
+         of, and the database shown whole there opens, from what is shown alone, to the rows said.",
+        &[by(5, Sim)],
+    ),
+    claim(
         "journal.a-whole-record-is-no-end",
         "A record that comes to its checksum and follows the one before it, and is not one this build knows, is refused \
          by every open, and never taken for where the journal ends; one that follows another record is taken for it.",
