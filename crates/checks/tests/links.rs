@@ -13,7 +13,8 @@ use hardwood_sim::machine::{Machine, Name, Process};
 const WHICH: [u8; 16] = *b"linked, let go. ";
 const PAGE: u64 = 4096;
 
-fn somebodys(machine: &Machine, hold: &mut Hold<Process>, at: &str) {
+/// Every page before the end is the newest commit's, free or waiting, and one of them alone.
+pub(crate) fn somebodys(machine: &Machine, hold: &mut Hold<Process>, at: &str) {
     hold.catch_up().expect("it follows");
     let file = machine.bytes(Name::Data).expect("there is data");
     let lock = hold.lock_file();

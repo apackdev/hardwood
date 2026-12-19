@@ -710,6 +710,12 @@ const CLAIMS: &[Claim] = &[
         only: None,
     },
     claim(
+        "durable.named-pages-stay",
+        "A page a record names, of a value linked or of a tree planted, holds what it did for as long as a recovery may \
+         start from before that record, whatever the transaction did with it after.",
+        &[by(5, Sim)],
+    ),
+    claim(
         "durable.one-sync-at-a-time-past-a-stopped-holder",
         "Across processes, opens of one process among them, at most one sync in flight, of the journal or a \
          checkpoint's of the data file, is a living process's that holds the sync lock; a sync is begun without it \
