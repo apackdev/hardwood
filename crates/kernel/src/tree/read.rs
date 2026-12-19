@@ -1197,6 +1197,36 @@ impl<F: File> Db<F> {
         self.reading(at, tree, |_, tree| Ok(tree.map(|tree| tree.created)))
     }
 
+    /// Whether the newest committed catalog has any name besides [`EPOCHS`], including [`CURSORS`]. The
+    /// catalog of a write in progress is the one it began from. A read-only open that replayed the journal
+    /// uses the names it saw during replay instead of asking this of its checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// What reading the catalog root can answer.
+    pub fn has_user_trees(&mut self) -> Result<bool, Error> {
+        self.record(|read| {
+            // Taking the writer can itself create EPOCHS after a reopen. That alone must not refuse an upgrade.
+            read.names((Bound::Unbounded, Bound::Excluded(EPOCHS.to_vec())));
+            read.names((Bound::Excluded(EPOCHS.to_vec()), Bound::Unbounded));
+        });
+        let Some(root) = self.root(At::Newest)? else { return Ok(false) };
+        // A root with one child gives way to it at commit. Only a leaf can have a single name. A reader's
+        // root has no count (follow_root_to_read), so use the leaf itself, already kept when a snapshot begins.
+        if root.height > 1 {
+            return Ok(true);
+        }
+        let child = root.child;
+        let bytes = self.store.page(&mut self.kept, child.page, Some((child.checksum, child.stamp)))?;
+        let leaf = Leaf::open(&bytes)?;
+        if leaf.len() > 1 {
+            return Ok(true);
+        }
+        // A name with a spill cannot be this short. Even a very long name costs no further page.
+        let key = leaf.key(0)?;
+        Ok(key.rest.is_some() || EPOCHS.strip_prefix(leaf.prefix()) != Some(key.here))
+    }
+
     /// The names of the trees there are, in order.
     ///
     /// # Errors

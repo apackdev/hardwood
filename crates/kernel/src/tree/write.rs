@@ -1029,11 +1029,19 @@ impl<F: File> Db<F> {
     ///
     /// What reading the catalog can answer, and [`Error::NoWrite`] and [`Error::NoSuchHold`].
     pub fn content(&mut self, at: At) -> Result<Hash128, Error> {
+        self.content_and_user_trees(at).map(|(hash, _)| hash)
+    }
+
+    /// A read-only open already visits all the names to check the content hash of each replayed commit.
+    /// Keep whether any besides the epoch history remains, even if its tree is empty and adds zero to the hash.
+    pub(crate) fn content_and_user_trees(&mut self, at: At) -> Result<(Hash128, bool), Error> {
+        let trees = self.trees(at)?;
+        let user_trees = trees.iter().any(|name| name != EPOCHS);
         let mut sum = 0u128;
-        for tree in self.trees(at)? {
+        for tree in trees {
             sum = sum.wrapping_add(self.content_hash(at, &tree)?);
         }
-        Ok(sum.to_le_bytes())
+        Ok((sum.to_le_bytes(), user_trees))
     }
 
     /// Set a mark, and say its number: one more than the marks there are.

@@ -20,6 +20,13 @@ whoever writes this up.
 
 ## What was found
 
+- **2026-12-18, the kernel's writer. An empty database can have a catalog.** Reviewing the open in elmdb#382
+  showed that a caller inferred emptiness from a change query. A simple check for a catalog root under the
+  writer would refuse an empty database opened again, since beginning the next epoch can make that root.
+  A unit that tracked all names was refused at that very step, so the check and its tracked ranges both
+  exclude the epoch history. A read-only open needs the answer after journal replay, which can have made
+  or dropped the last user tree since the checkpoint.
+
 - **2026-12-11, the kernel's writer. design.md said segments were made ahead of need, and they never were.** W22,
   from hardwood-performance's count (97 segments made in 480 flushes of a reply appended to): design.md had said
   since 60ad280 that segments are made ahead, so that their syncs are never on a commit's path, and no claim held

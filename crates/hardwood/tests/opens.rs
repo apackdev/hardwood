@@ -92,6 +92,13 @@ fn a_feed_cap_keeps_the_journal_for_a_cursor_no_further_behind_than_it_says() {
         for n in 0..120u32 {
             db.write(|tx| tx.put(b"t", &n.to_be_bytes(), &[n as u8; 300 << 10])).expect("it is committed");
         }
+        let floor = db.changes_floor().expect("the retention boundary");
+        assert_eq!(first.seq >= floor, cap.is_none());
+        assert!(db.changes(floor).expect("at the boundary").is_some());
+        if floor != hardwood::Seq::NONE {
+            let before = hardwood::Seq::from_be_bytes((u64::from_be_bytes(floor.to_be_bytes()) - 1).to_be_bytes());
+            assert!(db.changes(before).expect("before the boundary").is_none());
+        }
         let held = db.changes(first.seq).expect("read");
         assert_eq!(held.is_some(), cap.is_none(), "{cap:?}");
         drop(db);

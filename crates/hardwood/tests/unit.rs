@@ -77,6 +77,46 @@ fn hardwood_ended() -> hardwood_kernel::tree::Error {
     hardwood_kernel::tree::Error::NoWrite
 }
 
+/// Asking only whether there are any trees still reads the catalog. A stale unit is refused, and one
+/// which asked nothing sees the current catalog when it takes the writer.
+#[test]
+fn a_unit_tracks_user_trees_and_the_writer_checks_its_own_start() {
+    let dir = fresh("user-trees");
+    let db = Db::open(&dir).expect("it opens");
+    let mut stale = db.begin().expect("it begins");
+    let mut writer = db.begin().expect("it begins");
+    let empty = db.load().seal().expect("an empty tree");
+    db.write(|tx| tx.plant(b"foreign", &empty)).expect("another writer commits");
+    assert_eq!(stale.read(|snap| snap.has_user_trees()), Ok(false), "the original snapshot");
+    assert_eq!(stale.write(|tx| tx.put(b"meta", b"k", b"v")), Err(Error::Changed));
+    assert_eq!(writer.write(|tx| tx.started_with_user_trees()), Ok(true));
+    assert_eq!(writer.write(|tx| tx.drop_tree(b"foreign")), Ok(true));
+    assert_eq!(writer.read(|snap| snap.made(b"foreign")), Ok(None));
+    assert_eq!(writer.read(|snap| snap.has_user_trees()), Ok(true), "the commit under the write");
+    writer.commit().expect("the drop commits");
+    assert_eq!(db.read(|snap| snap.has_user_trees()).map(|(found, _)| found), Ok(false));
+    drop(stale);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On an empty database opened again, taking the writer can make the epoch history. That alone
+/// leaves the catalog answer unchanged and allows the caller's first write.
+#[test]
+fn the_epoch_history_alone_does_not_invalidate_a_unit_that_checked_for_user_trees() {
+    let dir = fresh("epochs-alone");
+    drop(Db::open(&dir).expect("it is made"));
+    let db = Db::open(&dir).expect("it opens again");
+    let mut unit = db.begin().expect("it begins");
+    assert_eq!(unit.read(|snap| snap.has_user_trees()), Ok(false));
+    assert_eq!(unit.write(|tx| tx.put(b"meta", b"k", b"v")), Ok(false));
+    assert_eq!(unit.read(|snap| snap.has_user_trees()), Ok(false), "the commit under the write");
+    unit.commit().expect("the first tree is made");
+    assert_eq!(db.read(|snap| snap.has_user_trees()).map(|(found, _)| found), Ok(true));
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A key a unit found absent is a read: a commit that puts it refuses the unit.
 #[test]
 fn a_unit_that_read_a_key_absent_is_refused_once_it_is_put() {

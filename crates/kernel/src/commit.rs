@@ -1446,25 +1446,46 @@ impl<S: System> Hold<S> {
     ///
     /// [`Error::Poisoned`] and [`Error::Expired`], as a read is refused, and what reading the journal refuses.
     pub fn changes(&mut self, after: Seq) -> Result<Option<Vec<(Seq, tracked::Ranges)>>, Error> {
+        let mut changes = Vec::new();
+        let floor = self.change_window(Some(after), &mut changes)?;
+        Ok((after >= floor).then_some(changes))
+    }
+
+    /// The least number after which the journal holds every change, as [Hold::changes] judges it.
+    /// Stops at the first published commit without collecting operations or ranges.
+    ///
+    /// # Errors
+    ///
+    /// As [Hold::changes].
+    pub fn changes_floor(&mut self) -> Result<Seq, Error> {
+        self.change_window(None, &mut Vec::new())
+    }
+
+    fn change_window(&mut self, after: Option<Seq>, changes: &mut Vec<(Seq, tracked::Ranges)>) -> Result<Seq, Error> {
         let committed = self.lock.committed();
         let (database, size) = (self.journal.database(), self.journal.size());
         let mut journal = Journal::open(&mut self.system, database, size)?;
         let mut reading = journal.read();
         // A trim deletes whole segments, so the journal may begin inside a transaction whose first parts are gone:
         // the first commit read is whole only if the end of a transaction was read before it.
-        let (mut changes, mut parts, mut first, mut ended) = (Vec::new(), Vec::new(), None, false);
+        let (mut parts, mut first, mut ended) = (Vec::new(), None, false);
         while let Some((_, record)) = reading.next(&mut self.system)? {
-            let done: Vec<tree::Done> = record.ops().filter_map(|op| tree::Done::of(&op)).collect();
+            let done = || record.ops().filter_map(|op| tree::Done::of(&op));
             match record.kind {
-                Kind::Part => parts.extend(done),
+                Kind::Part => {
+                    if after.is_some() {
+                        parts.extend(done());
+                    }
+                }
                 Kind::Seal { .. } => {}
                 Kind::Commit { seq, .. } if seq <= committed => {
                     first.get_or_insert((seq, ended));
-                    parts.extend(done);
-                    let all = core::mem::take(&mut parts);
+                    let Some(after) = after else { break };
                     if seq > after {
-                        changes.push((seq, tracked::dirty(&all)));
+                        parts.extend(done());
+                        changes.push((seq, tracked::dirty(&parts)));
                     }
+                    parts.clear();
                 }
                 Kind::Commit { .. } => break,
                 _ => {
@@ -1477,14 +1498,15 @@ impl<S: System> Hold<S> {
         // after it: the next place of its epoch, or the database's first. Where that cannot be told, across the
         // end of an epoch or with the journal beginning inside the commit, it is answered as not there: the stamps
         // answer instead, which costs more and misses nothing.
-        let held = match first {
-            None => committed <= after,
-            Some((first, _)) if first <= after => true,
-            Some((first, whole)) => whole && (Some(first) == after.next() || first == Seq::new(1, 1)),
+        let floor = match first {
+            None => committed,
+            Some((seq, false)) => seq,
+            Some((seq, true)) if seq == Seq::new(1, 1) => Seq::NONE,
+            Some((seq, true)) => Seq::new(seq.epoch(), seq.place().saturating_sub(1)),
         };
         // As a read ends: what was read under a flag set, or a generation moved, is not given.
         self.in_session()?;
-        Ok(held.then_some(changes))
+        Ok(floor)
     }
 
     /// Sleep until a commit after `after` is published, by any process, and say the committed number then; or
@@ -3307,6 +3329,8 @@ pub struct Unlocked<S: System> {
     on: Seq,
     /// The newest commit it replayed, or its checkpoint's: the commit it reads.
     seq: Seq,
+    /// Whether that commit has any tree besides the epoch history.
+    user_trees: bool,
     /// What the record of the checkpoint it stands on says of its catalog's root and of its space.
     standing: (Option<(Child, u8)>, Option<Spill>),
     db: Db<S::File>,
@@ -3370,6 +3394,7 @@ impl<S: System> Unlocked<S> {
             }
             None => return Err(Error::NoCheckpoint),
         };
+        let mut user_trees = tree.has_user_trees()?;
         tree.begin_in_memory(on)?;
         let mut newest = on;
         // A transaction's parts, read before its commit record: its operations are theirs and then the commit's.
@@ -3395,9 +3420,11 @@ impl<S: System> Unlocked<S> {
             for done in before.iter().chain(&record.ops) {
                 tree.apply(&done.op())?;
             }
-            if tree.content(At::Writing)? != content {
+            let (hash, present) = tree.content_and_user_trees(At::Writing)?;
+            if hash != content {
                 return Err(Error::Replayed { seq });
             }
+            user_trees = present;
             newest = seq;
         }
         tree.end_replay()?;
@@ -3407,6 +3434,7 @@ impl<S: System> Unlocked<S> {
             segment,
             on,
             seq: newest,
+            user_trees,
             standing,
             db: tree,
             journal,
@@ -3426,6 +3454,12 @@ impl<S: System> Unlocked<S> {
     #[must_use]
     pub fn seq(&self) -> Seq {
         self.seq
+    }
+
+    /// Whether the commit read after replay has any tree besides the epoch history.
+    #[must_use]
+    pub fn has_user_trees(&self) -> bool {
+        self.user_trees
     }
 
     /// Read: `read` is given the tree, to read at [`At::Writing`], and what it answers is answered once the

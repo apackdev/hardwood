@@ -9,7 +9,7 @@
 //!   the keys it passed over are what a key put among them would change;
 //! - a count, a sum, the least and greatest and a tree's content hash, their whole range;
 //! - a rank, every key before the one asked; a select, every key up to the one found, or the whole tree;
-//! - a listing of the trees, every name in the catalog.
+//! - a listing of the trees, every name in the catalog, and a check for user trees, every name except [`EPOCHS`].
 //!
 //! A read of a tree that is not there records what it asked of that name, which the tree's making then meets.
 //!

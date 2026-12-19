@@ -42,6 +42,7 @@ use hardwood_kernel::commit::{self, Hold, Lease, Reader, Unlocked};
 pub use hardwood_kernel::commit::{Durability, Stat, Verified};
 use hardwood_kernel::journal::{self, Journal, SEGMENT};
 use hardwood_kernel::store;
+pub use hardwood_kernel::store::ReadCounts;
 use hardwood_kernel::system::Fault;
 pub use hardwood_kernel::tracked::Ranges;
 use hardwood_kernel::tree::{self, At, Db as Tree};
@@ -667,6 +668,17 @@ impl Tx<'_> {
         Ok(self.tree.seq(At::Newest)?)
     }
 
+    /// Exactly whether the commit this write reads from ([`Tx::reads_from`]) has any tree besides the kernel's
+    /// epoch history, as [`Snap::has_user_trees`] defines it. This is a constant-time check under the writer
+    /// lock. Creating or dropping trees in this write leaves its answer unchanged.
+    ///
+    /// # Errors
+    ///
+    /// What reading the catalog root refuses.
+    pub fn started_with_user_trees(&mut self) -> Result<bool, Error> {
+        Ok(self.tree.has_user_trees()?)
+    }
+
     /// The number this write commits as, if it commits: given as it began, under the writer lock. A number worked out
     /// from one read before the write is not it: another process may commit between, and at the end of an epoch the
     /// one after has no place, the next epoch's own commit coming before this one. A row that says which commit wrote
@@ -704,13 +716,20 @@ impl Tx<'_> {
 /// writes is its write.
 pub struct Snap<'r> {
     tree: &'r mut Tree<Handle>,
-    /// How many pages its tree had read from the file when the closure was given it.
-    from: u64,
+    /// What its store had read when the closure was given this snapshot.
+    from: ReadCounts,
     /// What it reads: the newest commit its tree has, or the write that is open.
     at: At,
+    /// A read-only open knows this of the replayed commit, whose catalog may differ from the checkpoint's.
+    replayed_user_trees: Option<bool>,
 }
 
-impl Snap<'_> {
+impl<'r> Snap<'r> {
+    fn new(tree: &'r mut Tree<Handle>, at: At) -> Self {
+        let from = tree.store().read_counts();
+        Self { tree, from, at, replayed_user_trees: None }
+    }
+
     /// The commit this snapshot is of: what [`Db::read`] answers with once the closure returns, given inside it. Of a
     /// unit that has written, it reads its write, and this is the number the write commits as if it commits, as
     /// [`Tx::seq`] says: a write that changes nothing commits nothing.
@@ -722,12 +741,18 @@ impl Snap<'_> {
         Ok(self.tree.seq(self.at)?)
     }
 
-    /// How many pages this snapshot has read from the file since the closure was given it: a page it had in memory
-    /// already is not one. A count, an offset and the row at an offset each read as many as the tree is high, or
-    /// fewer; a scan reads every page it passes.
+    /// Whole tree pages copied from the file since the closure began. Pages already kept in memory, reads
+    /// by parts and spilled data are excluded. See [`Snap::read_counts`] for the bytes copied by each path.
     #[must_use]
     pub fn pages_read(&self) -> u64 {
-        self.tree.store().pages_read() - self.from
+        self.tree.store().pages_read().wrapping_sub(self.from.pages_read)
+    }
+
+    /// Copies from the data file since the closure began, including reads of parts of pages and spilled data.
+    /// Like [`Snap::pages_read`], this includes nested reads that use the same store.
+    #[must_use]
+    pub fn read_counts(&self) -> ReadCounts {
+        self.tree.store().read_counts().since(self.from)
     }
 
     /// What is under `key` in `tree`.
@@ -865,6 +890,25 @@ impl Snap<'_> {
         Ok(self.tree.changed_since(self.at, tree, range, since)?)
     }
 
+    /// Exactly whether this snapshot's commit has any tree besides the kernel's epoch history. An empty named
+    /// tree counts, as does the kernel's cursor tree, even once its last cursor has gone. Dropping the last
+    /// such tree makes the answer false. The check takes constant time in the size of the catalog.
+    /// A tracked read records every name except the epoch history.
+    ///
+    /// A [`ReadOnly`] snapshot includes journal replay. Once a [`Unit`] writes this asks about the commit its
+    /// write began from, excluding its own changes. Before initializing a database, check again under the
+    /// writer lock with [`Tx::started_with_user_trees`].
+    ///
+    /// # Errors
+    ///
+    /// What reading the catalog root refuses.
+    pub fn has_user_trees(&mut self) -> Result<bool, Error> {
+        match self.replayed_user_trees {
+            Some(found) => Ok(found),
+            None => Ok(self.tree.has_user_trees()?),
+        }
+    }
+
     /// Whether the trees named in `names` may be other than they were as of commit `since`, by the stamps: there or
     /// not, which tree, and what each holds. No only where they cannot. A watch that read names ([`Ranges::of_catalog`]),
     /// listing the trees among them, and fell behind the journal asks this of each range of them.
@@ -938,8 +982,7 @@ impl Unit<'_> {
             Is::Reading { reader, .. } => {
                 let mut failed = None;
                 let answer = reader.read(|tree| {
-                    let from = tree.store().pages_read();
-                    read(&mut Snap { tree, from, at: At::Newest }).map_err(|error| {
+                    read(&mut Snap::new(tree, At::Newest)).map_err(|error| {
                         failed = Some(error);
                         tree::Error::NoWrite
                     })
@@ -958,8 +1001,7 @@ impl Unit<'_> {
             Is::Writing => {
                 let mut hold = self.db.inner.hold.borrow_mut();
                 let tree = hold.tree();
-                let from = tree.store().pages_read();
-                read(&mut Snap { tree, from, at: At::Writing })
+                read(&mut Snap::new(tree, At::Writing))
             }
             Is::Ended => Err(E::from(Error::from(tree::Error::NoWrite))),
         }
@@ -1253,6 +1295,7 @@ fn attach(dir: &Path, options: Options) -> Result<Hold<Directory>, Error> {
 /// [`Error::Expired`] after; it is then opened again to read what was written since. On media nobody writes, a read
 /// never expires.
 pub struct ReadOnly {
+    page_size: u32,
     unlocked: RefCell<Unlocked<Directory>>,
 }
 
@@ -1285,7 +1328,13 @@ impl ReadOnly {
         }
         let header = Header::from_bytes(&bytes).map_err(|why| stored(store::Error::NotADatabase(why)))?;
         let unlocked = Unlocked::open(directory, header.database(), SEGMENT)?;
-        Ok(ReadOnly { unlocked: RefCell::new(unlocked) })
+        Ok(ReadOnly { page_size: header.page_size(), unlocked: RefCell::new(unlocked) })
+    }
+
+    /// The page size in the file header, in bytes, as [`Db::page_size`].
+    #[must_use]
+    pub fn page_size(&self) -> u32 {
+        self.page_size
     }
 
     /// The commit it reads.
@@ -1318,10 +1367,12 @@ impl ReadOnly {
     /// the commit it read.
     pub fn read<T, E: From<Error>>(&self, read: impl FnOnce(&mut Snap<'_>) -> Result<T, E>) -> Result<(T, Seq), E> {
         let mut unlocked = self.unlocked.borrow_mut();
+        let user_trees = unlocked.has_user_trees();
         let mut failed = None;
         let answer = unlocked.read(|tree| {
-            let from = tree.store().pages_read();
-            read(&mut Snap { tree, from, at: At::Writing }).map_err(|error| {
+            let mut snap = Snap::new(tree, At::Writing);
+            snap.replayed_user_trees = Some(user_trees);
+            read(&mut snap).map_err(|error| {
                 failed = Some(error);
                 tree::Error::NoWrite
             })
@@ -1609,8 +1660,7 @@ impl Db {
             if tracked {
                 tree.track();
             }
-            let from = tree.store().pages_read();
-            let answer = read(&mut Snap { tree, from, at: At::Newest }).map_err(|error| {
+            let answer = read(&mut Snap::new(tree, At::Newest)).map_err(|error| {
                 failed = Some(error);
                 tree::Error::NoWrite
             });
@@ -1638,6 +1688,24 @@ impl Db {
             let read = self.inner.hold.borrow_mut().changes(after);
             match read {
                 Ok(changes) => return Ok(changes),
+                Err(refused) => self.mend(&refused)?,
+            }
+        }
+        Err(Error::Poisoned)
+    }
+
+    /// The smallest `after` for which [`Db::changes`] would return `Some` at the time of this read.
+    /// Reads only through the first published commit and builds no ranges. A later trim can move the
+    /// boundary. This neither pins the journal nor establishes that the number was itself a commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::changes`].
+    pub fn changes_floor(&self) -> Result<Seq, Error> {
+        for _ in 0..AGAIN {
+            let read = self.inner.hold.borrow_mut().changes_floor();
+            match read {
+                Ok(floor) => return Ok(floor),
                 Err(refused) => self.mend(&refused)?,
             }
         }

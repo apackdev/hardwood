@@ -408,6 +408,37 @@ fn is_a_branch(bytes: &[u8]) -> bool {
     page::Header::read(bytes).is_ok_and(|header| header.kind == page::Kind::Branch)
 }
 
+/// Copies from the data file. Each byte copied belongs to just one of the three byte counts.
+/// These count bytes brought into memory, whether the system had them cached or had to read them from disk.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct ReadCounts {
+    /// Whole tree pages copied, excluding pages already kept in memory.
+    pub pages_read: u64,
+    /// Bytes in those whole pages.
+    pub page_bytes: u64,
+    /// Bytes copied by part from tree pages. A walk can copy a whole leaf this way.
+    pub partial_bytes: u64,
+    /// Copies of spilled data, including values and long keys. One copy may span several pages.
+    pub overflow_reads: u64,
+    /// Bytes copied by those reads, without rounding up to a page boundary.
+    pub overflow_bytes: u64,
+}
+
+impl ReadCounts {
+    /// The copies since an earlier reading of the same store.
+    #[must_use]
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            pages_read: self.pages_read.wrapping_sub(earlier.pages_read),
+            page_bytes: self.page_bytes.wrapping_sub(earlier.page_bytes),
+            partial_bytes: self.partial_bytes.wrapping_sub(earlier.partial_bytes),
+            overflow_reads: self.overflow_reads.wrapping_sub(earlier.overflow_reads),
+            overflow_bytes: self.overflow_bytes.wrapping_sub(earlier.overflow_bytes),
+        }
+    }
+}
+
 /// The data file as numbered pages.
 #[derive(Debug)]
 pub struct Store<F: File> {
@@ -433,10 +464,11 @@ pub struct Store<F: File> {
     /// Whether the store is one a hold's readers share: it poisons nothing, and its end follows the file.
     reading: bool,
     poisoned: AtomicBool,
-    /// How many pages have been copied out of the file: a read that found the page kept in memory is not one.
-    read: AtomicU64,
-    /// How many bytes have been copied out of the file, in whole pages and in parts of them.
-    bytes: AtomicU64,
+    /// Copies made since open. A store is one thread's and its page size is fixed.
+    read: Cell<u64>,
+    partial_bytes: Cell<u64>,
+    overflow_reads: Cell<u64>,
+    overflow_bytes: Cell<u64>,
     /// How many pages have been held to their structure: a read that found it held already is not one.
     held: AtomicU64,
     /// How many pages it laid were spared that pass when they were read back.
@@ -574,8 +606,10 @@ impl<F: File> Store<F> {
             believed: RefCell::new(Vec::new()),
             reading: false,
             poisoned: AtomicBool::new(false),
-            read: AtomicU64::new(0),
-            bytes: AtomicU64::new(0),
+            read: Cell::new(0),
+            partial_bytes: Cell::new(0),
+            overflow_reads: Cell::new(0),
+            overflow_bytes: Cell::new(0),
             held: AtomicU64::new(0),
             spared: AtomicU64::new(0),
             #[cfg(debug_assertions)]
@@ -821,7 +855,7 @@ impl<F: File> Store<F> {
             }
             copied => copied?,
         }
-        self.bytes.fetch_add(into.len() as u64, Ordering::Relaxed);
+        self.partial_bytes.set(self.partial_bytes.get().wrapping_add(into.len() as u64));
         Ok(())
     }
 
@@ -856,8 +890,7 @@ impl<F: File> Store<F> {
             }
             copied => copied?,
         }
-        self.read.fetch_add(1, Ordering::Relaxed);
-        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        self.read.set(self.read.get().wrapping_add(1));
         if expected.is_none_or(|expected| self.belief(number) != expected) {
             if let Err(why) = page::check_by(&bytes, |before, input| self.file.crc32c(before, input)) {
                 return self.damaged(Error::Damaged { page, why });
@@ -881,14 +914,28 @@ impl<F: File> Store<F> {
     /// against one that walks, which a page kept in memory does not count toward.
     #[must_use]
     pub fn pages_read(&self) -> u64 {
-        self.read.load(Ordering::Relaxed)
+        self.read.get()
     }
 
     /// How many bytes have been copied out of the file since the store was opened, in whole pages
     /// ([`Store::page`]) and in parts of them ([`Store::part`]): what a read brings into memory to answer.
     #[must_use]
     pub fn bytes_copied(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed)
+        let counts = self.read_counts();
+        counts.page_bytes.wrapping_add(counts.partial_bytes)
+    }
+
+    /// Copies from the data file since open, including [`Store::read_spilled`].
+    #[must_use]
+    pub fn read_counts(&self) -> ReadCounts {
+        let pages_read = self.pages_read();
+        ReadCounts {
+            pages_read,
+            page_bytes: pages_read.wrapping_mul(self.page_size() as u64),
+            partial_bytes: self.partial_bytes.get(),
+            overflow_reads: self.overflow_reads.get(),
+            overflow_bytes: self.overflow_bytes.get(),
+        }
     }
 
     /// How many times a page has been held to its structure since the store was opened
@@ -1201,7 +1248,10 @@ impl<F: File> Store<F> {
         let end = skip.checked_add(into.len() as u64).ok_or(Error::NoSuchPage(first))?;
         let at = self.within(first, end.div_ceil(page))?;
         self.asks()?;
-        Ok(self.file.copy_out(at + skip, into)?)
+        self.file.copy_out(at + skip, into)?;
+        self.overflow_reads.set(self.overflow_reads.get().wrapping_add(1));
+        self.overflow_bytes.set(self.overflow_bytes.get().wrapping_add(into.len() as u64));
+        Ok(())
     }
 
     /// Put on the medium everything written.

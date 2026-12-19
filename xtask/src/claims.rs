@@ -582,6 +582,12 @@ const CLAIMS: &[Claim] = &[
     // What elmdb needs, each done on the door the way its consumer would: what stands in for a consumer until
     // v3's design is one (`docs/elmdb.md`, What elmdb needs).
     claim(
+        "use.initialize",
+        "A snapshot and a writer at its start tell whether any tree besides the kernel's epoch history exists, \
+         even an empty tree or the cursor tree, without walking the catalog.",
+        &[by(5, Exemplar)],
+    ),
+    claim(
         "use.step",
         "An apack-state step, three units nested and undone by an error, is one write with savepoints.",
         &[by(2, Exemplar)],
