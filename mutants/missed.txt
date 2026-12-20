@@ -1,5 +1,5 @@
-commit: c78a152defc658f26df1d08a8404b3725bc2e57c
-run: https://github.com/spankyed/hardwood/actions/runs/49910918436
+commit: 6430d9f66a2fc76f70d487716d50d2f9dd43bf07
+run: https://github.com/spankyed/hardwood/actions/runs/50623882612
 crates/format/src/branch.rs: replace << with >>
 crates/format/src/catalog.rs: replace << with >>
 crates/format/src/catalog.rs: replace | with ^ in Entry<'s>::read
@@ -20,7 +20,6 @@ crates/format/src/space.rs: replace - with + in Change<'c>::pages
 crates/format/src/space.rs: replace < with <= in Change<'c>::pages
 crates/format/src/space.rs: replace > with == in Change<'c>::pages
 crates/kernel/src/commit.rs: delete ! in Looking<'_, S>::look
-crates/kernel/src/commit.rs: delete match arm Kind::Commit{..} in Hold<S>::changes
 crates/kernel/src/commit.rs: replace += with *= in Hold<S>::sealed
 crates/kernel/src/commit.rs: replace < with <= in Hold<S>::give_back_if
 crates/kernel/src/commit.rs: replace < with <= in Hold<S>::sealed
@@ -91,7 +90,6 @@ crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::over_written
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::settle_under (x2)
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_laid
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_tree
-crates/kernel/src/tree/build.rs: replace Db<F>::room_laid -> Vec<u8> with vec![]
 crates/kernel/src/tree/build.rs: replace Db<F>::written_over -> Result<Option<Under>, Error> with Ok(None)
 crates/kernel/src/tree/build.rs: replace match guard !buffer.has_long_keys() with false in Db<F>::write_laid
 crates/kernel/src/tree/build.rs: replace match guard !every_entry with true in Db<F>::pages_of
@@ -108,7 +106,6 @@ crates/kernel/src/tree/chain.rs: replace + with * in Following<'a>::after
 crates/kernel/src/tree/chain.rs: replace + with - in Following<'a>::after
 crates/kernel/src/tree/chain.rs: replace < with <= in sorted_diff
 crates/kernel/src/tree/chain.rs: replace == with != in Db<F>::write_space_after
-crates/kernel/src/tree/changed.rs: replace > with >= in Db<F>::changed_under (x2)
 crates/kernel/src/tree/cuts.rs: replace + with * in cuts_searched
 crates/kernel/src/tree/cuts.rs: replace < with <= in cuts
 crates/kernel/src/tree/cuts.rs: replace < with <= in evened
@@ -130,11 +127,10 @@ crates/kernel/src/tree/read.rs: delete match arm Value::There(rest) in Db<F>::lo
 crates/kernel/src/tree/read.rs: replace * with + in Db<F>::load_given (x2)
 crates/kernel/src/tree/read.rs: replace * with / in Db<F>::load_given
 crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_in
-crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_on_page (x2)
+crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_on_page
 crates/kernel/src/tree/read.rs: replace + with * in Db<F>::under_by (x2)
-crates/kernel/src/tree/read.rs: replace + with - in Db<F>::many_on_page
 crates/kernel/src/tree/read.rs: replace + with - in Db<F>::under_by
-crates/kernel/src/tree/read.rs: replace += with *= in Db<F>::load_given (x3)
+crates/kernel/src/tree/read.rs: replace += with *= in Db<F>::load_given (x2)
 crates/kernel/src/tree/read.rs: replace < with > in Db<F>::covered
 crates/kernel/src/tree/read.rs: replace == with != in Db<F>::load_given (x2)
 crates/kernel/src/tree/read.rs: replace > with < in Db<F>::covered
@@ -142,12 +138,10 @@ crates/kernel/src/tree/read.rs: replace > with >= in Db<F>::searched_in_parts (x
 crates/kernel/src/tree/read.rs: replace > with >= in Db<F>::walk
 crates/kernel/src/tree/read.rs: replace Db<F>::taken_out with ()
 crates/kernel/src/tree/read.rs: replace match guard nth + 1 < within.end with false in Db<F>::covered
-crates/kernel/src/tree/read.rs: replace match guard nth == 0 with false in Db<F>::covered
 crates/kernel/src/tree/read.rs: replace match guard nth > within.start with false in Db<F>::covered
 crates/kernel/src/tree/read.rs: replace match guard write.seq != child.stamp with true in Db<F>::note
 crates/kernel/src/tree/write.rs: replace + with * in Db<F>::did
 crates/kernel/src/tree/write.rs: replace += with *= in Db<F>::change_with
 crates/kernel/src/tree/write.rs: replace += with *= in Db<F>::cut
-crates/kernel/src/tree/write.rs: replace += with *= in Db<F>::did
 crates/kernel/src/tree/write.rs: replace < with <= in Db<F>::hold_to_bound
 crates/kernel/src/tree/write.rs: replace > with >= in Db<F>::append
