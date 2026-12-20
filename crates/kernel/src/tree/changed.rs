@@ -172,3 +172,88 @@ impl<F: File> Db<F> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::tests::Memory;
+
+    #[test]
+    fn only_a_committed_snapshot_is_fixed_at_its_own_sequence() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        db.put(b"t", b"k", b"old").expect("it is put");
+        db.commit().expect("it is committed");
+        let held = At::Held(db.hold());
+        let since = db.seq(held).expect("the held commit");
+        db.track();
+        assert_eq!(db.get(held, b"t", b"k"), Ok(Some(b"old".to_vec())));
+        let read = db.tracked().expect("the key");
+
+        // Even a check answered by the sequence alone depends on the stamps.
+        db.track();
+        assert_eq!(db.ranges_changed_since(At::Newest, &read, since), Ok(false));
+        let stamps = db.tracked().expect("the check");
+        assert!(!stamps.is_empty());
+        assert_eq!(db.ranges_changed_since(held, &stamps, since), Ok(false));
+
+        db.begin().expect("it begins");
+        let next = db.seq(At::Writing).expect("the write's sequence");
+        assert_eq!(db.ranges_changed_since(At::Writing, &read, next), Ok(false));
+        db.put(b"t", b"k", b"new").expect("it is put");
+        assert_eq!(db.ranges_changed_since(At::Writing, &read, next), Ok(true));
+        db.commit().expect("it is committed");
+        assert_eq!(db.ranges_changed_since(At::Newest, &stamps, since), Ok(true));
+        db.track();
+        assert_eq!(db.get(At::Newest, b"t", b"k"), Ok(Some(b"new".to_vec())));
+        let later = db.tracked().expect("the later read");
+        assert_eq!(db.ranges_changed_since(held, &later, next), Ok(true), "the snapshot predates the read");
+        assert_eq!(db.ranges_changed_since(held, &read, since), Ok(false));
+    }
+
+    /// A branch's first separator is a fence. The format permits it to differ from the parent's separator.
+    /// Even when it sorts past the key asked for, the first child still covers that key.
+    #[test]
+    fn a_fence_cannot_hide_a_change_in_the_first_leaf() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        for key in b'a'..=b'p' {
+            db.put(b"t", &[key], &[7; 1000]).expect("it is put");
+        }
+        db.commit().expect("it is committed");
+        let since = db.seq(At::Newest).expect("the first commit");
+        db.begin().expect("it begins");
+        db.put(b"t", b"a", &[8; 1000]).expect("the first key changes");
+        db.commit().expect("it is committed");
+
+        // Keep the committed children and write a copy of the root with just its fence moved to b.
+        let newest = db.commit_at(At::Newest).expect("the second commit");
+        let tree = db.committed(newest, b"t").expect("it is read").expect("it is there");
+        let Some(Node::Page(mut root)) = tree.root else { panic!("a committed tree has a page") };
+        let bytes = db.store().page(&mut Kept::new(0), root.page, None).expect("the root page");
+        let branch = Branch::open(&bytes).expect("a branch");
+        assert!(branch.prefix().is_empty());
+        assert!(branch.key(1).expect("the next separator").here > &b"b"[..]);
+        let mut page = vec![0; bytes.len()];
+        let mut writer = branch::Writer::new(&mut page, root.stamp, b"", 0).expect("room for a branch");
+        for (index, entry) in branch.entries().enumerate() {
+            let mut entry = entry.expect("an entry");
+            if index == 0 {
+                entry.key.here = b"b";
+            }
+            writer.push(&entry).expect("room for the entry");
+        }
+        root.child.checksum = writer.finish();
+        root.child.page = db.store_mut().take(1).expect("a page");
+        db.store_mut().write(root.page, &page).expect("the branch is written");
+        let root = Node::Page(root);
+        for end in [Bound::Included(b"a".to_vec()), Bound::Excluded(b"b".to_vec())] {
+            let range = (Bound::Unbounded, end);
+            db.sets_out();
+            assert_eq!(db.changed_under(&root, tree.height, &range, since), Ok(true), "{range:?}");
+        }
+        let last = (Bound::Included(b"p".to_vec()), Bound::Unbounded);
+        db.sets_out();
+        assert_eq!(db.changed_under(&root, tree.height, &last, since), Ok(false));
+    }
+}

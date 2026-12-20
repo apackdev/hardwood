@@ -224,3 +224,65 @@ impl<F: File> Db<F> {
         Ok(own(&mut self.store)?.write(spill.page, &page)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::tests::Memory;
+
+    #[test]
+    fn catalog_names_are_compared_only_as_far_as_both_reach() {
+        let mut store = Store::create(Memory::default(), 4096, *b"a database's own").expect("a store");
+        let mut tail = vec![b'x'; 32 * 1024];
+        tail.push(b'z');
+        let len = tail.len() as u64;
+        let page = store.take(len.div_ceil(store.page_size() as u64)).expect("room for the name");
+        store.write_spilled(page, &tail).expect("the name is written");
+        let rest = Some(Spill { page, len, hash: Blake3::of(&tail), head: false });
+        let name = Name { here: b"p".to_vec(), rest };
+        let mut piece = Vec::new();
+
+        let prefix = Name { here: b"p".to_vec(), rest: None };
+        assert_eq!(prefix.precedes(&name, &store, &mut piece), Ok(true));
+        assert!(piece.is_empty(), "a proper prefix needs no spill buffer");
+        let inline = Name { here: b"pw".to_vec(), rest: None };
+        assert_eq!(inline.precedes(&name, &store, &mut piece), Ok(true));
+        assert_eq!(store.read_counts().overflow_bytes, 1, "only the first x is needed");
+
+        // The longer name comes first. At the start of the second piece it still has an x where the other has z.
+        let longer = Name { here: b"px".to_vec(), rest };
+        let before = store.read_counts();
+        assert_eq!(longer.precedes(&name, &store, &mut piece), Ok(true));
+        let read = store.read_counts().since(before);
+        assert_eq!(read.overflow_bytes, len + len - 1, "one x was inline");
+        assert_eq!(read.overflow_reads, 4, "two pieces of each name");
+    }
+
+    #[test]
+    fn catalog_separators_after_the_first_fence_must_rise() {
+        let since = Seq::new(1, 1);
+        let stamp = Seq::new(1, 2);
+        let verify = |keys: &[u8; 3]| {
+            let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("a database");
+            let mut bytes = [0; 4096];
+            let mut writer = branch::Writer::new(&mut bytes, stamp, &[], 0).expect("a branch");
+            // Only the catalog branch is newer than the checkpoint. None of its children is read.
+            for key in keys {
+                let page = db.store_mut().take(1).expect("a child");
+                let child = Child { page, checksum: 0, stamp: since, interval: since, count: 1, hash: [0; 16] };
+                let key = Part::whole(core::slice::from_ref(key));
+                writer.push(&branch::Entry { key, child, summary: &[] }).expect("room for it");
+            }
+            let page = db.store_mut().take(1).expect("the root");
+            let root = Child { page, checksum: writer.finish(), stamp, interval: stamp, count: 3, hash: [0; 16] };
+            db.store_mut().write(page, &bytes).expect("the root is written");
+            db.follow(stamp, Some((root, 2)), None).expect("the catalog is two levels high");
+            db.verify(since)
+        };
+        assert_eq!(verify(b"zab"), Ok(()), "the first fence is never compared");
+        for keys in [b"abc", b"abb", b"acb"] {
+            let expected = if keys[1] < keys[2] { Ok(()) } else { Err(Error::NotTheTree(Malformed::Reserved)) };
+            assert_eq!(verify(keys), expected, "{keys:?}");
+        }
+    }
+}

@@ -106,7 +106,7 @@ impl Claim {
 }
 
 pub struct Ledger {
-    /// The stage in progress. The gate of every stage before it is passed and must stay passed.
+    /// The stage in progress, or the number of stages once all have passed. Earlier gates must stay passed.
     pub working_on: u8,
     /// Each stage's name, by number.
     pub stages: &'static [&'static str],
@@ -273,6 +273,9 @@ fn files(root: &Path, dir: &str) -> io::Result<Vec<String>> {
 /// Everything wrong with the ledger, and with the tree's marks against it.
 pub fn problems(ledger: &Ledger, found: &Found) -> Vec<String> {
     let mut problems = found.strays.clone();
+    if usize::from(ledger.working_on) > ledger.stages.len() {
+        problems.push("the ledger is past its last gate".to_string());
+    }
     let mut ids = BTreeSet::new();
     for claim in ledger.claims {
         let id = claim.id;
@@ -318,7 +321,9 @@ pub fn problems(ledger: &Ledger, found: &Found) -> Vec<String> {
                 problems.push(format!("`{id}` needs {} twice", need.evidence.name()));
             }
             let open = matches!(claim.standing, Standing::Open);
-            if open && need.by < ledger.working_on && found.held(claim, need.evidence, need.by).is_empty() {
+            // A check allowed on only one system at first may be due on every system at a later gate.
+            if open && need.by < ledger.working_on && found.held(claim, need.evidence, ledger.working_on - 1).is_empty()
+            {
                 problems.push(format!(
                     "stage {}'s gate is passed, and `{id}` has no {} in `{}`",
                     need.by,
@@ -366,7 +371,11 @@ pub fn render(ledger: &Ledger, found: &Found) -> String {
          [repository.md](repository.md) says how a claim comes to be held; [plan.md](plan.md) says what each stage \
          builds.\n",
     );
-    let _ = writeln!(out, "\nStage {} is in progress.", ledger.working_on);
+    if usize::from(ledger.working_on) == ledger.stages.len() {
+        out.push_str("\nAll stages have passed their gates.\n");
+    } else {
+        let _ = writeln!(out, "\nStage {} is in progress.", ledger.working_on);
+    }
     for (stage, name) in ledger.stages.iter().enumerate() {
         let mut rows = String::new();
         // How many of a stage's needs are held is not written here but said by `cargo xtask gate`: a count in the
@@ -787,6 +796,10 @@ mod tests {
             ],
             &[],
         );
+        let complete = render(&ledger(2, &[]), &found);
+        assert!(complete.contains("All stages have passed their gates."));
+        assert!(!complete.contains("in progress"));
+        assert!(!problems(&ledger(3, &[]), &Found::default()).is_empty());
         let rendered = render(&ledger(1, TWO_STAGES), &found);
         let body = rendered.split_once("\nStage 1 is in progress.\n").expect("the stage in progress is named").1;
         assert_eq!(
@@ -831,6 +844,7 @@ mod tests {
         assert_eq!(open(&ledger(0, UNSAID), &unix, 0).len(), 1);
         // Said, it holds at the gates before the one it is to be held everywhere by, and not from that one on.
         assert_eq!(problems(&ledger(1, UNTIL), &unix), Vec::<String>::new());
+        assert_eq!(problems(&ledger(2, UNTIL), &unix).len(), 1);
         assert_eq!(open(&ledger(0, UNTIL), &unix, 0), Vec::<String>::new());
         let later = open(&ledger(0, UNTIL), &unix, 1);
         assert!(later.len() == 1 && later[0].contains("that every system compiles"), "{later:?}");
@@ -846,6 +860,7 @@ mod tests {
             &[],
         );
         assert_eq!(open(&ledger(0, UNTIL), &both, 1), Vec::<String>::new());
+        assert!(problems(&ledger(2, UNTIL), &both).is_empty());
         assert_eq!(elsewhere(&ledger(0, UNTIL), &both, 0), Vec::<String>::new());
         assert!(!render(&ledger(0, UNTIL), &both).contains("only where"));
         // A claim that is of one system is held by that system's check at every gate.

@@ -19,7 +19,10 @@ built first, and everything else that was marked for it comes after it (the owne
 2. **The format's open questions.** Neither the vacuum nor a read of a part of a long value takes anything of the file,
    and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
    design.md, What a later version may add. The format stays at version 8.
-3. **Node and Electron.** The map's fault handler run inside each, a fault in the copy and one outside it.
+3. **Node and Electron.** Built in [#478](https://github.com/spankyed/hardwood/pull/478).
+   The [host probes](../crates/probes/tests/hosts.rs) exercise a fault inside the mapped copy and one outside it
+   in each host. The hosts workflow runs them on x86-64 and Arm Linux and on Arm macOS. In Electron's Linux main
+   process, start crash reporting before opening a database ([Owed](#owed)).
 4. **The format's specification**, written once those questions are answered. Written (2026-12-17):
    [format.md](format.md), read by someone who had not seen the code, and its examples held to it
    (`format.the-examples-are-the-kernel-s`). Then a reader written from it alone (2026-12-19) read 8 databases the
