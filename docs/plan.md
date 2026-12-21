@@ -7,11 +7,16 @@ what closes it.
 
 ## Where it stands
 
-Stages 0 to 4 have passed their gates: 2, 3 and 4 on the whole run of 2026-12-16 at c78a152d (49910918436), started by
-hand, in which all 92 jobs passed and the 151 names missed or timed out on are those let stand. Stage 5 holds every claim
-it needs, `cargo xtask gate 5` passes, and that run is of a commit it passes at. It is not passed: five things are
-built first, and everything else that was marked for it comes after it (the owner, 2026-12-17;
-[Decisions](#decisions-made-in-this-repository)). In the order they are built:
+**All stages have passed.** At `daedc233`, [Stage 5 passed on Linux, macOS and Windows][gate-five]. The
+[whole run started by hand][whole-five] at that commit finished on 2026-12-21. All 94 jobs passed. All 80
+mutation shards reported, and the 145 distinct names and their counts matched [the exceptions][exceptions]
+exactly. Stages 2, 3 and 4 passed on the earlier whole run at `c78a152d` (49910918436, 2026-12-16).
+
+[gate-five]: https://github.com/spankyed/hardwood/actions/runs/50686554421
+[whole-five]: https://github.com/spankyed/hardwood/actions/runs/50690157950
+[exceptions]: ../mutants/let-stand.txt
+
+The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decisions-made-in-this-repository)).
 
 1. **Damaged files.** A `Db` opened over a fuzzer's files. Built (2026-12-17): `hardwood_checks::files`, the target
    `any_files`, and what it found mended. Of a build without checks: what a build with checks asserts of itself is true
@@ -34,12 +39,14 @@ built first, and everything else that was marked for it comes after it (the owne
    `stat.every-page-counted`, `stat.reads-counted` and `verify.every-page-read`; and damage found anywhere is
    `Error::Damaged` (design.md, What ships with it).
 
-Then the stage is passed, on one whole run started by hand at the commit that holds them. v3's word is given: elmdb's
-#382, merged 2026-12-17, says the door and the format serve it as they are ([below](#how-a-gate-is-passed)). What v3
-asked for and has not been given, it does without; elmdb's `docs/v3/seam.md`, §4.2, says how.
+Elmdb [#382](https://github.com/spankyed/elmdb/pull/382) recorded v3's acceptance of the API and format.
+The [v3 contract, §4.2][seam] accepts format 8 and a 4 KiB page size for new databases. Existing databases
+keep their page size. The format freezes when v3 ships.
 
-**After stage 5**, and not part of what "done" means. An entry of [Owed](#owed) that says "Stage 5" and is not built is
-one of these, unless it is one of the five:
+[seam]: https://github.com/spankyed/elmdb/blob/7c91cea80b160b3861079c94be2701e19dd5c682/docs/v3/seam.md#42-accepted-contract-for-v3
+
+**After Stage 5.** The remaining work in [Owed](#owed) includes the following items, even where an older
+entry assigns them to Stage 5.
 
 - At the door: `dump` and `export`; a database shared across threads; a unit that passes over a commit that maintains;
   the trees and the cursors listed.
@@ -50,8 +57,8 @@ one of these, unless it is one of the five:
   let go of before it commits; the bound on its nodes measured; a commit cut once; a leaf cut or joined not hashed again
   whole; a free extent punched once; the catalog's pages joined, and the two limits of joining read.
 - Of space: the vacuum, which the format serves as it is.
-- Of systems: the map on Windows, and what a cut does there; the map's handler run on Linux on Arm and macOS on x86; a
-  page cut off inside a system page named for what it is; the wake on macOS before 14.4.
+- On Windows, the map and what a cut does there. On macOS, the map's handler on x86 and the wake before 14.4.
+  On systems with large pages, how to report a database page cut off inside a system page.
 
 Of speed, stage 5's claims are held by records, two of them of
 the step with its streamed reply: made durable they are faster than LMDB's baselines, and with nothing synced they

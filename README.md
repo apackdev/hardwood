@@ -8,13 +8,15 @@ they touched, and values of any size read in place.
 It is built alone, first for [elmdb](https://github.com/spankyed/elmdb), which moves onto it as its v3, and is meant
 to serve projects that are not elmdb.
 
-**It is built in stages, and the last, stage 5, is under way.** A database is a directory that any number of
-processes open with `Db::open`, written in commits through a journal, durable when a caller asks, and recovered
-after a crash from its newest checkpoint and the journal after it. A read can record what it touched and ask the
-stamps whether that changed since a commit, and a value of any size is staged outside a commit and linked into one.
-Reads copy each page out of the file; reading them in place through the map, the format settled against elmdb's
-v3, and the speed records that decide whether elmdb moves onto it are stage 5's. [docs/plan.md](docs/plan.md) says
-where it stands and what closes each stage, and [docs/claims.md](docs/claims.md) says what holds each claim so far.
+**Hardwood has passed all six stages.** The [Stage 5 qualification](docs/plan.md#where-it-stands) covers Linux,
+macOS and Windows. Elmdb v3 accepts format 8 and the 4 KiB default for new databases. Existing databases keep
+the page size in their header.
+
+Any number of processes can open the same directory with `Db::open`. A commit goes through the journal and is
+durable when the caller asks. After a crash the database recovers from its newest checkpoint and the journal
+that follows it. A read can record what it touched and use stamps to check whether that changed since a commit.
+Values of any size can be staged outside a commit and linked into one. [The claims](docs/claims.md) give the
+evidence for each stage.
 
 **What it steers clear of.** LMDB here is the 0.9 line, which elmdb v2 runs on.
 

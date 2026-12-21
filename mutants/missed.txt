@@ -1,5 +1,5 @@
-commit: 6430d9f66a2fc76f70d487716d50d2f9dd43bf07
-run: https://github.com/spankyed/hardwood/actions/runs/50623882612
+commit: daedc2334137d17512947c2dde82e97386e1d508
+run: https://github.com/spankyed/hardwood/actions/runs/50690157950
 crates/format/src/branch.rs: replace << with >>
 crates/format/src/catalog.rs: replace << with >>
 crates/format/src/catalog.rs: replace | with ^ in Entry<'s>::read

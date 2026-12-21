@@ -142,13 +142,18 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 
 ## Where it stands
 
-2026-12-17.
+2026-12-21.
 
-**Gates.** Stages 0 to 4 are passed, the last three on the whole run at `c78a152d` (49910918436, 2026-12-16): 92 jobs of
-92, each shard in under four hours and the whole in seven and a half. Stage 5 holds every claim and is not passed until
-elmdb's v3 design says that the door and the format serve it as they are, which no check here computes.
+**Gates.** All six stages have passed. Stages 2 to 4 passed at `c78a152d` (49910918436, 2026-12-16).
+At `daedc233`, [Stage 5 passed on all three systems](https://github.com/spankyed/hardwood/actions/runs/50686554421).
+The [whole run started by hand](https://github.com/spankyed/hardwood/actions/runs/50690157950) at that commit
+passed all 94 jobs. [The plan](plan.md#where-it-stands) links to elmdb v3's acceptance of the API and format.
 
-**The mutants.** All of the format's and the kernel's were run at `60a699b6` (49775522382, 2026-12-16): 151 names
+**The mutants.** Across 80 shards the whole run caught 5,880, missed 143 and timed out on 28. Another 691
+could not compile. The misses and timeouts matched all 145 names in [the list](../mutants/let-stand.txt),
+including their counts. Six names came off the old list and two counts fell. No exception was added.
+
+**Earlier runs.** All of the format's and the kernel's were run at `60a699b6` (49775522382, 2026-12-16): 151 names
 missed or timed out on, each let stand with why, and none besides. One more was let stand and caught, and is off the
 list. The run at `c78a152d` missed the same 151. Of the mutants run at `3d916942` the day before (49631456604), eight
 came out otherwise at `60a699b6`, each missed then and caught by a test written between the two. The reasons given for
@@ -4806,8 +4811,8 @@ whether the claim's words change is theirs to decide, and nobody working from th
 
 In this order.
 
-1. Stage 5's gate: `tree.matches-lmdb` on Windows, the claims of [The bounds](#the-bounds), then a whole
-   run started by hand at the commit that holds the gate.
+1. Stage 5 passed at `daedc233`, including `tree.matches-lmdb` on Windows, the claims of
+   [The bounds](#the-bounds) and the [whole run](#where-it-stands).
 2. The vacuum (#194) with its plants (#210). The plan for a snapshot's cost (#195) is closed: R1, R4 and R2
    (#251) are what it planned.
 3. Restore while open (`use.restore-while-open`): `Db::restored` has no simulation, and #214's checks of the
