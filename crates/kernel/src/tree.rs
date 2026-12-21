@@ -1260,8 +1260,14 @@ struct Left {
 fn kept_of(live: &BTreeSet<u64>, first: u64, pages: u64) -> u64 {
     let (mut least, mut most) = (0, pages);
     while least < most {
-        let half = least + (most - least) / 2;
-        if live.contains(&(first + half)) { least = half + 1 } else { most = half }
+        let before = (least, most);
+        let half = u64::midpoint(least, most);
+        if live.contains(&(first + half)) {
+            least = half + 1
+        } else {
+            most = half
+        }
+        debug_assert!(least <= most && (least, most) != before, "each probe narrows the possible prefix lengths");
     }
     least
 }
@@ -2349,9 +2355,49 @@ mod tests {
     use super::*;
     use crate::system::Fault;
 
+    #[test]
+    fn the_live_prefix_stops_at_the_first_page_not_kept() {
+        let first = 37;
+        for pages in [0, 1, 2, 7, 8, 9] {
+            for kept in 0..=pages {
+                let mut live: BTreeSet<_> = (first..first + kept).collect();
+                live.extend([first - 1, first + pages]);
+                assert_eq!(super::kept_of(&live, first, pages), kept, "{kept} of {pages}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_user_tree_beside_epochs_counts_even_when_its_hash_is_zero() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        db.begin().expect("it begins");
+        db.create_tree(EPOCHS, Layout::default()).expect("the history");
+        db.commit().expect("it is committed");
+        let (before, present) = db.content_and_user_trees(At::Newest).expect("the history alone");
+        assert!(!present);
+        db.begin().expect("it begins");
+        db.create_tree(b"empty", Layout::default()).expect("an empty tree sorts after the history");
+        db.commit().expect("it is committed");
+        assert_eq!(db.content_and_user_trees(At::Newest), Ok((before, true)));
+        assert_eq!(db.has_user_trees(), Ok(true));
+    }
+
+    #[test]
+    fn one_cursor_is_read_by_name_at_the_requested_snapshot() {
+        let mut db = Db::create(Memory::default(), 4096, *b"a database's own").expect("it is made");
+        let seq = Seq::new(2, 7);
+        db.begin().expect("it begins");
+        db.put(CURSORS, b"feed", &seq.to_bytes()).expect("a cursor");
+        assert_eq!(db.cursor(At::Writing, b"feed"), Ok(Some(seq)));
+        assert_eq!(db.cursor(At::Newest, b"feed"), Ok(None));
+        db.commit().expect("it is committed");
+        assert_eq!(db.cursor(At::Newest, b"feed"), Ok(Some(seq)));
+        assert_eq!(db.cursor(At::Newest, b"other"), Ok(None));
+    }
+
     /// A file in memory.
     #[derive(Default)]
-    struct Memory(Vec<u8>);
+    pub(super) struct Memory(Vec<u8>);
 
     impl File for Memory {
         fn len(&self) -> u64 {

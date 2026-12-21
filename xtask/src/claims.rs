@@ -10,7 +10,7 @@
 use crate::ledger::Evidence::{Exemplar, Fuzz, Model, Os, Record, Sim};
 use crate::ledger::{Claim, Evidence, Ledger, Need, Standing};
 
-pub const LEDGER: Ledger = Ledger { working_on: 5, stages: STAGES, claims: CLAIMS };
+pub const LEDGER: Ledger = Ledger { working_on: 6, stages: STAGES, claims: CLAIMS };
 
 /// As `docs/plan.md` names them.
 const STAGES: &[&str] = &[

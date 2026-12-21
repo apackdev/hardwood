@@ -206,6 +206,7 @@ fn an_open_that_writes_nothing_reads_every_durable_commit_past_its_checkpoint_an
         let (mounted, asked) = Mounted::new(&machine);
         let mut unlocked = Unlocked::open(mounted, WHICH, LEAST).expect("it opens");
         assert_eq!(unlocked.on(), on, "{rows} rows, a checkpoint after {checkpointed:?}: it stands on the newest");
+        assert_eq!(unlocked.has_user_trees(), rows != 0, "{rows} rows, checkpointed after {checkpointed:?}");
         for _ in 0..3 {
             assert_eq!(read_all(&mut unlocked), Ok(expected(rows)), "{rows} rows, checkpointed after {checkpointed:?}");
         }

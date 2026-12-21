@@ -12,7 +12,7 @@ use hardwood_kernel::commit::{Error, Hold, Lease};
 use hardwood_kernel::journal::LEAST;
 use hardwood_kernel::lockfile::LEASES;
 use hardwood_kernel::system::{How, Lock, System};
-use hardwood_kernel::tree::At;
+use hardwood_kernel::tree::{self, At};
 use hardwood_sim::Syncing;
 use hardwood_sim::machine::{Machine, Name, Process};
 
@@ -56,6 +56,38 @@ fn gone(machine: &Machine, mut hold: Hold<Process>) {
 fn free(hold: &mut Hold<Process>) -> Vec<(u64, u64)> {
     hold.catch_up().expect("it follows");
     hold.tree().space().free_and_out()
+}
+
+/// A return refused during a write is tried again after it. One lease has ended meanwhile, and the same entry
+/// and pages have been leased again, by this process or another. Only the other lease in the batch can end.
+#[test]
+fn retrying_a_batch_of_returns_spares_a_later_lease_of_the_same_pages() {
+    for same_process in [true, false] {
+        let machine = Machine::new();
+        let mut one = made(&machine);
+        let mut two = joined(&machine);
+        let mut pending = vec![one.lease(2).expect("it is leased"), one.lease(3).expect("it is leased")];
+        let (entry, owner, extent) = one.lock_file().leases().next().expect("the first lease");
+        one.begin().expect("it takes the writer");
+        assert_eq!(one.try_end_leases(&mut pending), Err(Error::Tree(tree::Error::WriteOpen)));
+        assert_eq!(pending.len(), 2);
+        assert_eq!(one.lock_file().leases().count(), 2);
+        // Model the writer ending the first lease before its token can be returned.
+        one.lock_file().end_lease(entry);
+        one.give_up().expect("it lets the writer go");
+        let borrower = if same_process { &mut one } else { &mut two };
+        let replacement = borrower.lease(2).expect("it is leased again");
+        let renewed = (entry, borrower.system().me(), extent);
+        assert_eq!(renewed.1 == owner, same_process);
+        assert_eq!(borrower.lock_file().leases().next(), Some(renewed));
+
+        one.try_end_leases(&mut pending).expect("the retry succeeds");
+        assert!(pending.is_empty());
+        assert_eq!(one.lock_file().leases().collect::<Vec<_>>(), [renewed]);
+        let borrower = if same_process { &mut one } else { &mut two };
+        borrower.end_lease(replacement).expect("the later lease ends");
+        assert_eq!(one.lock_file().leases().count(), 0);
+    }
 }
 
 /// What two processes lease, in what is free and past the end, is there after many commits of both, small and large, and

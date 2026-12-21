@@ -49,6 +49,34 @@ fn first_kept(machine: &Machine) -> u64 {
     machine.process().segments().expect("listed")[0]
 }
 
+/// After the reader takes the published number and lists the journal, another process commits twice. The
+/// first of those records ends the reading: the second is in a new segment the reader need never open.
+#[test]
+fn a_read_of_changes_stops_at_the_first_commit_past_its_head() {
+    let (machine, mut writer) = made();
+    let after = writer.lock_file().committed();
+    let head = large(&mut writer, 0);
+    let race = Cell::new(false);
+    let opened = Cell::new(0);
+    let hooked = Hooked::new(machine.process(), |call| match call {
+        Call::Listed if race.replace(false) => {
+            writer.transact(|db| db.put(b"t", b"k", b"v")).expect("it is committed");
+            assert_eq!(writer.journal().tail().segment, 0);
+            large(&mut writer, 1);
+            assert_eq!(writer.journal().tail().segment, 1);
+        }
+        Call::Opened => opened.set(opened.get() + 1),
+        _ => {}
+    });
+    let mut reader = Hold::join(hooked, WHICH, LEAST, 1).expect("it joins");
+    opened.set(0);
+    race.set(true);
+    let changes = reader.changes(after).expect("the journal is read").expect("it is all there");
+    assert!(!race.get());
+    assert_eq!(changes.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(), [head]);
+    assert_eq!(opened.get(), 1, "only the segment listed");
+}
+
 /// Of two consumers the one further behind is kept for, whichever registered first.
 #[test]
 fn the_journal_is_kept_for_the_oldest_cursor() {
@@ -90,6 +118,7 @@ fn the_commit_at_the_cursor_is_not_itself_kept() {
     assert!(ends > first_kept(&machine) + 2, "it is over several segments");
     trims(&mut hold);
     assert_eq!(first_kept(&machine), ends);
+    assert_eq!(hold.changes_floor(), Ok(cursor), "the journal begins inside that commit");
     assert_eq!(hold.changes(cursor).expect("read").expect("they are there").len(), 2);
 }
 

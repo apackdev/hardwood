@@ -191,6 +191,30 @@ fn what_is_past_the_tail_is_dead_and_written_over() {
 }
 
 #[test]
+fn a_whole_commit_that_follows_a_part_written_over_is_past_the_tail() {
+    let machine = Machine::new();
+    let mut process = machine.process();
+    let mut journal = Journal::make(&mut process, WHICH, LEAST).expect("it is made");
+    journal.append(&mut process, Kind::Part, 1, Seq::NONE, &put(b"old")).expect("it is appended");
+    let old = journal.chain();
+    let at = journal.append(&mut process, commit(1), 1, Seq::NONE, &put(b"end")).expect("it is appended");
+
+    // The replacement ends exactly where the old commit begins. Only the chain tells them apart.
+    journal.at(Place::head(0), None);
+    journal.append(&mut process, Kind::Part, 1, Seq::NONE, &put(b"new")).expect("it is appended");
+    let new = journal.chain();
+    assert_eq!(journal.tail(), at);
+    assert_ne!(new, old);
+    let mut again = Journal::open(&mut process, WHICH, LEAST).expect("it is there");
+    assert_eq!(read_all(&mut again, &mut process), [(Place::head(0), Kind::Part, 3)]);
+    assert_eq!((again.tail(), again.chain()), (at, new));
+
+    // From its own predecessor the very same bytes still read as a whole commit.
+    again.at(at, old);
+    assert_eq!(read_all(&mut again, &mut process), [(at, commit(1), 3)]);
+}
+
+#[test]
 fn a_whole_commit_a_dead_writer_left_past_the_tail_is_read_from_the_tail_and_a_torn_one_is_not() {
     let machine = Machine::new();
     let mut process = machine.process();

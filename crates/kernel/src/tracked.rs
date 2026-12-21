@@ -489,6 +489,34 @@ mod tests {
     }
 
     #[test]
+    fn a_stamp_read_survives_merging_and_meets_every_nonempty_change_in_either_order() {
+        let mut stamps = Ranges::new();
+        stamps.observe_stamps();
+        assert!(!stamps.is_empty());
+        let empty = Ranges::new();
+        let mut keys = Ranges::new();
+        keys.key(b"t", b"k");
+        let mut names = Ranges::new();
+        names.name(b"u");
+
+        let mut merged = keys.clone();
+        merged.extend(&stamps);
+        let mut reverse = stamps.clone();
+        reverse.extend(&keys);
+        assert_eq!(merged, reverse);
+        assert!(merged.read_keys(b"t"));
+        for read in [&stamps, &merged] {
+            assert!(read.observes_stamps());
+            assert!(!read.meets(&empty));
+            assert!(!empty.meets(read));
+            for change in [&keys, &names] {
+                assert!(read.meets(change));
+                assert!(change.meets(read));
+            }
+        }
+    }
+
+    #[test]
     fn ranges_are_put_together_and_read_back() {
         let mut ranges = Ranges::new();
         assert!(ranges.is_empty());

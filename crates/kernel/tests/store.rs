@@ -588,11 +588,14 @@ fn bytes_in_pages_of_their_own_are_read_as_written_and_end_in_zeros() {
     store.read_spilled(first, 0, &mut all).expect("they lie within what was given out");
     assert_eq!(all[..bytes.len()], bytes[..]);
     assert!(all[bytes.len()..].iter().all(|byte| *byte == 0));
+    let before = store.read_counts();
     let mut part = vec![0; 500];
     store.read_spilled(first, PAGE as u64 - 100, &mut part).expect("they lie within");
     assert_eq!(part, bytes[PAGE - 100..PAGE + 400]);
     assert_eq!(store.read_spilled(first, 3 * PAGE as u64, &mut [0]).err(), Some(Error::NoSuchPage(first)));
     let counts = store.read_counts();
+    let delta = counts.since(before);
+    assert_eq!((delta.overflow_reads, delta.overflow_bytes), (1, part.len() as u64));
     assert_eq!((counts.overflow_reads, counts.overflow_bytes), (2, (all.len() + part.len()) as u64));
     assert_eq!((counts.pages_read, counts.partial_bytes, store.bytes_copied()), (0, 0, 0));
     assert_eq!(store.write_spilled(number(3), &bytes).err(), Some(Error::NoSuchPage(number(3))));

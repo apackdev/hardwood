@@ -90,6 +90,8 @@ jobs:
         run: cargo xtask check
       - if: needs.scope.outputs.documents != 'true' && needs.scope.outputs.models != 'whole'
         run: cargo xtask check --except-models
+      - if: needs.scope.outputs.documents != 'true'
+        run: cargo xtask gate 5
       # The counts again in a release build, on every system. A build with checks asks the system more than a
       # release build does, to hold what it is told against what is so (a length at each take of the writer lock,
       # W11; a read's length, W12), and the tests that count asks expect the checked figures there. So a change that

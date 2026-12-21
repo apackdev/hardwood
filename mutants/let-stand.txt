@@ -67,13 +67,6 @@ crates/format/src/space.rs: replace > with == in Change<'c>::pages
 crates/kernel/src/commit.rs: delete ! in Looking<'_, S>::look
     why: Timeout: what waits is not woken, and the simulation never ends.
 
-crates/kernel/src/commit.rs: delete match arm Kind::Commit{..} in Hold<S>::changes
-    why: Equivalent. The arm stops the reading at the first commit past the committed number. Without it that
-    commit falls to the last arm and the reading goes on, but nothing after it changes the answer: a commit's record
-    is appended only once every commit before it is published, and what follows a record in the chain was appended
-    after it, so every commit read from there on is past the committed number. None is said, and the first commit
-    read, which only one at or before that number sets, is as it was. It reads further and answers the same.
-
 crates/kernel/src/commit.rs: replace += with *= in Hold<S>::sealed
     why: Timeout: the place read from starts at nothing and stays there, so the loop reads the first piece for
     ever, and every check that seals a value hangs. Caught in effect; listed because a hang is not a failure.
@@ -327,9 +320,6 @@ crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_laid
 crates/kernel/src/tree/build.rs: replace > with >= in Db<F>::write_tree
     why: A cost: a tree of one leaf is read to be told it is no branch.
 
-crates/kernel/src/tree/build.rs: replace Db<F>::room_laid -> Vec<u8> with vec![]
-    why: A cost: a page is laid in room asked for and not in room kept.
-
 crates/kernel/src/tree/build.rs: replace Db<F>::written_over -> Result<Option<Under>, Error> with Ok(None)
     why: A cost: a branch whose separators stand is laid entry by entry, to the same bytes.
 
@@ -384,10 +374,6 @@ crates/kernel/src/tree/chain.rs: replace < with <= in sorted_diff
 
 crates/kernel/src/tree/chain.rs: replace == with != in Db<F>::write_space_after
     why: A count of a build with checks: the pages a chain needed in its first round, which a commit's costs print.
-
-crates/kernel/src/tree/changed.rs: replace > with >= in Db<F>::changed_under (x2)
-    why: Equivalent, both, but for a range that holds no key. The first entry looked at begins no later than the range
-    does: a branch's first separator is the one its parent holds for it, and the root's is of no bytes.
 
 crates/kernel/src/tree/cuts.rs: replace + with * in cuts_searched
     why: Equivalent. `from * 1` looks at the first once more, which fits with itself, and comes to the same cuts.
@@ -459,20 +445,17 @@ crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_in
     why: Timeout: the run of a key alone under its entry is then none, so the place does not move on and the loop
     never ends.
 
-crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_on_page (x2)
+crates/kernel/src/tree/read.rs: replace + with * in Db<F>::many_on_page
     why: Timeout: a run of one key is then none, so the place does not move on and the loop never ends.
 
 crates/kernel/src/tree/read.rs: replace + with * in Db<F>::under_by (x2)
     why: Timeout, both: the place looked at comes to be before the first it may be, or that first does not move past
     it, so the loop never ends.
 
-crates/kernel/src/tree/read.rs: replace + with - in Db<F>::many_on_page
-    why: Not reached: a branch of no entries is refused where it is held to its structure.
-
 crates/kernel/src/tree/read.rs: replace + with - in Db<F>::under_by
     why: Timeout: the first place it may be goes back from the one looked at, so the loop never ends.
 
-crates/kernel/src/tree/read.rs: replace += with *= in Db<F>::load_given (x3)
+crates/kernel/src/tree/read.rs: replace += with *= in Db<F>::load_given (x2)
     why: A count for checks: how many pages were held in memory as rows.
 
 crates/kernel/src/tree/read.rs: replace < with > in Db<F>::covered
@@ -500,10 +483,6 @@ crates/kernel/src/tree/read.rs: replace Db<F>::taken_out with ()
 crates/kernel/src/tree/read.rs: replace match guard nth + 1 < within.end with false in Db<F>::covered
     why: A cost: the separator is ordered against the end where its place says the same.
 
-crates/kernel/src/tree/read.rs: replace match guard nth == 0 with false in Db<F>::covered
-    why: A cost: the first separator is ordered against the start. What is handed down may be lower than it inside a
-    write, but every key under the entry is at or past it, so the keys in the range are the same.
-
 crates/kernel/src/tree/read.rs: replace match guard nth > within.start with false in Db<F>::covered
     why: A cost: the separator is ordered against the start where its place says the same.
 
@@ -520,10 +499,6 @@ crates/kernel/src/tree/write.rs: replace += with *= in Db<F>::change_with
 
 crates/kernel/src/tree/write.rs: replace += with *= in Db<F>::cut
     why: Timeout: the place begins at nothing and stays there, so the loop never ends.
-
-crates/kernel/src/tree/write.rs: replace += with *= in Db<F>::did
-    why: A cost. The value appended to has been counted as it was changed: with anything brought the product is more,
-    and the write is weighed sooner.
 
 crates/kernel/src/tree/write.rs: replace < with <= in Db<F>::hold_to_bound
     why: A cost: the write is looked at a byte later.
