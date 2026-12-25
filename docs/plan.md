@@ -12,8 +12,8 @@ what closes it.
 mutation shards reported, and the 145 distinct names and their counts matched [the exceptions][exceptions]
 exactly. Stages 2, 3 and 4 passed on the earlier whole run at `c78a152d` (49910918436, 2026-12-16).
 
-[gate-five]: https://github.com/spankyed/hardwood/actions/runs/50686554421
-[whole-five]: https://github.com/spankyed/hardwood/actions/runs/50690157950
+[gate-five]: https://github.com/apackdev/hardwood/actions/runs/50686554421
+[whole-five]: https://github.com/apackdev/hardwood/actions/runs/50690157950
 [exceptions]: ../mutants/let-stand.txt
 
 The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decisions-made-in-this-repository)).
@@ -24,7 +24,7 @@ The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decis
 2. **The format's open questions.** Neither the vacuum nor a read of a part of a long value takes anything of the file,
    and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
    design.md, What a later version may add. The format stays at version 8.
-3. **Node and Electron.** Built in [#478](https://github.com/spankyed/hardwood/pull/478).
+3. **Node and Electron.** Built in [#478](https://github.com/apackdev/hardwood/pull/478).
    The [host probes](../crates/probes/tests/hosts.rs) exercise a fault inside the mapped copy and one outside it
    in each host. The hosts workflow runs them on x86-64 and Arm Linux and on Arm macOS. In Electron's Linux main
    process, start crash reporting before opening a database ([Owed](#owed)).
@@ -39,11 +39,11 @@ The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decis
    `stat.every-page-counted`, `stat.reads-counted` and `verify.every-page-read`; and damage found anywhere is
    `Error::Damaged` (design.md, What ships with it).
 
-Elmdb [#382](https://github.com/spankyed/elmdb/pull/382) recorded v3's acceptance of the API and format.
+Elmdb [#382](https://github.com/apackdev/elmdb/pull/382) recorded v3's acceptance of the API and format.
 The [v3 contract, §4.2][seam] accepts format 8 and a 4 KiB page size for new databases. Existing databases
 keep their page size. The format freezes when v3 ships.
 
-[seam]: https://github.com/spankyed/elmdb/blob/7c91cea80b160b3861079c94be2701e19dd5c682/docs/v3/seam.md#42-accepted-contract-for-v3
+[seam]: https://github.com/apackdev/elmdb/blob/7c91cea80b160b3861079c94be2701e19dd5c682/docs/v3/seam.md#42-accepted-contract-for-v3
 
 **After Stage 5.** The remaining work in [Owed](#owed) includes the following items, even where an older
 entry assigns them to Stage 5.
@@ -780,7 +780,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   that write pays for a sync of the data file; a process that did not write syncs the journal as it closes if the newest
   commit is not durable (`Hold::close`). design.md has a checkpointer in the background. Stage 5, where what a commit
   costs is read.
-- **What v3 asks of the door.** elmdb's seam (spankyed/elmdb#308, `docs/v3/seam.md` at a1f0d697) uses only names the
+- **What v3 asks of the door.** elmdb's seam (apackdev/elmdb#308, `docs/v3/seam.md` at a1f0d697) uses only names the
   door has, and asks for more. Each is decided here and built where it says; none changes what is built so far.
   - **A feed without a scan for every pruning decision.** `Db::changes_floor()` reports the earliest
     position for which `Db::changes` can answer, reading only through the first committed record without
@@ -864,7 +864,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     `verify`, `stat`, `dump` and `export`; the vacuum's call once it lands. Built (2026-12-17): `Db::stat` has each of
     those numbers, `file_bytes`, `kept`, `free`, `waiting`, `journal_bytes` and `reads`, and `Db::verify`; `dump`,
     `export` and the vacuum's call come after stage 5.
-- **What v3's write path asks besides** (hardwood#204, from v3's write path spiked over the door: spankyed/elmdb,
+- **What v3's write path asks besides** (hardwood#204, from v3's write path spiked over the door: apackdev/elmdb,
   `spike/hardwood-v3-write-path` at bd044c4f). Each is decided here and built at stage 5 with the door's interface.
   - **A unit held, and not only a closure.** elmdb-node drives a unit from JavaScript one call at a time, and a closure
     cannot be held across calls. `Db::begin` gives a unit owned by the caller: it reads at one tracked snapshot,

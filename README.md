@@ -5,7 +5,7 @@ time, many processes on one set of files. It adds what LMDB's interface cannot g
 of durability, trees that carry counts, summaries and the commit that last changed each page, reads that record what
 they touched, and values of any size read in place.
 
-It is built alone, first for [elmdb](https://github.com/spankyed/elmdb), which moves onto it as its v3, and is meant
+It is built alone, first for [elmdb](https://github.com/apackdev/elmdb), which moves onto it as its v3, and is meant
 to serve projects that are not elmdb.
 
 **Hardwood has passed all six stages.** The [Stage 5 qualification](docs/plan.md#where-it-stands) covers Linux,
@@ -40,7 +40,7 @@ evidence for each stage.
   where LMDB's goes on and the file grows.
 - **Puts are slower where nothing is synced.** They take longer than LMDB's
   ([docs/track.md](docs/track.md) has the readings), and filling a tree with many of them takes several times as long
-  ([#464](https://github.com/spankyed/hardwood/issues/464)). The checksums, the journal and the content hash are
+  ([#464](https://github.com/apackdev/hardwood/issues/464)). The checksums, the journal and the content hash are
   much of it. To fill a tree, load it instead, as below.
 - **The first open after a crash recovers.** It checks the newest checkpoint and replays the journal after it, where
   LMDB has nothing to do.
