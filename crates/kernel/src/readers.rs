@@ -8,7 +8,7 @@
 //! Here is how that is laid out in words, and how a lease is timed, which the model leaves out on purpose: any
 //! reader behind the newest commit may be expired there at any time.
 //!
-//! [`Protocol::DESIGN`]: https://github.com/spankyed/hardwood/blob/master/crates/models/src/reclaim.rs
+//! [`Protocol::DESIGN`]: https://github.com/apackdev/hardwood/blob/master/crates/models/src/reclaim.rs
 //!
 //! **A slot is two words** of a block of the process's own ([`System::slots`]):
 //!

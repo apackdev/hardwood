@@ -22,7 +22,7 @@ On top of those, elmdb's heavy indexes (text, trigram, vector, rank) stop doing 
 
 Writes go down through one path and end at a journal record. Reads come up from the data file in place. Changes reach watches from the journal and from the tree's own stamps, not from code that mirrors the tree.
 
-**v3, after v2.** Three of the audit's blockers on [PR 273](https://github.com/spankyed/elmdb/pull/273) (grouped rollback, the missing periodic sync, the macOS dead writer) are defects of LMDB's interface. v2 fixes them on LMDB, with the mechanisms v1 already had, and lives on LMDB until v3. Everything in the table's right-hand column needs elmdb's layers re-made and a new file format. That is v3. [v3, after v2](#v3-after-v2) has what v2 settles now so that v3 is seamless, and what this means for the review fixes in flight.
+**v3, after v2.** Three of the audit's blockers on [PR 273](https://github.com/apackdev/elmdb/pull/273) (grouped rollback, the missing periodic sync, the macOS dead writer) are defects of LMDB's interface. v2 fixes them on LMDB, with the mechanisms v1 already had, and lives on LMDB until v3. Everything in the table's right-hand column needs elmdb's layers re-made and a new file format. That is v3. [v3, after v2](#v3-after-v2) has what v2 settles now so that v3 is seamless, and what this means for the review fixes in flight.
 
 ## What elmdb needs
 
