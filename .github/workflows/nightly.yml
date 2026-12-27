@@ -4,6 +4,8 @@ name: nightly
 # a fixed time with its corpus kept from night to night, Miri over the crates the file's bytes pass through, the
 # crates that hold `unsafe` under AddressSanitizer, and every mutant of the format and the kernel.
 #
+# A night goes past a commit that has passed (`passed`), and then only the fuzz targets run.
+#
 # A change to this file runs it on the pull request that makes the change, so that it is never merged unrun.
 on:
   schedule:
@@ -28,8 +30,38 @@ env:
   NIGHTLY: nightly-2026-11-12
 
 jobs:
+  # The run that has passed at this commit already, when the schedule started this one. The commit settles what every
+  # job but `fuzz` answers: its seeds, its models and both of its toolchains. And the mutants alone take every runner the
+  # organization has at once for most of a day, from every other repository of it. The fuzzer goes on from the corpus the
+  # nights before left, so it is not done with a commit. What a new image of the runner changes is met at the next one.
+  #
+  # A run started by hand is what a gate stands on, and a pull request's is of a change to this file: both run whole. So
+  # does a night that could not ask.
+  passed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.before.outputs.run }}
+    steps:
+      - id: before
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The first that passed, since those after it may have gone past the commit too. A pull request's run is of its
+        # merge, whatever commit it is listed under.
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            --jq '[.workflow_runs[] | select(.event != "pull_request")] | last | .html_url // empty') || run=
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then echo "Only the fuzz targets run. This commit passed in $run"
+          else echo "Everything runs: no run is known to have passed at this commit"; fi | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Every check marked `#[ignore]`: each says in its mark what it takes.
   long:
+    needs: passed
+    if: needs.passed.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -100,6 +132,8 @@ jobs:
   # nextest, which runs each test as a process of its own, since in one they took past four hours under Miri. A run
   # waits for the slowest runner, and says which tests its time went to.
   miri:
+    needs: passed
+    if: needs.passed.outputs.run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -135,6 +169,8 @@ jobs:
   # But for the library that is let go of (`crates/probes/tests/unloaded.rs`): one built with the sanitizer does not load
   # into a test program, which has none of its symbols to give it.
   sanitizers:
+    needs: passed
+    if: needs.passed.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -162,6 +198,8 @@ jobs:
   # Nextest runs the tests side by side under its `mutants` profile (`.config/nextest.toml`), and everything stops at
   # the first that fails.
   mutants:
+    needs: passed
+    if: needs.passed.outputs.run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -274,8 +312,8 @@ jobs:
   # move; a name that comes more than once ends ` (xN)`. The list is kept as an artifact in the form of
   # `mutants/missed.txt`, to be put in the repository as it is.
   survivors:
-    needs: mutants
-    if: always()
+    needs: [passed, mutants]
+    if: always() && needs.passed.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

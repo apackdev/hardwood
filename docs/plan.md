@@ -236,6 +236,8 @@ machine running mutants for hours.
 missed or timed out is let stand (`mutants/let-stand.txt`). The workflow runs on its schedule and whenever it is
 started by hand (`gh workflow run nightly.yml`), which takes a few hours. A gate, and done, stand on one started by
 hand at the commit that needs it; the scheduled nights only find faults to mend, with what they found kept as below.
+A night at a commit that a night or a run by hand has passed runs the fuzz targets alone: the commit settles what the
+rest answers.
 
 - **Done** is stage 5's gate passing on Linux, macOS and Windows, and one whole run at that commit, started by hand
   once the gate passes. It is what elmdb's cutover goes ahead on. Nothing after it is counted.
