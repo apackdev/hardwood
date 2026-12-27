@@ -932,7 +932,7 @@ mod tests {
             bytes[..40],
             [
                 b'h', b'w', b'j', b'o', b'u', b'r', b'n', b'l', // what a segment begins with
-                8, 0, 0, 0, // version 8
+                1, 0, 0, 0, // version 1
                 0, 0, 0, 0, // kept zero
                 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, // which database,
                 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, // sixteen bytes of it
@@ -968,7 +968,7 @@ mod tests {
             changed[40..].copy_from_slice(&checksum.to_le_bytes());
             Segment::from_bytes(&changed)
         };
-        for other in [0, 1, 2, 3, 4, 5, 6, 7, 9] {
+        for other in [0, 2, 3, 0x80, 0xFF] {
             let read = resealed(&move |bytes| bytes[8] = other);
             assert_eq!(read, Err(Malformed::UnknownVersion(u32::from(other))));
         }

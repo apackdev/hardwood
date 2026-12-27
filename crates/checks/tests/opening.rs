@@ -331,7 +331,7 @@ fn a_database_is_refused_by_the_version_of_any_one_file_of_it() {
     assert!(files(&machine) == raised, "just raised: a file was changed");
 
     for nth in 0..before.len() {
-        for version in [VERSION + 1, VERSION + 2, u32::MAX, VERSION - 1, 0] {
+        for version in [VERSION + 1, VERSION + 2, u32::MAX, 0] {
             let mut raised = before.clone();
             let (name, bytes) = &mut raised[nth];
             let name = *name;

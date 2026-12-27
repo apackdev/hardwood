@@ -9,8 +9,8 @@ It is built alone, first for [elmdb](https://github.com/apackdev/elmdb), which r
 projects that are not elmdb.
 
 **Hardwood has passed all six stages.** The [Stage 5 qualification](docs/plan.md#where-it-stands) covers Linux,
-macOS and Windows. Elmdb v3 accepts format 8 and the 4 KiB default for new databases. Existing databases keep
-the page size in their header.
+macOS and Windows. A new database has pages of 4 KiB, which elmdb takes as they are, and an existing one keeps the page
+size in its header. The [format](docs/format.md) is version 1, and is changed in place until a release has users.
 
 Any number of processes can open the same directory with `Db::open`. A commit goes through the journal and is
 durable when the caller asks. After a crash the database recovers from its newest checkpoint and the journal

@@ -619,7 +619,7 @@ struct Open {
 /// 64 MiB, of the segments as long as each is ([`Journal::back`]), 4 of the door's (W22) and 63 of the least.
 pub const FEED_CAP: u64 = 64 << 20;
 
-/// The least that forces a checkpoint, in bytes of journal or of pages waiting for one: v1's 16 MiB.
+/// The least that forces a checkpoint, in bytes of journal or of pages waiting for one: 16 MiB, as elmdb's first engine had it.
 pub const BACKPRESSURE: u64 = 16 << 20;
 
 /// How long a reader's lease is unless it is set: thirty seconds.

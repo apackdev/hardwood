@@ -10,12 +10,12 @@ All stages have passed their gates.
 
 | Claim | Says | Needs | Held by |
 | --- | --- | --- | --- |
-| `baseline.durable-commit` | LMDB as elmdb v2 uses it is read for a small durable commit, alone and from four processes at once. | a record | `records/baseline.durable-commit.md` |
-| `baseline.streamed-reply` | LMDB as elmdb v2 uses it is read for a streamed reply of 240 flushes ending at 19 KiB, as the app writes one today and as a caller would write one with no workaround. | a record | `records/baseline.streamed-reply.md` |
-| `baseline.step` | LMDB as elmdb v2 uses it is read for an apack-state step with three nested units and ten handlers. | a record | `records/baseline.step.md` |
-| `baseline.drop-index` | LMDB as elmdb v2 uses it is read for dropping a large index. | a record | `records/baseline.drop-index.md` |
-| `baseline.range-count` | LMDB as elmdb v2 uses it is read for a count over a range. | a record | `records/baseline.range-count.md` |
-| `baseline.point-read` | LMDB as elmdb v2 uses it is read for a point read among keys that share long prefixes. | a record | `records/baseline.point-read.md` |
+| `baseline.durable-commit` | LMDB as elmdb used it is read for a small durable commit, alone and from four processes at once. | a record | `records/baseline.durable-commit.md` |
+| `baseline.streamed-reply` | LMDB as elmdb used it is read for a streamed reply of 240 flushes ending at 19 KiB, as the app writes one today and as a caller would write one with no workaround. | a record | `records/baseline.streamed-reply.md` |
+| `baseline.step` | LMDB as elmdb used it is read for an apack-state step with three nested units and ten handlers. | a record | `records/baseline.step.md` |
+| `baseline.drop-index` | LMDB as elmdb used it is read for dropping a large index. | a record | `records/baseline.drop-index.md` |
+| `baseline.range-count` | LMDB as elmdb used it is read for a count over a range. | a record | `records/baseline.range-count.md` |
+| `baseline.point-read` | LMDB as elmdb used it is read for a point read among keys that share long prefixes. | a record | `records/baseline.point-read.md` |
 | `journal.volume` | On a trace shaped like apack's production file, the journal's bytes per commit are below what the data file would have written for the same commits. | a record | `records/journal.volume.md` |
 | `page.size` | The page size is chosen from readings at 4, 8 and 16 KiB on Apple Silicon. | a record | `records/page.size.md` |
 | `commit.durable-prefix` | Any crash opens to a committed prefix no older than the last durable acknowledgement, with a writer dying at any step of commit, checkpoint or recovery. | a model | `crates/models/src/journal.rs` |
@@ -67,7 +67,7 @@ All stages have passed their gates.
 | `space.commit-in-runs` | A commit's pages are taken from free space in runs: all in one where a free extent holds them, and in no more than the free space forces where none does. | a simulation | `crates/checks/tests/kernel.rs` |
 | `hash.official-vectors` | BLAKE3 and CRC32C as the kernel has them give what their official test vectors give, at every length the vectors have. | a simulation | `crates/checks/tests/hashes.rs` |
 | `file.any-bytes-safe` | No file contents cause a panic, undefined behaviour or an allocation the file's size does not bound, in a build without checks. | a fuzz target | `fuzz/fuzz_targets/any_bytes.rs`, `fuzz/fuzz_targets/any_files.rs` |
-| `format.golden` | Every on-disk encoding has golden bytes, and a changed byte without a version change fails. | a simulation | `crates/checks/tests/golden.rs` |
+| `format.golden` | Every on-disk encoding has golden bytes, and a changed byte fails until they are changed with it. | a simulation | `crates/checks/tests/golden.rs` |
 | `durable.answered-by-its-epoch` | A sequence number held through any number of recoveries is answered durable if and only if its commit is in the history: a number a recovery lost is never answered durable, nor a kept one lost. | a model | `crates/models/src/epochs.rs` |
 | `durable.answered-by-a-sync` | A number held through a recovery is answered, durable or lost, by syncs alone, with nothing committed after it: a session a recovery began appends its epoch commit at its first sync if no write has. | a model | `crates/models/src/epochs.rs` |
 | `reader.starts` | A reader that starts and is not stopped for a lease's time has its snapshot at some time, however long commits and expiries go on, if it and the writer are each run while they have a step to take. | a model | `crates/models/src/reclaim.rs` |

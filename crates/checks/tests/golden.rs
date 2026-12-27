@@ -7,7 +7,8 @@
 //! that were made apart and are held together: the bytes read back as the values they were written from, and the
 //! encoder given those values writes these bytes.
 //!
-//! A byte changed here without the format's version changing is a format that has drifted.
+//! A byte that has to change here is a format that has changed: until a release has users the bytes are changed in
+//! place, and the version stays 1.
 
 use hardwood_format::branch::{self, Branch, Child};
 use hardwood_format::catalog::{self, Field, Layout};
@@ -63,10 +64,10 @@ fn page_number(number: u64) -> PageNumber {
 // holds: format.golden
 #[test]
 fn the_bytes_of_the_data_file_s_header() {
-    assert_eq!(VERSION, 8, "these bytes are of version 8: a change of format changes them and the version");
+    assert_eq!(VERSION, 1, "a change of format is made in place until a release has users");
     let mut bytes = [0_u8; 36];
     put(&mut bytes, 0, b"hardwood");
-    put(&mut bytes, 8, &[8, 0, 0, 0]); // version 8
+    put(&mut bytes, 8, &[1, 0, 0, 0]); // version 1
     put(&mut bytes, 12, &[0x00, 0x10, 0x00, 0x00]); // pages of 4096 bytes
     let database: [u8; 16] =
         [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF];
@@ -520,7 +521,7 @@ mod journal {
     fn the_bytes_of_a_segments_header() {
         let mut bytes = [0_u8; 44];
         put(&mut bytes, 0, b"hwjournl");
-        put(&mut bytes, 8, &[8, 0, 0, 0]); // version 8
+        put(&mut bytes, 8, &[1, 0, 0, 0]); // version 1
         // 12..16 zero
         put(&mut bytes, 16, &[0x5A; 16]); // the database
         put(&mut bytes, 32, &[7, 0, 0, 0, 0, 0, 0, 0]); // segment 7

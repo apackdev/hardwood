@@ -62,7 +62,10 @@ is what to know before changing it. Nothing of the kernel is built: stage 0 of `
   decision that names what changed since it was cut, not a patch.
 - **Nothing before its stage.** No empty crate, no trait with one implementor waiting for a second, no option that
   nothing reads.
-- **No compatibility with LMDB**, of file or of interface, and nothing kept for elmdb v1.
+- **No compatibility with LMDB**, of file or of interface.
+- **Every version is 1 until a release has users.** A change to the format or to the lock file's layout is made in place,
+  its golden bytes and `docs/format.md` in the same change, and raises no number. Nothing is named for a generation, of
+  hardwood or of elmdb: say what tells them apart, as "elmdb on LMDB" does.
 - **The plan is the record.** A decision that changes the design changes `docs/design.md`, `docs/plan.md` and the
   ledger in the same change. A claim found false is withdrawn with why, not deleted.
 - **Commits:** conventional messages, one logical change each, no attribution lines. Nothing is tagged, released or

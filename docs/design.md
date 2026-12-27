@@ -98,7 +98,7 @@ Left out on purpose: duplicate-sort trees, caller-supplied comparators, page com
 
 **What a later version may add**
 
-The format is frozen by the first database v3 keeps. From then a build reads every version back to that one, and a version adds to the one before it: what an older file says goes on meaning what it meant. A change of what is there already is not a version but another file, which a copy out and in makes.
+The format is version 1. Until a release has users it is changed in place, its golden bytes and [format.md](format.md) with it, and no number is raised. The first release that has users locks it. From then a build reads every version back to that one, and a version adds to the one before it: what an older file says goes on meaning what it meant. A change of what is there already is not a version but another file, which a copy out and in makes.
 
 - **The journal says the version.** The data file's header is written once and says the version the database was made at. Each segment says the version the database is at as it is made, whatever later versions the build that makes it has; the newest is never trimmed, and an open holds every segment of the run to the versions it reads. So a database is raised by its journal, with the data file's header as it was.
 - **A database is raised by a process alone in it, and before anything new is written.** Under the recovery lock, with no other process attached, the journal is sealed and goes on in a segment of the new version, which is made and synced as any segment is. Only then is a page or a record written that the older version has no word for. A build that has no need of what a version added does not raise a database to it. A `ReadOnly` may be there: it takes no lock and holds no slot, so nothing can know of it.
@@ -512,7 +512,7 @@ Every guarantee has a check that fails if the guarantee breaks, and the protocol
 | No page is reused while a holder can read it | A model of the reclamation rule with readers, leases, checkpoints and retained roots, every state of it visited (`crates/models`). In tests, page accounting: every page is exactly one of meta, reachable from a held root, queued, or free |
 | An expired reader never returns reused bytes | loom and shuttle over the slot protocol and the end-of-operation check |
 | Memory-safe on any file contents | Two fuzzers, one of any bytes given to every reader and one of a database's own files changed and made to hold together again, opened, read and written into, in a build without checks, since what a build with checks asserts of itself is true only of files the kernel wrote; Kani on the door's arithmetic; Miri over the simulated door |
-| The format doesn't drift | Golden bytes for every on-disk encoding. A changed byte without a version bump fails |
+| The format doesn't drift | Golden bytes for every on-disk encoding. A changed byte fails until they are changed with it |
 | Derived indexes equal a rebuild | Rebuild aside and compare logical streams. Corrupt one random byte in any index and the check must fail |
 | Every answer has one value | For exact indexes, scores and results compared bitwise: folded against unfolded, with a limit against without, paged against unpaged |
 | Behaviour matches LMDB where both apply | The same operation sequences run against the LMDB wrapper and a `BTreeMap` model |

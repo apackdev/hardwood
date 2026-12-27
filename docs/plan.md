@@ -23,7 +23,7 @@ The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decis
    of files the kernel wrote alone ([Owed](#owed)).
 2. **The format's open questions.** Neither the vacuum nor a read of a part of a long value takes anything of the file,
    and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
-   design.md, What a later version may add. The format stays at version 8.
+   design.md, What a later version may add. The format's version stays as it is.
 3. **Node and Electron.** Built in [#478](https://github.com/apackdev/hardwood/pull/478).
    The [host probes](../crates/probes/tests/hosts.rs) exercise a fault inside the mapped copy and one outside it
    in each host. The hosts workflow runs them on x86-64 and Arm Linux and on Arm macOS. In Electron's Linux main
@@ -39,9 +39,9 @@ The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decis
    `stat.every-page-counted`, `stat.reads-counted` and `verify.every-page-read`; and damage found anywhere is
    `Error::Damaged` (design.md, What ships with it).
 
-Elmdb [#382](https://github.com/apackdev/elmdb/pull/382) recorded v3's acceptance of the API and format.
-The [v3 contract, §4.2][seam] accepts format 8 and a 4 KiB page size for new databases. Existing databases
-keep their page size. The format freezes when v3 ships.
+Elmdb [#382](https://github.com/apackdev/elmdb/pull/382) recorded that elmdb accepts the API and the format.
+Its [contract, §4.2][seam] takes a 4 KiB page size for new databases. Existing databases keep their page size. The
+format is version 1 and is changed in place until a release has users ([format.md](format.md#versions)).
 
 [seam]: https://github.com/apackdev/elmdb/blob/7c91cea80b160b3861079c94be2701e19dd5c682/docs/v3/seam.md#42-accepted-contract-for-v3
 
@@ -106,12 +106,12 @@ pass on Linux, macOS and Windows (`crates/probes`), and its nine readings in `re
 Of stage 4, on master: an extent is leased under the writer lock and filled outside it, and a commit links what was
 written there into a tree, which replay never gives to another commit (`crates/checks/tests/staged.rs`). A value
 longer than a cell stays where it lies until it is put again, and one longer than 1,024 bytes is lifted by its own
-hash (the format's version 3). A value appended to lies in runs a head page lists, merged as a binary counter
-carries, and its hash is resumed from the head (version 4). Open as pull requests:
+hash. A value appended to lies in runs a head page lists, merged as a binary counter
+carries, and its hash is resumed from the head. Open as pull requests:
 - a kept read, whose slot no writer expires (#182);
-- a tree built aside and planted by one commit (version 5, #183);
+- a tree built aside and planted by one commit (#183);
 - a seal that refuses a value whose last page is not zero past its length (#184);
-- a commit that maintains (version 6, #185);
+- a commit that maintains (#185);
 - giving space back by punching holes and cutting the file short (#186, #187).
 
 The vacuum is not built.
@@ -142,15 +142,15 @@ and no file format that exists only to carry its data across.
 
 | When | The kernel, here | elmdb, in its own repository |
 | --- | --- | --- |
-| While v2 lands | Stages 0 to 2: measured, modelled, a tree, a commit protocol | v2 lands on LMDB, with LMDB's defects fixed on LMDB. Nothing in it changes for the kernel |
-| Once v2 has landed | Stages 3 to 5, the ones shaped most by what a consumer needs | v3's design opens: how each layer is re-made on the kernel's primitives. It reads the kernel as built so far and can ask it to change |
-| After stage 5's gate | Changes v3 asks for | v3 is built. Elmdb owns migration. Its v3 loader accepts dump version 3. A v2 dump (version 2) would need a separate conversion before loading |
+| While elmdb is rewritten on LMDB | Stages 0 to 2: measured, modelled, a tree, a commit protocol | The rewrite lands on LMDB, with LMDB's defects fixed on LMDB. Nothing in it changes for the kernel |
+| Once the rewrite has landed | Stages 3 to 5, the ones shaped most by what a consumer needs | The design of elmdb on the kernel opens: how each layer is re-made on the kernel's primitives. It reads the kernel as built so far and can ask it to change |
+| After stage 5's gate | Changes elmdb asks for | elmdb is built on the kernel, and its database is made anew: nothing of LMDB's is read |
 
-- **v2 never waits for the kernel and never depends on it.** If stage 5's gate is not met within the budget stage 0
-  sets, elmdb stays on v2 over LMDB, which by then is a landed product, and libmdbx is the fallback to measure.
-- **The kernel is not frozen at stage 5.** v3's design is the first real consumer, and what it finds wrong in the
-  door or the format is changed here. The format freezes when v3 ships, not before.
-- **v3 is elmdb's plan, not this one.** What this repository holds of it is what elmdb needs
+- **elmdb never waits for the kernel.** If stage 5's gate is not met within the budget stage 0 sets, it stays on LMDB,
+  which by then is a landed product, and libmdbx is the fallback to measure.
+- **The kernel is not frozen at stage 5.** elmdb is the first real consumer, and what it finds wrong in the door or
+  the format is changed here, in place until a release has users.
+- **What elmdb builds on it is elmdb's plan, not this one.** What this repository holds of it is what elmdb needs
   ([elmdb.md](elmdb.md)), and an exemplar of each need on the door.
 
 Building alone has one risk: a kernel that meets no consumer until it is finished is shaped by guesses. Two things
@@ -1290,7 +1290,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A staged value's sync that fails ends the session, as any sync of the data file does (2026-12-03) | It is told to the filler's descriptor once, which is the one its process takes checkpoints through: the next checkpoint would be told nothing of a page it rests on | A descriptor of its own for each fill, which does not help the pages of others it was told of |
 | An epoch record says which checkpoint its session stands on, and a checkpoint record before it that is newer is none; every checkpoint that counts is tried, all but the newest walked whole, and then the empty database if the journal is whole; a recovery that falls back stands on what it took, with none before it; and what is held before a checkpoint is said, by its record and by the epoch record (2026-12-03; the reviewer's question of #150; the design had the newest two records, whatever became of them; eight bytes more in a checkpoint's record, sixteen in an epoch's) | A checkpoint whose record was refused its sync, its session recovered, was one of the two an open tried: with the published one's sync a lie, a database with a good checkpoint and its whole journal after it answered `NoCheckpoint` (`tests/hidden.rs`; a reader that held pages back in the first run makes the replay lay them out elsewhere). The model (`stands.rs`): believed with its pages another's in seven steps; with no failed sync at all, a checkpointer that died before publishing hides the empty database in nine. After a fall back the one that failed was kept as the newest, which a recovery with processes attached could then take, against the design's own rule. What is before the newest was first looked for among the records: #150's session, run on it, stood on one that nothing held. With every rule it holds over about 23 million states, the nightly's long job among them, and each of the ten removed breaks it | None foreseen |
 | With no checkpoint published, the commit the first is being taken of is held from when it is noted (2026-12-03; found by a plant that survived) | Nothing is held before there is a checkpoint, so commits made between the note and the publishing were given its pages: it was published as a tree that does not verify, and the journal trimmed to it by the next (`the_first_checkpoint_s_pages_are_held_as_it_is_taken`, at the first call after the note) | None foreseen |
-| The format's version is 2 with the records above, and the lock file's layout 2; every change of a layout changes its version from here on (2026-12-03; the reviewer, of #160) | A journal of before reads as ending at its first epoch record, which is too short, so an open would go on from there and write over the rest. The format crate says a change comes with a change of `VERSION`; this one had come without | None foreseen |
+| The format is version 1, and the lock file's layout 1, and a change of either is made in place until a release has users: its golden bytes and format.md change with it, and no number is raised. A database made before is made again (2026-12-27, the owner; from 2026-12-03 every change raised its number, and the format was at 8 with nobody using it) | A journal of before reads as ending at its first epoch record, which is too short, so an open would go on from there and write over the rest. The format crate says a change comes with a change of `VERSION`; this one had come without | None foreseen |
 | An open that finds the highest segment with no whole header looks for a record past it before it reads the header again (2026-12-09; found by a schedule of `checkpoint.rs` at W3's head, one seed in 200) | It read the header, found none, and then looked for a record: a process that made the segment between the two calls wrote its header and its first record, and the open called the segment damaged, refusing a journal that was whole. A making writes its header before any record, so a record seen before the header is read again means the header is there; the rule of the row below is kept (`a_segment_made_between_an_opens_two_reads_of_it_is_read_as_made`). The model reads a segment in one step, so the race is below what it holds | One read more of a header, only where the highest has none |
 | What is there and is not a database not yet made is not made over, and a highest segment with a record and no whole header is damage (2026-12-03; found in changing the version) | An open of a data file whose header did not read, of another version or with one byte wrong, went on to make a database: the data file was refused, and only after segment 0's header was written over with a new database's, so the journal was another database's from then on. A data file that was gone or read as zeros did the same. And a highest segment whose header was damaged was passed over as one whose making was cut short, with every commit in it (`what_is_there_is_not_made_over`, `a_journal_whose_segments_are_not_its_own_or_not_whole_is_refused`) | None foreseen |
 | A recovery from the empty database gives the whole file out again (2026-12-04; found in reading the allocator for leases) | The file opened with every page in it given out, so the replay was laid out past its end, and what had been there was free to nobody: each crash with no checkpoint before it grew the file by the database (`a_recovery_from_the_empty_database_lays_out_the_file_again`) | None foreseen |
