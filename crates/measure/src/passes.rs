@@ -10,7 +10,7 @@ use std::time::Duration;
 /// One of the two stores a reading is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Store {
-    /// LMDB, under elmdb v2's lowering.
+    /// LMDB, under elmdb's lowering on LMDB.
     Lmdb,
     /// The door.
     Door,

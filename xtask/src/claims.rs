@@ -31,28 +31,28 @@ const fn claim(id: &'static str, says: &'static str, needs: &'static [Need]) -> 
 }
 
 const CLAIMS: &[Claim] = &[
-    // What LMDB does today, as elmdb v2 uses it: the readings every later speed claim is against.
+    // What LMDB does today, as elmdb used it: the readings every later speed claim is against.
     claim(
         "baseline.durable-commit",
-        "LMDB as elmdb v2 uses it is read for a small durable commit, alone and from four processes at once.",
+        "LMDB as elmdb used it is read for a small durable commit, alone and from four processes at once.",
         &[by(0, Record)],
     ),
     claim(
         "baseline.streamed-reply",
-        "LMDB as elmdb v2 uses it is read for a streamed reply of 240 flushes ending at 19 KiB, as the app writes \
+        "LMDB as elmdb used it is read for a streamed reply of 240 flushes ending at 19 KiB, as the app writes \
          one today and as a caller would write one with no workaround.",
         &[by(0, Record)],
     ),
     claim(
         "baseline.step",
-        "LMDB as elmdb v2 uses it is read for an apack-state step with three nested units and ten handlers.",
+        "LMDB as elmdb used it is read for an apack-state step with three nested units and ten handlers.",
         &[by(0, Record)],
     ),
-    claim("baseline.drop-index", "LMDB as elmdb v2 uses it is read for dropping a large index.", &[by(0, Record)]),
-    claim("baseline.range-count", "LMDB as elmdb v2 uses it is read for a count over a range.", &[by(0, Record)]),
+    claim("baseline.drop-index", "LMDB as elmdb used it is read for dropping a large index.", &[by(0, Record)]),
+    claim("baseline.range-count", "LMDB as elmdb used it is read for a count over a range.", &[by(0, Record)]),
     claim(
         "baseline.point-read",
-        "LMDB as elmdb v2 uses it is read for a point read among keys that share long prefixes.",
+        "LMDB as elmdb used it is read for a point read among keys that share long prefixes.",
         &[by(0, Record)],
     ),
     claim(
@@ -395,7 +395,7 @@ const CLAIMS: &[Claim] = &[
     ),
     claim(
         "format.golden",
-        "Every on-disk encoding has golden bytes, and a changed byte without a version change fails.",
+        "Every on-disk encoding has golden bytes, and a changed byte fails until they are changed with it.",
         &[by(1, Sim)],
     ),
     // W29 (track.md): a commit asks a leaf that says every value of it is here for none elsewhere.
@@ -580,7 +580,7 @@ const CLAIMS: &[Claim] = &[
         &[by(4, Sim)],
     ),
     // What elmdb needs, each done on the door the way its consumer would: what stands in for a consumer until
-    // v3's design is one (`docs/elmdb.md`, What elmdb needs).
+    // elmdb's design on the kernel is one (`docs/elmdb.md`, What elmdb needs).
     claim(
         "use.initialize",
         "A snapshot and a writer at its start tell whether any tree besides the kernel's epoch history exists, \

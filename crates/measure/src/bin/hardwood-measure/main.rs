@@ -10,12 +10,12 @@
 //!
 //! Readings:
 //! - `sync-cost` (macOS): what each of the three ways to sync a file costs after a small write.
-//! - `durable-commit` (Unix): a small durable commit on LMDB as elmdb v2 makes one, alone and from four processes.
+//! - `durable-commit` (Unix): a small durable commit on LMDB as elmdb made one, alone and from four processes.
 //! - `point-read`, `range-count`, `drop-index` (Unix): a point read, a count over a range and emptying an index,
-//!   on LMDB as elmdb v2 uses it.
+//!   on LMDB as elmdb used it.
 //! - `journal-volume`: what a commit puts in the journal against what it makes the data file write, counted from
 //!   the trace.
-//! - `step` (Unix): an apack-state step of three nested units and ten handlers, lowered to what elmdb v2 asks of
+//! - `step` (Unix): an apack-state step of three nested units and ten handlers, lowered to what elmdb on LMDB asks of
 //!   LMDB.
 //! - `streamed-reply` (Unix): a reply streamed into a message, as the app writes one and as an append, lowered
 //!   likewise.
@@ -50,13 +50,13 @@ use hardwood_measure::conditions::Conditions;
 const USAGE: &str = "hardwood-measure <reading> [--record] [--loaded]
 
   sync-cost        macOS: fsync, F_BARRIERFSYNC and F_FULLFSYNC after a 4 KiB write
-  durable-commit   Unix: a small durable commit on LMDB as elmdb v2 makes one, alone and from four processes
+  durable-commit   Unix: a small durable commit on LMDB as elmdb made one, alone and from four processes
   point-read       Unix: a point read on LMDB among keys that share a long prefix
   range-count      Unix: a count over a range on LMDB
   drop-index       Unix: emptying a large index on LMDB
   journal-volume   a commit's journal record against the pages it writes, counted from the trace
-  step             Unix: an apack-state step of three nested units and ten handlers, as elmdb v2 puts it
-  streamed-reply   Unix: a reply of 240 flushes, as the app writes one and appended to, as elmdb v2 puts it
+  step             Unix: an apack-state step of three nested units and ten handlers, as elmdb on LMDB put it
+  streamed-reply   Unix: a reply of 240 flushes, as the app writes one and appended to, as elmdb on LMDB put it
   page-size        Unix: the trace's file at 4, 8 and 16 KiB pages, and what a commit's pages cost at each
   speed-reads           Unix: a point read, a count and a scan on the door beside LMDB
   speed-durable-commit  Unix: a small durable commit on the door beside LMDB, alone and from four processes

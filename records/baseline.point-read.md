@@ -1,6 +1,6 @@
 # baseline.point-read
 
-LMDB as elmdb v2 uses it is read for a point read among keys that share long prefixes.
+LMDB as elmdb used it is read for a point read among keys that share long prefixes.
 
 **Reading: a point read took 1.2 µs at the median inside one read transaction, and 2.4 µs with a read transaction begun and ended around it.**
 

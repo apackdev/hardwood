@@ -38,8 +38,8 @@ is what to know before changing it. Nothing of the kernel is built: stage 0 of `
   `docs/claims.md`, which is generated. A mark counts only in a file a target of its crate compiles, as the target
   or a module of one: in any other it holds nothing and fails `cargo xtask claims`.
 - **The kernel is built alone.** Nothing of elmdb runs on it before the last gate of `docs/plan.md`, and nothing
-  here is shaped to fit elmdb v2: no adapter to its `KvStore`, no second backend, no interim format. elmdb meets
-  the kernel once, as v3, after v2 has landed on LMDB.
+  here is shaped to fit the storage interface elmdb had for LMDB: no adapter to its `KvStore`, no second backend, no
+  interim format. elmdb meets the kernel once.
 - **A primitive has a use.** What the door offers is there because a need in `docs/elmdb.md` is served by it, and
   that need is an exemplar: a small program on the door written the way its consumer would write it. If the
   exemplar is awkward, the door is wrong.
@@ -62,7 +62,10 @@ is what to know before changing it. Nothing of the kernel is built: stage 0 of `
   decision that names what changed since it was cut, not a patch.
 - **Nothing before its stage.** No empty crate, no trait with one implementor waiting for a second, no option that
   nothing reads.
-- **No compatibility with LMDB**, of file or of interface, and nothing kept for elmdb v1.
+- **No compatibility with LMDB**, of file or of interface.
+- **Every version is 1 until a release has users.** A change to the format or to the lock file's layout is made in place,
+  its golden bytes and `docs/format.md` in the same change, and raises no number. Nothing is named for a generation, of
+  hardwood or of elmdb: say what tells them apart, as "elmdb on LMDB" does.
 - **The plan is the record.** A decision that changes the design changes `docs/design.md`, `docs/plan.md` and the
   ledger in the same change. A claim found false is withdrawn with why, not deleted.
 - **Commits:** conventional messages, one logical change each, no attribution lines. Nothing is tagged, released or

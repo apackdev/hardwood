@@ -1,6 +1,6 @@
 # The format
 
-What a hardwood database is on disk, at **version 8**. With this document alone a program can read every row of a
+What a hardwood database is on disk, at **version 1**. With this document alone a program can read every row of a
 database that nothing has open, and tell one that is damaged.
 
 [design.md](design.md) says why each thing is as it is. The layouts are in `crates/format`, and each is written out by
@@ -529,16 +529,16 @@ in it all it needs.
 
 ## Versions
 
-This is version 8, and the first that databases are kept in. No database of an earlier one is read. A later version adds to
-this one, and what a file of this one says goes on meaning what it means here ([design.md](design.md), What a later version
-may add).
+This is version 1. Until a release has users a change is made to it in place, and a database made before the change is
+made again. The first release that has users locks it: a later version adds to this one, and what a file of this one says
+goes on meaning what it means here ([design.md](design.md), What a later version may add).
 
 - **The journal says which version a database is at.** Every segment of the run is held to it. The data file's header
   keeps the version the database was made at.
 - **A program that meets a version it does not know refuses the database**, and does not call it damaged. A header whose
   checksum is right and whose version is another is whole.
 - **What is added is something refused here:** a kind of page or of record, an operation, or a bit that is zero now. So a
-  program that follows this document and passes nothing over can't misread a newer database. In a database at version 8
+  program that follows this document and passes nothing over can't misread a newer database. In a database at version 1
   each of them is damage: a version that adds one says another version in the journal's headers, which is refused before
   anything it adds is met.
 
@@ -570,11 +570,11 @@ It was made, two keys were put in a tree `fruit` in one transaction, a checkpoin
 
 ```text segment
    0: 68776a6f75726e6c                 | `hwjournl`
-   8: 08000000                         | version 8
+   8: 01000000                         | version 1
   12: 00000000                         | zero
   16: 616e206578616d706c65206f66206974 | which database
   32: 0000000000000000                 | segment 0
-  40: ff8c8030                         | checksum of bytes 0..40
+  40: 9dacfce5                         | checksum of bytes 0..40
   44: 38000000                         | a record of 56 bytes
   48: 4ffbdfb7                         | its checksum
   52: 04                               | kind 4: an epoch begins
@@ -666,10 +666,10 @@ commits after it are done from there, which is 1, 3 alone.
 
 ```text header
    0: 68617264776f6f64                 | `hardwood`
-   8: 08000000                         | version 8
+   8: 01000000                         | version 1
   12: 00100000                         | pages of 4096 bytes
   16: 616e206578616d706c65206f66206974 | which database this is
-  32: 8c6a09f4                         | checksum of bytes 0..32
+  32: 4711658e                         | checksum of bytes 0..32
 ```
 
 Page 3 is the catalog:

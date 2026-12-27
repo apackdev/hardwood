@@ -1,4 +1,4 @@
-//! The speed claims of stage 5's gate: the door read beside LMDB as elmdb v2 uses it, in one program under one load,
+//! The speed claims of stage 5's gate: the door read beside LMDB as elmdb used it, in one program under one load,
 //! for what each of stage 0's baselines read of LMDB alone.
 //!
 //! Each reading takes both, the two taking turns round by round, and says of each figure whether the door's holds
@@ -43,7 +43,7 @@ mod unix {
     use hardwood::{Db, Durability};
     use hardwood_measure::conditions::{Conditions, volume};
     use hardwood_measure::door::{self, refused};
-    use hardwood_measure::elmdb_v2::{ELMDB, ElmdbV2, Plan};
+    use hardwood_measure::elmdb_on_lmdb::{ELMDB, ElmdbOnLmdb, Plan};
     use hardwood_measure::lmdb::{Database, Env};
     use hardwood_measure::passes::{self, Pair, Store};
     use hardwood_measure::record::Record;
@@ -503,11 +503,11 @@ mod unix {
     /// How many passes each store makes of a row (`passes::alone`).
     const PASSES: usize = 2;
 
-    /// elmdb v2's lowering, LMDB under it, the door beside it, and what makes each durable: each plan made once and
+    /// elmdb's lowering on LMDB, LMDB under it, the door beside it, and what makes each durable: each plan made once and
     /// run on both.
     struct Both<'env> {
         env: &'env Env,
-        elmdb: ElmdbV2<'env>,
+        elmdb: ElmdbOnLmdb<'env>,
         seal: Seal,
         db: Db,
         door_dir: PathBuf,
@@ -689,7 +689,7 @@ mod unix {
         let env = Env::open(&lmdb_dir).map_err(failed)?;
         let mut both = Both {
             env: &env,
-            elmdb: ElmdbV2::open(&env, shape.text_indexed).map_err(failed)?,
+            elmdb: ElmdbOnLmdb::open(&env, shape.text_indexed).map_err(failed)?,
             seal: Seal::open(&lmdb_dir).map_err(failed)?,
             db: Db::open(&door_dir).map_err(door_failed)?,
             door_dir: door_dir.clone(),
@@ -828,7 +828,7 @@ mod unix {
                 say(exemplar_sealed.median())
             ),
             &format!(
-                "On each, what `baseline.step` and `baseline.streamed-reply` read of LMDB: what elmdb v2 asks of LMDB \
+                "On each, what `baseline.step` and `baseline.streamed-reply` read of LMDB: what elmdb asked of LMDB \
                  for a step of {handlers} handlers in three nested units, and for each flush of a reply of \
                  {flushes} as the app writes one and appended to, each made by the trace and planned once before \
                  the clock starts, and the same plan run on both. On the door each of elmdb's databases is a tree \
@@ -848,7 +848,7 @@ mod unix {
             command,
             conditions,
             &format!(
-                "This is the same calls on both, under the same clock: what elmdb v2 asks of LMDB, asked of the \
+                "This is the same calls on both, under the same clock: what elmdb asked of LMDB, asked of the \
                  door. It is the store against the store, and elmdb's own work above it is on neither. Each figure \
                  of the claim is held to it by its median, {held_by}; the spread is in its row. The rows the claim \
                  is not of are read by the same run and are another record's to hold. The exemplar's reply writes \

@@ -1,6 +1,6 @@
 # baseline.durable-commit
 
-LMDB as elmdb v2 uses it is read for a small durable commit, alone and from four processes at once.
+LMDB as elmdb used it is read for a small durable commit, alone and from four processes at once.
 
 **Reading: alone, a small durable commit took 7.99 ms at the median of 200; from 4 processes at once it took 29.82 ms at the median, 129 commits a second between them.**
 

@@ -120,7 +120,7 @@ A protocol climbs three rungs, and what fails on one is a test on the next.
 
 An exemplar is beside the ladder, not on it. The rungs say the kernel does what it claims; an exemplar says what
 it claims is what a consumer needs. Nothing of elmdb runs on the kernel until the kernel's last gate
-([plan.md](plan.md)), so until v3's design reads the door, the exemplars are its only consumer: each need in
+([plan.md](plan.md)), so until elmdb's design reads the door, the exemplars are its only consumer: each need in
 [elmdb.md](elmdb.md) written as a small program on the door, the way apack-state or elmdb would write it. An
 exemplar that is awkward to write is a finding about the door.
 
@@ -162,7 +162,7 @@ show it false.
 
 - **Compatibility with LMDB**, of file or of interface. The lineage is in the name and the model; the format and the
   commit protocol are the kernel's own.
-- **A way to run under elmdb v2.** No adapter to v2's storage interface, no second backend for v2, no format that
-  exists to carry v2 across. elmdb meets the kernel once, as v3.
+- **A way to run under elmdb's storage interface for LMDB.** No adapter to it, no second backend beside LMDB, no format
+  that exists to carry data across. elmdb meets the kernel once.
 - **A second language for models.** [plan.md](plan.md) says why, and what would change that.
 - **Options that trade away integrity.** There is no flag to add later either: the design's fifth principle.

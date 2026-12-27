@@ -23,7 +23,7 @@ The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decis
    of files the kernel wrote alone ([Owed](#owed)).
 2. **The format's open questions.** Neither the vacuum nor a read of a part of a long value takes anything of the file,
    and what a later version adds is refused by name by a build that does not have it. Settled (2026-12-17):
-   design.md, What a later version may add. The format stays at version 8.
+   design.md, What a later version may add. The format's version stays as it is.
 3. **Node and Electron.** Built in [#478](https://github.com/apackdev/hardwood/pull/478).
    The [host probes](../crates/probes/tests/hosts.rs) exercise a fault inside the mapped copy and one outside it
    in each host. The hosts workflow runs them on x86-64 and Arm Linux and on Arm macOS. In Electron's Linux main
@@ -39,9 +39,9 @@ The five prerequisites for Stage 5 are complete ([decision of 2026-12-17](#decis
    `stat.every-page-counted`, `stat.reads-counted` and `verify.every-page-read`; and damage found anywhere is
    `Error::Damaged` (design.md, What ships with it).
 
-Elmdb [#382](https://github.com/apackdev/elmdb/pull/382) recorded v3's acceptance of the API and format.
-The [v3 contract, §4.2][seam] accepts format 8 and a 4 KiB page size for new databases. Existing databases
-keep their page size. The format freezes when v3 ships.
+Elmdb [#382](https://github.com/apackdev/elmdb/pull/382) recorded that elmdb accepts the API and the format.
+Its [contract, §4.2][seam] takes a 4 KiB page size for new databases. Existing databases keep their page size. The
+format is version 1 and is changed in place until a release has users ([format.md](format.md#versions)).
 
 [seam]: https://github.com/apackdev/elmdb/blob/7c91cea80b160b3861079c94be2701e19dd5c682/docs/v3/seam.md#42-accepted-contract-for-v3
 
@@ -106,19 +106,19 @@ pass on Linux, macOS and Windows (`crates/probes`), and its nine readings in `re
 Of stage 4, on master: an extent is leased under the writer lock and filled outside it, and a commit links what was
 written there into a tree, which replay never gives to another commit (`crates/checks/tests/staged.rs`). A value
 longer than a cell stays where it lies until it is put again, and one longer than 1,024 bytes is lifted by its own
-hash (the format's version 3). A value appended to lies in runs a head page lists, merged as a binary counter
-carries, and its hash is resumed from the head (version 4). Open as pull requests:
+hash. A value appended to lies in runs a head page lists, merged as a binary counter
+carries, and its hash is resumed from the head. Open as pull requests:
 - a kept read, whose slot no writer expires (#182);
-- a tree built aside and planted by one commit (version 5, #183);
+- a tree built aside and planted by one commit (#183);
 - a seal that refuses a value whose last page is not zero past its length (#184);
-- a commit that maintains (version 6, #185);
+- a commit that maintains (#185);
 - giving space back by punching holes and cutting the file short (#186, #187).
 
 The vacuum is not built.
 
 Nothing of the kernel has been benchmarked: it is written to be right before it is fast, and what that leaves is
 in [Owed](#owed). Every speed claim for it is still a consequence of the design. What stage 0 has replaced with
-numbers is the other side of each: what LMDB costs as elmdb v2 uses it. On Linux and macOS, on 64-bit x86 and Arm,
+numbers is the other side of each: what LMDB costs as elmdb used it. On Linux and macOS, on 64-bit x86 and Arm,
 the data file is read through a map, each page copied out of it as `pread` copied one (Decisions, the map); on
 Windows and every other target it is read with `pread`. No kernel computes on the map in place.
 
@@ -130,31 +130,31 @@ The models then found the design wrong or silent in eight more places, and those
 protocol was redesigned to remove both, modelled again, and is what [design.md](design.md) now describes: the
 journal is the only root, nothing is too large for it, and replay is checked by a content hash.
 [What the models found](#what-the-models-found) has both rounds. Two of the review's six points, index trees across
-a recovery and the text tail as a read set, still have no model: they are claims of stage 4 and of elmdb's v3.
+a recovery and the text tail as a read set, still have no model: they are claims of stage 4 and of elmdb's own.
 
 ## Two tracks, and the rule between them
 
-The kernel is built here, alone. elmdb meets it once, as v3, after v2 has landed on LMDB.
+The kernel is built here, alone. elmdb meets it once, after its rewrite has landed on LMDB.
 
-**No elmdb code runs on the kernel before the kernel's last gate, and the kernel is never fitted to v2's storage
-interface.** There is no adapter behind v2's `KvStore`, no stage where v2 runs on two backends, and no file format
-that exists only to carry v2 across.
+**No elmdb code runs on the kernel before the kernel's last gate, and the kernel is never fitted to the storage
+interface elmdb had for LMDB.** There is no adapter behind that `KvStore`, no stage where elmdb runs on two backends,
+and no file format that exists only to carry its data across.
 
 | When | The kernel, here | elmdb, in its own repository |
 | --- | --- | --- |
-| While v2 lands | Stages 0 to 2: measured, modelled, a tree, a commit protocol | v2 lands on LMDB, with LMDB's defects fixed on LMDB. Nothing in it changes for the kernel |
-| Once v2 has landed | Stages 3 to 5, the ones shaped most by what a consumer needs | v3's design opens: how each layer is re-made on the kernel's primitives. It reads the kernel as built so far and can ask it to change |
-| After stage 5's gate | Changes v3 asks for | v3 is built. Elmdb owns migration. Its v3 loader accepts dump version 3. A v2 dump (version 2) would need a separate conversion before loading |
+| While elmdb is rewritten on LMDB | Stages 0 to 2: measured, modelled, a tree, a commit protocol | The rewrite lands on LMDB, with LMDB's defects fixed on LMDB. Nothing in it changes for the kernel |
+| Once the rewrite has landed | Stages 3 to 5, the ones shaped most by what a consumer needs | The design of elmdb on the kernel opens: how each layer is re-made on the kernel's primitives. It reads the kernel as built so far and can ask it to change |
+| After stage 5's gate | Changes elmdb asks for | elmdb is built on the kernel, and its database is made anew: nothing of LMDB's is read |
 
-- **v2 never waits for the kernel and never depends on it.** If stage 5's gate is not met within the budget stage 0
-  sets, elmdb stays on v2 over LMDB, which by then is a landed product, and libmdbx is the fallback to measure.
-- **The kernel is not frozen at stage 5.** v3's design is the first real consumer, and what it finds wrong in the
-  door or the format is changed here. The format freezes when v3 ships, not before.
-- **v3 is elmdb's plan, not this one.** What this repository holds of it is what elmdb needs
+- **elmdb never waits for the kernel.** If stage 5's gate is not met within the budget stage 0 sets, it stays on LMDB,
+  which by then is a landed product, and libmdbx is the fallback to measure.
+- **The kernel is not frozen at stage 5.** elmdb is the first real consumer, and what it finds wrong in the door or
+  the format is changed here, in place until a release has users.
+- **What elmdb builds on it is elmdb's plan, not this one.** What this repository holds of it is what elmdb needs
   ([elmdb.md](elmdb.md)), and an exemplar of each need on the door.
 
 Building alone has one risk: a kernel that meets no consumer until it is finished is shaped by guesses. Two things
-stand in for the consumer until v3's design does:
+stand in for the consumer until elmdb does:
 
 - **Exemplars.** Each thing elmdb needs is a small program on the door that does it the way its consumer would: a
   step of three nested units undone by an error, a streamed reply as appends, a watch that must not miss, a feed read
@@ -174,12 +174,12 @@ Six stages. No stage starts until the one before it has passed its gate, and a g
 | 2 · Commit protocol | Journal, checkpoints, recovery, locks, reader slots and leases, wake, `durable(seq)`, the door | Every crash ordering opens to a durable prefix. `kill -9` at every commit step on three systems. A step, an output gate and several processes each work as an exemplar |
 | 3 · Reads that know what they read | Tracked reads, changed-since, the journal as a feed with cursors | Tracked reads shown to miss nothing. A stamp never hides a change. A watch and a feed consumer each work as an exemplar |
 | 4 · Staged values and space | Leased extents, stream-in and append; bulk load, root swap, maintenance commits; restore and reset as commits; giving space back by punching holes and by the vacuum | Replay never allocates over a staged value. The probes for punching a hole under a live mapping pass on macOS and Windows. A streamed reply and a text index each work as an exemplar |
-| 5 · The kernel, whole | Reads: a page searched in its bytes and not turned into rows, then the mapped door, each page copied out of it as `pread` copies one now, both before any speed is recorded, and kernels that search the map in place only if a speed record asks for them; the door's interface settled against v3's design; the format specification and golden files; `verify` and `stat`; what of this is left for after it is said above | Every claim held. Reads no slower and durable commits faster than LMDB's baselines |
+| 5 · The kernel, whole | Reads: a page searched in its bytes and not turned into rows, then the mapped door, each page copied out of it as `pread` copies one now, both before any speed is recorded, and kernels that search the map in place only if a speed record asks for them; the door's interface settled against elmdb's design on it; the format specification and golden files; `verify` and `stat`; what of this is left for after it is said above | Every claim held. Reads no slower and durable commits faster than LMDB's baselines |
 
 - **Stages 0 to 2 need nothing from elmdb.** A tree and a commit protocol are right or wrong on their own.
-- **Stages 3 and 4 are where a consumer shapes the kernel**, and they are the ones v3's design reads while they are
+- **Stages 3 and 4 are where a consumer shapes the kernel**, and they are the ones elmdb's design reads while they are
   built. They can start before that design opens; they do not close stage 5 without it.
-- **v3's build does not wait for stage 5.** It is built on the door as the door stands, and what it finds shapes
+- **elmdb's build on the kernel does not wait for stage 5.** It is built on the door as the door stands, and what it finds shapes
   stage 5, whose gate is where the door and the format are settled against it.
 - **There is no stage after it.** What was once a sixth stage (a C interface, a raw Node binding, a buffer-pool page
   store, an LMDB importer) is not being built until someone asks: [not-building.md](not-building.md).
@@ -216,7 +216,7 @@ A gate is passed by the change that raises `working_on` in `xtask/src/claims.rs`
 fails if any claim of a passed stage loses what held it.
 
 Every gate is this repository's to hold, since nothing outside it runs on the kernel until the last one. The one
-part a check here cannot compute is stage 5's "settled against v3's design": that is passed by v3's design saying, in
+part a check here cannot compute is stage 5's "settled against elmdb's design": that is passed by elmdb's design saying, in
 elmdb's repository, that the door and the format serve it as they are.
 
 A protocol has a model before its stage starts: the ledger asks for the model by the gate of the stage before the
@@ -238,7 +238,7 @@ started by hand (`gh workflow run nightly.yml`), which takes a few hours. A gate
 hand at the commit that needs it; the scheduled nights only find faults to mend, with what they found kept as below.
 
 - **Done** is stage 5's gate passing on Linux, macOS and Windows, and one whole run at that commit, started by hand
-  once the gate passes. It is what v3's cutover goes ahead on. Nothing after it is counted.
+  once the gate passes. It is what elmdb's cutover goes ahead on. Nothing after it is counted.
 
 **What ever failed is kept.** A fuzz input that fails is kept as the night's artifact and becomes a case in
 `crates/checks/tests/bytes.rs` or `files.rs`, by its target; a seed of the harness that fails becomes a case, with the operations it shrank
@@ -262,7 +262,7 @@ so an entry does not go stale when lines move.
 
 Three kinds of work, each a set of claims in [claims.md](claims.md):
 
-- **Readings**, on this Mac and on Linux, of LMDB as elmdb v2 uses it: a small durable commit alone and from four
+- **Readings**, on this Mac and on Linux, of LMDB as elmdb used it: a small durable commit alone and from four
   processes; a streamed reply; an apack-state step; dropping a large index; a count over a range; a point read. Then
   the two that decide parts of the design: journal bytes per commit on a trace shaped like apack's production file,
   and the page size.
@@ -282,8 +282,8 @@ recorded with the load it was read under, 15 on ten cores, which its record says
 - **A hosted runner's flush is not a flush.** The readings were first taken on a runner GitHub hosts, which did come
   quiet. Its `F_FULLFSYNC` took 452 µs, less than its `F_BARRIERFSYNC`; on the desk the same call takes 3.03 ms
   against 450 µs. So nothing that turns on a sync is kept from a runner, and none of these records is one.
-- **A small durable commit on LMDB as elmdb v2 makes one is 7.99 ms alone, and 129 a second from four processes.**
-  elmdb v2 reads 10.1 ms and 91 of its own. It is two full flushes a commit, and what a journal with one sync a
+- **A small durable commit on LMDB as elmdb made one is 7.99 ms alone, and 129 a second from four processes.**
+  elmdb read 10.1 ms and 91 of its own. It is two full flushes a commit, and what a journal with one sync a
   group is to beat.
 - **A reply appended to costs about sixteen times one written as the app writes it**, 2.70 s against 164 ms for 240
   flushes with nothing synced, and nearly all of it is the text index taking every term out and putting every term
@@ -612,7 +612,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   appended are added a record's worth at a time (Long values inside a write), but an operation whose key alone a
   record cannot hold is refused with the write (`TooLarge`). So is a put of a value a cell holds beside a key that
   with it no record holds, since only a value longer than a cell holds may lie in pages of its own (2026-12-10; it
-  was linked and its commit refused as a tree no page may hold). Stage 5, with v3's design, if a caller needs keys
+  was linked and its commit refused as a tree no page may hold). Stage 5, with elmdb's design, if a caller needs keys
   that long.
 - **A write that puts or loads inside itself syncs the data file once for each.** Each long value and each load
   inside a write is synced and read back on its own, so the door's case of 68 long values in one write is 68 syncs.
@@ -766,7 +766,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   process goes on. It is so in Electron's main process alone (`crates/probes/tests/hosts.rs`): a process Electron starts
   has the reporter from its beginning, and on macOS a reporter takes nothing that a handler has answered. Such a fault
   is of a file cut short by something other than the kernel, or of a disk that fails. elmdb's binding says it: start
-  the reporter before a database is opened in the main process. After stage 5, with v3's host.
+  the reporter before a database is opened in the main process. After stage 5, with elmdb's host.
 - **Windows reads with `pread`.** The map there reserves address space and maps the file in sections as it
   grows, a path design.md's One reservation calls unverified, with its own fault handling (an in-page exception
   and a vectored handler). Stage 5.
@@ -780,7 +780,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   that write pays for a sync of the data file; a process that did not write syncs the journal as it closes if the newest
   commit is not durable (`Hold::close`). design.md has a checkpointer in the background. Stage 5, where what a commit
   costs is read.
-- **What v3 asks of the door.** elmdb's seam (apackdev/elmdb#308, `docs/v3/seam.md` at a1f0d697) uses only names the
+- **What elmdb asks of the door.** Its seam (apackdev/elmdb#308, at a1f0d697) uses only names the
   door has, and asks for more. Each is decided here and built where it says; none changes what is built so far.
   - **A feed without a scan for every pruning decision.** `Db::changes_floor()` reports the earliest
     position for which `Db::changes` can answer, reading only through the first committed record without
@@ -798,7 +798,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     absent keys and scanned gaps among them: by the journal's ranges while it holds (S, W], and by stamps once it
     does not. A refusal of its own, which a caller tells from every other. The door builds it from `read_tracked` and
     `changes`, and the kernel is not changed. Stage 5, with the door's interface. Built (2026-12-06): `Db::begin`.
-  - **Threads, and a wait that ends.** v3 wants worker threads for queries, checks, maintenance and the cross-process
+  - **Threads, and a wait that ends.** elmdb wants worker threads for queries, checks, maintenance and the cross-process
     wake: a second consumer of the door database that is one thread's (Decisions), with the code index's worker
     thread. And `wait_for_commit` takes a time it waits no longer than, answering none at it, so that a close stops a
     thread blocked there by the next time it wakes. A wait that a close interrupts at once is not built: a deadline
@@ -834,7 +834,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     refused. Counted (`crates/kernel/tests/many.rs`): each page on the keys' paths is gone into once, and a
     leaf's cells one after another are found in one look each.
   - **A cursor ended.** A write that removes a feed's cursor, so that the journal is no longer kept for it, beside
-    the compare-and-set that moves it. The journal keeps each commit's number and ranges and nothing more: v3 keeps
+    the compare-and-set that moves it. The journal keeps each commit's number and ranges and nothing more: elmdb keeps
     its own feed's rows in a tree of its own, written in the commit they are of and pruned against its cap. A payload
     carried by the journal is not offered: the journal would be a second place a commit's data lies, kept by a rule
     other than the tree's. Stage 5, with the door's interface. Built (2026-12-08): `Tx::end_cursor(name, after)`,
@@ -864,8 +864,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     `verify`, `stat`, `dump` and `export`; the vacuum's call once it lands. Built (2026-12-17): `Db::stat` has each of
     those numbers, `file_bytes`, `kept`, `free`, `waiting`, `journal_bytes` and `reads`, and `Db::verify`; `dump`,
     `export` and the vacuum's call come after stage 5.
-- **What v3's write path asks besides** (hardwood#204, from v3's write path spiked over the door: apackdev/elmdb,
-  `spike/hardwood-v3-write-path` at bd044c4f). Each is decided here and built at stage 5 with the door's interface.
+- **What elmdb's write path asks besides** (hardwood#204, from its write path spiked over the door: apackdev/elmdb at
+  bd044c4f). Each is decided here and built at stage 5 with the door's interface.
   - **A unit held, and not only a closure.** elmdb-node drives a unit from JavaScript one call at a time, and a closure
     cannot be held across calls. `Db::begin` gives a unit owned by the caller: it reads at one tracked snapshot,
     becomes a write at its first write as the read that becomes a write does (above), and has every call of a write,
@@ -942,7 +942,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     the leases running out.
   - **Commits that maintain, at a unit's check.** A unit that becomes a write passes over a commit that says it
     maintains (`Ranges::maintains`) if the unit said when begun that it reads what an index answers and not how the
-    index is stored. A fold changes no answer, so v3's units, which read through an index, are not refused by its
+    index is stored. A fold changes no answer, so elmdb's units, which read through an index, are not refused by its
     maintenance. A fold reads the stored rows it rewrites, so another fold refuses it, as it must. The vacuum's step
     and the steps that move nothing (#194) change no key and no name, so no read meets them
     (`steps_that_move_nothing_meet_no_read`). The epoch's first commit changes only the kernel's own tree of epoch
@@ -971,7 +971,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     of: the newest commit for a closure write, whose reads are under the lock; for a unit, S, the number it read at, if
     it never wrote, and W, where it took the writer, if it wrote and rolled it all back. A unit that never wrote is not
     checked against (S, W]: it read one snapshot and changed nothing, so it is serializable at S as it is. One that
-    wrote was checked at its first write, and its reads after are of the write. v2's contract is that an empty unit does
+    wrote was checked at its first write, and its reads after are of the write. elmdb's contract is that an empty unit does
     not advance the number, and a commit of nothing costs a record and a wake. The kernel tells it by what the write did
     (`done`), which a rollback cuts back. A write that says it maintains is not empty, so the vacuum's steps and the
     steps that move nothing are made. Built (2026-12-07): `Hold::close_write`, which every write of a caller's ends in
@@ -1124,7 +1124,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
     copied that list whole to write its branches; it reads it where it lies, so the end of a load holds it once
     (`Load::held` counts it). That nothing is leased is held at the door, every lease taken through the write
     (`crates/hardwood/tests/loads.rs`).
-  - **What v3's build on the door found** (elmdb's `master` at 82f2845, 2026-12-07). Five, beside what hardwood#202 and
+  - **What elmdb's build on the door found** (elmdb's `master` at 82f2845, 2026-12-07). Five, beside what hardwood#202 and
     #204 hold already.
     - **Whether a commit is durable is answered after an expiry, and stays a read.** `Db::durable` answered a failed
       or recovered session's refusal bare, where every other call of the door mends first, and elmdb read nothing up to
@@ -1209,7 +1209,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
   entry in it, which is more than changed and never less: `changed_since` then says yes for some ranges that did
   not change, which costs a read again. Stage 5, where what a watch costs is read. Built, by "A check by stamps" above:
   an entry's interval moves only where its keys change.
-- **The tree is held to LMDB on macOS and Linux, and not on Windows.** LMDB is linked where elmdb v2 links it,
+- **The tree is held to LMDB on macOS and Linux, and not on Windows.** LMDB is linked where elmdb linked it,
   and `tree.matches-lmdb` is held by a check that is compiled only there (`crates/checks/tests/lmdb.rs`). On
   Windows the same operations are held to the reference alone. Stage 5, whose gate is of three systems: LMDB
   built there, or the claim said to be of two. Built: LMDB is linked on all three, and the claim is held on each.
@@ -1219,8 +1219,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | Decision | Why | What would walk it back |
 | --- | --- | --- |
 | Durable has one meaning, a power loss survived: no weaker sync level is offered, `F_BARRIERFSYNC` on macOS among them (2026-12-10, by the measurer, to whom the owner gave the decision that day; design.md had it as one that could be offered once measured) | What a consumer lets out once a commit is durable is promised on that word, and a second level is a choice a caller can make wrongly. Measured, it would save 2.6 ms of the wait after a write on an idle system and nothing under load | A reading of a real consumer in which the wait for a sync is felt, or the count of syncs a second is what costs; fewer syncs first, a weaker level after |
-| The kernel never runs under elmdb v2. elmdb meets it once, as v3, after v2 has landed (2026-11-30; the first plan put it behind v2's `KvStore` at a stage of its own) | That stage needed an adapter that copied values and transcoded keys, a replacement for v2's durability gate, and reader leases switched off: glue that ships, is deleted one stage later, and bends the door toward an interface made for LMDB. It also tied v2's landing to the kernel's schedule. Alone, the kernel is shaped by what a consumer needs and not by what v2 happens to call | v2 on LMDB proving unshippable for a reason only the kernel removes. Then the question is reopened with that reason named |
-| Exemplars stand in for the consumer until v3's design exists | Without v2 running on it, nothing else would use the door before it is finished | None foreseen; v3's design adds to them and does not replace them |
+| The kernel never runs under elmdb's storage interface for LMDB. elmdb meets it once, after its rewrite on LMDB has landed (2026-11-30; the first plan put it behind that `KvStore` at a stage of its own) | That stage needed an adapter that copied values and transcoded keys, a replacement for its durability gate, and reader leases switched off: glue that ships, is deleted one stage later, and bends the door toward an interface made for LMDB. It also tied the rewrite's landing to the kernel's schedule. Alone, the kernel is shaped by what a consumer needs and not by what elmdb happens to call on LMDB | elmdb on LMDB proving unshippable for a reason only the kernel removes. Then the question is reopened with that reason named |
+| Exemplars stand in for the consumer until elmdb's design on the kernel exists | Without elmdb running on it, nothing else would use the door before it is finished | None foreseen; elmdb's design adds to them and does not replace them |
 | The journal is the only root. A checkpoint is a record in it, and the data file has no meta (2026-11-30; the first design had two metas) | Five of the first round's eight findings were the order of syncs between two roots going wrong. With one root there is no such order, and nothing recovery depends on is written in place | The previous checkpoint's journal and pages proving too much to hold; then the choice is between that and refusing a database whose newest checkpoint does not verify |
 | No large commits. Content is journaled at any size, or staged and linked | A record without operations cannot be replayed, and everything else about it was a rule for living with that | A transaction that edits so much in place that its journal bytes cannot be paid; then it is built aside and swapped in |
 | A savepoint is the write's trees as they were, their nodes shared with the write and copied where it changes them. There is no undo log (2026-12-01; the first design had a mark in an undo log over one dirty-page table) | A changed page has no place in the file until its commit, so there is no table of pages to log changes over: there are nodes in memory. Sharing them makes a mark cost what the log would, the nodes changed inside it, with nothing to replay backwards and no way for a change stopped part-way to leave a log half written. The same sharing is what lets a tree be read out of the write without being taken from it | The bounded pool of stage 2 spilling changed nodes to the file, if a spilled node cannot be shared between a mark and the write |
@@ -1290,7 +1290,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A staged value's sync that fails ends the session, as any sync of the data file does (2026-12-03) | It is told to the filler's descriptor once, which is the one its process takes checkpoints through: the next checkpoint would be told nothing of a page it rests on | A descriptor of its own for each fill, which does not help the pages of others it was told of |
 | An epoch record says which checkpoint its session stands on, and a checkpoint record before it that is newer is none; every checkpoint that counts is tried, all but the newest walked whole, and then the empty database if the journal is whole; a recovery that falls back stands on what it took, with none before it; and what is held before a checkpoint is said, by its record and by the epoch record (2026-12-03; the reviewer's question of #150; the design had the newest two records, whatever became of them; eight bytes more in a checkpoint's record, sixteen in an epoch's) | A checkpoint whose record was refused its sync, its session recovered, was one of the two an open tried: with the published one's sync a lie, a database with a good checkpoint and its whole journal after it answered `NoCheckpoint` (`tests/hidden.rs`; a reader that held pages back in the first run makes the replay lay them out elsewhere). The model (`stands.rs`): believed with its pages another's in seven steps; with no failed sync at all, a checkpointer that died before publishing hides the empty database in nine. After a fall back the one that failed was kept as the newest, which a recovery with processes attached could then take, against the design's own rule. What is before the newest was first looked for among the records: #150's session, run on it, stood on one that nothing held. With every rule it holds over about 23 million states, the nightly's long job among them, and each of the ten removed breaks it | None foreseen |
 | With no checkpoint published, the commit the first is being taken of is held from when it is noted (2026-12-03; found by a plant that survived) | Nothing is held before there is a checkpoint, so commits made between the note and the publishing were given its pages: it was published as a tree that does not verify, and the journal trimmed to it by the next (`the_first_checkpoint_s_pages_are_held_as_it_is_taken`, at the first call after the note) | None foreseen |
-| The format's version is 2 with the records above, and the lock file's layout 2; every change of a layout changes its version from here on (2026-12-03; the reviewer, of #160) | A journal of before reads as ending at its first epoch record, which is too short, so an open would go on from there and write over the rest. The format crate says a change comes with a change of `VERSION`; this one had come without | None foreseen |
+| The format is version 1, and the lock file's layout 1, and a change of either is made in place until a release has users: its golden bytes and format.md change with it, and no number is raised. A database made before is made again (2026-12-27, the owner; from 2026-12-03 every change raised its number, and the format was at 8 with nobody using it) | A journal of before reads as ending at its first epoch record, which is too short, so an open would go on from there and write over the rest. The format crate says a change comes with a change of `VERSION`; this one had come without | None foreseen |
 | An open that finds the highest segment with no whole header looks for a record past it before it reads the header again (2026-12-09; found by a schedule of `checkpoint.rs` at W3's head, one seed in 200) | It read the header, found none, and then looked for a record: a process that made the segment between the two calls wrote its header and its first record, and the open called the segment damaged, refusing a journal that was whole. A making writes its header before any record, so a record seen before the header is read again means the header is there; the rule of the row below is kept (`a_segment_made_between_an_opens_two_reads_of_it_is_read_as_made`). The model reads a segment in one step, so the race is below what it holds | One read more of a header, only where the highest has none |
 | What is there and is not a database not yet made is not made over, and a highest segment with a record and no whole header is damage (2026-12-03; found in changing the version) | An open of a data file whose header did not read, of another version or with one byte wrong, went on to make a database: the data file was refused, and only after segment 0's header was written over with a new database's, so the journal was another database's from then on. A data file that was gone or read as zeros did the same. And a highest segment whose header was damaged was passed over as one whose making was cut short, with every commit in it (`what_is_there_is_not_made_over`, `a_journal_whose_segments_are_not_its_own_or_not_whole_is_refused`) | None foreseen |
 | A recovery from the empty database gives the whole file out again (2026-12-04; found in reading the allocator for leases) | The file opened with every page in it given out, so the replay was laid out past its end, and what had been there was free to nobody: each crash with no checkpoint before it grew the file by the database (`a_recovery_from_the_empty_database_lays_out_the_file_again`) | None foreseen |
@@ -1330,7 +1330,7 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A crate appears at the stage that needs it | An empty crate states a shape nothing has tested | None foreseen |
 | A unit that writes holds off staging and loading aside, in every thread and process, as it holds off writers; a lease is taken under the writer lock as before (2026-12-07; stage 5, the owed item that a unit that writes holds off staging) | A lease grows the file past its end and is read by whoever gives out space, both under the writer lock alone (design.md, Staged values; the file grows under the writer lock, as set after another process grew it further it is cut short). Taken without the writer, a lease needs a lock of its own over the file's end and the table, which the writer takes too each time it grows the file or gives out space, and reads the table again under: a split of the writer lock, with a model of its own (`linking.rs` and the space's models as they stand assume one lock). Nothing asks for it: inside a unit's write a long value is put from the write's own pages (#220), elmdb's write path stages before its unit writes, and a load aside waiting for a held unit is what LMDB, whose loads are writes, does. The sync was taken off the lock because apack-state's durability gate waits while the next step's unit is open; no consumer waits on a lease so | A consumer that stages or loads aside on one thread while another holds a unit across calls, read to wait; then the lease lock, modelled first |
 | Whether a database syncs, `test_no_sync`, is chosen when it is made, said by its data file's first eight bytes, and an open of the other mode is refused either way before anything else is read or written (2026-12-08; stage 5, opens for tests) | A file made to sync and opened by a system that does not would hold commits no sync wrote, and no open would refuse it; stamping it at such an open instead would have another process, attached to sync, told durable of commits that never were. The stamp is the magic, `hardtest` for `hardwood`, so a file that syncs is byte for byte as before, the format's version does not move, and a build that knows no stamp refuses a stamped file as not a data file. The header is written once, when the file is made, and only there (`Store::create`) | A test that must open a file made to sync without syncing; it copies the file's rows into one made for it |
-| A consumer's cursor is ended by removing its row, from where the consumer read it, as a move is made (2026-12-08; stage 5, v3's asks) | Put back at none instead, it is the oldest cursor there is, and every trim keeps the journal for a consumer that is gone, up to the cap (`feed.rs` finds it). Removed whatever it is, an end would take the cursor of another of the same consumer that moved it since, which then has nothing to move from and rebuilds; from where it was read, that one's move or this end is refused, and the refused one reads again. An end lost by a recovery puts the cursor back, so one that must have the journal let go waits for its end to be durable | A consumer that must end a cursor it cannot read first |
+| A consumer's cursor is ended by removing its row, from where the consumer read it, as a move is made (2026-12-08; stage 5, elmdb's asks) | Put back at none instead, it is the oldest cursor there is, and every trim keeps the journal for a consumer that is gone, up to the cap (`feed.rs` finds it). Removed whatever it is, an end would take the cursor of another of the same consumer that moved it since, which then has nothing to move from and rebuilds; from where it was read, that one's move or this end is refused, and the refused one reads again. An end lost by a recovery puts the cursor back, so one that must have the journal let go waits for its end to be durable | A consumer that must end a cursor it cannot read first |
 | What each operation may grow with is said in design.md and is claims of stage 5, counted on the simulated system and never timed: `cost.commit-by-what-it-changed`, `cost.page-written-once`, `cost.write-begins-without-a-listing`, `cost.snapshot-opens-nothing` (2026-12-09) | A step with nothing synced was 11 to 13 times LMDB's time and a commit of one row 47 to 63 times, and none of it was the design's: a commit read all of the free space four times, built its pages twice, hashed every row of a leaf it wrote, and a write listed the directory to begin (an Apple M-series, processor time, one machine under load; the readings that are kept are the runner's). A reading falls when such work is taken out and says nothing of what the cost grows with, so the next such thing would be found by a slow reading again. A count on the simulated system is the same on every machine and fails the day a cost comes to grow with the file. What a store its readers share may remember of a page is not said here: that is decided with the model of such a store, in the change that builds it | A bound that cannot be counted without the count deciding how the kernel is written; then that bound is withdrawn with why, and its reading stands alone |
 | A unit's first write is checked against the commits since its snapshot by the kernel (`Hold::begin_from`, answering `commit::Error::Changed`), and the door maps the answer (2026-12-07) | `unit.reads-hold` needs a simulation in `crates/checks`, which runs the kernel on the simulated system; the door is over the real one, so a check in the door could be simulated only as a copy. It is kernel logic: it reads the journal's ranges and the stamps. What stays the door's, a second unit of a thread refused and a unit dropped given up, is its `RefCell` and `Drop`, held by the door's tests | Making the door generic over its system, which would let a simulation drive it whole and change the API elmdb sees |
 | A put or a delete of a key the write put or deleted before, with nothing between but puts and deletes of other keys and no mark set between, takes that one's place in what the record says; and what a write spilled since its newest mark and read back into memory since, with the values in pages of their own such a leaf held and none in memory holds now, is free at its next spill (2026-12-08; stage 5, the step-and-reply reading's growth) | The reading of a step with its streamed reply never got past the load of the app's file: the door's directory passed 1.3 GB at the fifth of 69 commits, and in a whole run the journal ended at 3,827 segments and the data file six times LMDB's. Traced, a load commit of a thousand entities makes some 1.1 million puts, the text index's postings put again with each word, and leaves some 84,000 keys, 8 to 10 MB: its record said every put, 80 MB at the first commit and growing with the index, 250 MB at the fourth, and so would some 4 GB at the last. The same commit spilled every 4,096 pages, and the pages it read back of an earlier spill were freed only when it committed, so each spill took new pages from the end of the file: 7,000 a spill with nothing free, the file at 800 MB for the fifth commit. With the record said once a key, the postings put over were what grew it, each copy of one past a page in pages of its own: 1.3 GB at the twelfth commit. With both freed at the next spill the data file is 308 MB at the thirteenth, LMDB's 312. Puts and deletes of keys apart come to the same in any order, so a run of them says each key once and replay is the commit; anything else ends the run, and so does a mark, which a rollback must find as it was. A page spilled after the newest mark is in no mark's trees, which are in memory, so read back it is reached by nothing, and a value its leaf held is reached by nothing once no leaf in memory holds it, a value being in one cell | A consumer of the feed that needs every value a write put, not what it left; none is foreseen, since what a write did between is never seen by a reader |
@@ -1370,8 +1370,8 @@ What a stage left for a later one on purpose, each with the stage whose gate it 
 | A page a store wrote is read from the file and summed before that store believes it (2026-12-15, refused by the owner; it was owed here as W26's second part) | It is the file that is believed, not what was meant (`Store::write`): a write the system took and did not store as given is found at the next read. Believing the page as written was 1.5, 2.3 and 1.2 in 100 of the same rows by its trial | As not-building.md says |
 | A long value is held to its hash at every read, the write that put it among the readers (2026-12-15, the owner's: not now, and not refused) | What is read back is held to what was put for the same reason as a page is. Not hashing it is up to 19 in 100 of a fill by ordinary puts (#464) and nothing read elsewhere | Large stores filled by ordinary puts, where `Db::load` does not serve, as not-building.md says |
 | The default page stays 4 KiB, and the format stays as it is: no branch page of its own size, no thinner child (2026-12-17, the owner, on hardwood#275; [track.md](track.md), E2 has the reading) | At 2 million rows of 8-byte keys a page of 16 KiB takes one level of four off, so a cold point read is 4 pages where 5. A settled commit of one key then writes 80 KiB where 24, one of a hundred spread 2.3 MB where 0.9. The file is 343 MB where 197 there, and at 500 thousand rows the other way round, 62 where 87: which is shorter turns on the rows. At 500 thousand rows 8 KiB takes the level off as 16 does, for 1.6 times the bytes a commit; it was not timed. Timed with every page at 16 KiB, a step and both replies were slower. Whoever wants the level can make a database at 16 KiB | Trees read mostly from the disk and little written, at a size where the level is had; the two changes of the format as [not-building.md](not-building.md) says |
-| Stage 5 is passed once five things are built: files drawn and opened as a database, the format settled for the vacuum and for a part of a long value, the map's handler run inside Node and Electron, the format's specification, and `stat` and `verify` at the door. The rest that was marked for it comes after it (2026-12-17, the owner's decision) | Every claim was held and the list was still some twenty pieces long, most of them costs and conveniences that v3 does without and that change nothing a file holds. These five are what cannot be put right later or must be known before v3 ships on it: a format is frozen by its first file kept, a damaged file or a fault in the host must not take the process down, and a file nobody can look into or describe cannot be mended | v3 finding one of the others needed before it can ship; it is then built first |
-| The format is left at version 8 for the vacuum and for a part of a long value, and a later version adds to it without refusing older files: the journal's segments say the version, a database is raised by a process alone in it before anything new is written, and a build reads every version back to the one v3 ships (2026-12-17, its writer; the last binds every later release, and the owner has not been asked for it, so it can be taken back until v3 ships) | Laid in now, the reach #194 gave each branch entry is one branch page in twelve more on every commit, and a list of chaining values is written with every long value. Neither makes possible what the file does not already allow: each saves the first walk, or the first whole reading. Both can be added by a bit that is refused today. Two things were in the way of that: the door told a segment of a later version as another refusal, and an open to read told a data file's as bad data. Both name the version now | The vacuum's first walk, or a value's first whole reading, measured to be what a user waits on |
+| Stage 5 is passed once five things are built: files drawn and opened as a database, the format settled for the vacuum and for a part of a long value, the map's handler run inside Node and Electron, the format's specification, and `stat` and `verify` at the door. The rest that was marked for it comes after it (2026-12-17, the owner's decision) | Every claim was held and the list was still some twenty pieces long, most of them costs and conveniences that elmdb does without and that change nothing a file holds. These five are what cannot be put right later or must be known before elmdb ships on it: a format is frozen by its first file kept, a damaged file or a fault in the host must not take the process down, and a file nobody can look into or describe cannot be mended | elmdb finding one of the others needed before it can ship; it is then built first |
+| The format is left as it is for the vacuum and for a part of a long value, and a later version adds to it without refusing older files: the journal's segments say the version, a database is raised by a process alone in it before anything new is written, and a build reads every version back to the one the first release with users has (2026-12-17, its writer) | Laid in now, the reach #194 gave each branch entry is one branch page in twelve more on every commit, and a list of chaining values is written with every long value. Neither makes possible what the file does not already allow: each saves the first walk, or the first whole reading. Both can be added by a bit that is refused today. Two things were in the way of that: the door told a segment of a later version as another refusal, and an open to read told a data file's as bad data. Both name the version now | The vacuum's first walk, or a value's first whole reading, measured to be what a user waits on |
 | A page a commit's own record names waits for the checkpoints as the commit before's do, when the same write lets go of it (2026-12-17; `durable.named-pages-stay`, found as `docs/format.md`'s rule for a reused page was written down) | Two rules took such a page for one nothing had read. What was linked and then taken away was free at once, and what was put over or cut of a tree planted in the same write was young. A replay reads both again: an append reads the value it grows, and a change to a planted tree reads its leaf. With the pages given out since, a crash left a database that did not open, some of the time with no commit after it. A third was lost for good: the last page of a linked value, copied as an append filled it, was neither the tree's, free nor waiting. `named.rs` draws such writes, replays each commit and accounts for every page; each of the three taken out fails it | None |
 
 ## Decisions reversed from the earlier design
@@ -1381,15 +1381,15 @@ This plan supersedes parts of [elmdb-lmdb Rewrite Design](https://claude.ai/arti
 | Earlier position | Now | Why | What would walk it back |
 | --- | --- | --- | --- |
 | No write-ahead log (rewrite design) | A commit journal is the durability point | The objection was to a log readers must consult, which breaks reading in place. This journal is never on the read path. It buys small durable commits, sync outside the lock, group commit across processes, and one record that serves recovery, watches, cursors and replication | Measured journal volume on apack's real workload exceeding what the data file would have written |
-| "A log of batches beside LMDB" rejected: a replay must make the same ids, times and codes again, and still needs the pin and the restore (v1, `synced-commit.md`) | Journal records are key-level results, not batches | A replay re-makes nothing: ids and times are already in the keys and values. The pin and the restore are native to the kernel | None foreseen |
-| "A log of writes" rejected: 8.2 GB of log for 142 MB of values (v1, `change-log.md`) | The journal is trimmed at each checkpoint, and an append is journaled as its new bytes | That figure was a log kept as history, of a streamed text rewritten whole on every chunk. Neither holds here | Consumers needing long retention; then cap it and fall back to stamps |
-| Page checksums rejected: they miss a page left at its earlier valid content (v1) | Checksums and stamps are held by the parent | A page's own checksum can't see a stale page; its parent's record of it can | None foreseen |
+| "A log of batches beside LMDB" rejected: a replay must make the same ids, times and codes again, and still needs the pin and the restore (elmdb's first engine, `synced-commit.md`) | Journal records are key-level results, not batches | A replay re-makes nothing: ids and times are already in the keys and values. The pin and the restore are native to the kernel | None foreseen |
+| "A log of writes" rejected: 8.2 GB of log for 142 MB of values (elmdb's first engine, `change-log.md`) | The journal is trimmed at each checkpoint, and an append is journaled as its new bytes | That figure was a log kept as history, of a streamed text rewritten whole on every chunk. Neither holds here | Consumers needing long retention; then cap it and fall back to stamps |
+| Page checksums rejected: they miss a page left at its earlier valid content (elmdb's first engine) | Checksums and stamps are held by the parent | A page's own checksum can't see a stale page; its parent's record of it can | None foreseen |
 | One sync per commit, a synced flag on metas, grouped as a mode (rewrite design) | One journal sync per group; the data file synced per checkpoint; `durable(seq)` replaces modes | The data file no longer needs a sync on the commit path | Journal reversal above |
 | Recovery picks the newest meta whose root verifies and steps back on a later failure (rewrite design) | Checkpoint, verified delta, replay, all before the first read | The earlier rule could serve reads from a tree with a torn page below the root | None; the earlier rule was unsound |
 | A change ring stored as a tree (rewrite design) | The journal | An append-only file is the right shape for append-only data | Journal reversal above |
 | Sealed files typed by kernel guarantee (mapped-storage design) | Segments are big values inside the data file | One file, atomic with the commit, no orphan files, one backup. The typed sealed-file design stays valid for standalone use | A consumer that needs plain slices over immutable data |
-| Boot ids to tell a reboot from a restart (v1, v2, rewrite design) | None | A live process implies no reboot; no live process means recover | Recovery proving too slow to run at every cold open |
-| A pure-Rust copy-on-write tree is a multi-year project whose bugs dwarf LMDB's quirks (`v2-design.md`) | Build it, staged and alone, with elmdb on LMDB until v3 | The audit found the quirks are not small: three of six blockers were LMDB-interface defects | Stage 5's gate not met within the budget stage 0 sets; then elmdb stays on v2 over LMDB |
+| Boot ids to tell a reboot from a restart (elmdb on LMDB, and the design of its rewrite) | None | A live process implies no reboot; no live process means recover | Recovery proving too slow to run at every cold open |
+| A pure-Rust copy-on-write tree is a multi-year project whose bugs dwarf LMDB's quirks (the design of elmdb's rewrite) | Build it, staged and alone, with elmdb on LMDB until then | The audit found the quirks are not small: three of six blockers were LMDB-interface defects | Stage 5's gate not met within the budget stage 0 sets; then elmdb stays on LMDB |
 | libmdbx: licence unconfirmed | Apache-2.0 since v0.13 (May 2024) | Checked. It still isn't adopted: counts, stamps in branch entries, the journal and big values need ownership of the tree format | Stage 5's gate failing, as above. It is the best fallback |
 | redb: closest prior art | Still not a fit | It gained multi-writer modes in 4.5.0 (Nov 2026) and has no mmap by decision | Reading in place no longer mattering |
 
@@ -1397,7 +1397,7 @@ This plan supersedes parts of [elmdb-lmdb Rewrite Design](https://claude.ai/arti
 
 Read locally:
 
-- elmdb v2 at `367829c4` (`feat/elmdb-v2`, PR 273) and v1 at `9aafb09b` (`main`), including `docs/roadmap/synced-commit.md`, `docs/roadmap/change-log.md` and `docs/architecture/v2-design.md`.
+- elmdb's rewrite on LMDB at `367829c4` (PR 273) and its first engine at `9aafb09b`, including the design documents of both, `docs/roadmap/synced-commit.md` and `docs/roadmap/change-log.md`.
 - apack-state (`docs/plan.md`, `docs/guarantees.md`, `docs/deferred/`), apack-link, apack-orderings and the app monorepo's plan docs.
 - LMDB `mdb.c` as vendored by `lmdb-master-sys 0.2.6`.
 

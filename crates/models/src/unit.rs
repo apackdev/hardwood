@@ -1,4 +1,4 @@
-//! A unit held across calls (`docs/plan.md`, What v3's write path asks besides): it reads one tracked snapshot
+//! A unit held across calls (`docs/plan.md`, What elmdb's write path asks besides): it reads one tracked snapshot
 //! without the writer, becomes a write at its first write, and is committed or given up by its caller, one call at
 //! a time.
 //!

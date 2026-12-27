@@ -1,6 +1,6 @@
 # baseline.drop-index
 
-LMDB as elmdb v2 uses it is read for dropping a large index.
+LMDB as elmdb used it is read for dropping a large index.
 
 **Reading: emptying an index of 1000000 entries took 120.5 µs at the median of 5.**
 

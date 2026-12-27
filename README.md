@@ -5,12 +5,12 @@ time, many processes on one set of files. It adds what LMDB's interface cannot g
 of durability, trees that carry counts, summaries and the commit that last changed each page, reads that record what
 they touched, and values of any size read in place.
 
-It is built alone, first for [elmdb](https://github.com/apackdev/elmdb), which moves onto it as its v3, and is meant
-to serve projects that are not elmdb.
+It is built alone, first for [elmdb](https://github.com/apackdev/elmdb), which runs on it, and is meant to serve
+projects that are not elmdb.
 
 **Hardwood has passed all six stages.** The [Stage 5 qualification](docs/plan.md#where-it-stands) covers Linux,
-macOS and Windows. Elmdb v3 accepts format 8 and the 4 KiB default for new databases. Existing databases keep
-the page size in their header.
+macOS and Windows. A new database has pages of 4 KiB, which elmdb takes as they are, and an existing one keeps the page
+size in its header. The [format](docs/format.md) is version 1, and is changed in place until a release has users.
 
 Any number of processes can open the same directory with `Db::open`. A commit goes through the journal and is
 durable when the caller asks. After a crash the database recovers from its newest checkpoint and the journal
@@ -18,7 +18,7 @@ that follows it. A read can record what it touched and use stamps to check wheth
 Values of any size can be staged outside a commit and linked into one. [The claims](docs/claims.md) give the
 evidence for each stage.
 
-**What it steers clear of.** LMDB here is the 0.9 line, which elmdb v2 runs on.
+**What it steers clear of.** LMDB here is the 0.9 line, which elmdb ran on before.
 
 | In LMDB | Here |
 | --- | --- |

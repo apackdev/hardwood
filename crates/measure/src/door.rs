@@ -1,4 +1,4 @@
-//! What elmdb v2 asks of LMDB, asked of the door: a [`Plan`] run through `hardwood` as [`ElmdbV2::run`] runs it on
+//! What elmdb asked of LMDB, asked of the door: a [`Plan`] run through `hardwood` as [`ElmdbOnLmdb::run`] runs it on
 //! LMDB, so that a speed claim is read of the same calls on both.
 //!
 //! Each of elmdb's databases is a tree of the door under the database's name. A child transaction is a nested unit
@@ -7,14 +7,14 @@
 //! value out, where LMDB's points into its map, and a key LMDB orders as a native integer the door orders as bytes,
 //! which changes no call.
 //!
-//! [`ElmdbV2::run`]: crate::elmdb_v2::ElmdbV2::run
+//! [`ElmdbOnLmdb::run`]: crate::elmdb_on_lmdb::ElmdbOnLmdb::run
 
 use std::io;
 use std::ops::Bound;
 
 use hardwood::{Commit, Db, Tx};
 
-use crate::elmdb_v2::{Act, Plan, name, packed, unpacked};
+use crate::elmdb_on_lmdb::{Act, Plan, name, packed, unpacked};
 
 /// Why a plan stopped: what the door refused, or what zstd did.
 struct Stopped(io::Error);

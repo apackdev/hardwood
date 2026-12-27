@@ -1,4 +1,4 @@
-//! A reply streamed into a message, as apack writes one once it is on elmdb v3: each flush of the model's output is a
+//! A reply streamed into a message, as apack writes one once elmdb is on the kernel: each flush of the model's output is a
 //! commit that appends what arrived to the message's text, and nothing else. There are no segment rows to fold and the
 //! text is never set whole, which is how the app gets around today's cost of setting it (`baseline.streamed-reply`).
 //!

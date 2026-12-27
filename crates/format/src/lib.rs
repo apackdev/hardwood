@@ -5,7 +5,8 @@
 //! panic, and none make it read outside what it was given.
 //!
 //! Every number is stored least significant byte first. Every layout has its bytes written out in a test beside
-//! it, so a change to an encoding is a change to those bytes, and comes with a change of [`VERSION`].
+//! it, so a change to an encoding is a change to those bytes. Until a release has users it is made in place, and
+//! [`VERSION`] stays 1.
 //!
 //! - [`hash`]: BLAKE3 cut to 128 bits, and CRC32C.
 //! - [`seq`]: a sequence number, which is also a page's stamp.
@@ -32,7 +33,7 @@ pub mod seq;
 pub mod space;
 
 /// The version of every layout here together. A file that says another is refused.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 1;
 
 /// Why bytes are not what they were read as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

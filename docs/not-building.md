@@ -33,7 +33,7 @@ found, has the detail.
 
 | Not built | Why | What would bring it back |
 | --- | --- | --- |
-| Running under elmdb v2, behind its storage interface | It needed an adapter that copied values and transcoded keys, a replacement for v2's durability gate, and reader leases switched off: glue that would ship and then be deleted, and that bent the door toward an interface made for LMDB | v2 on LMDB proving unshippable for a reason only the kernel removes |
+| Running under elmdb's storage interface for LMDB | It needed an adapter that copied values and transcoded keys, a replacement for its durability gate, and reader leases switched off: glue that would ship and then be deleted, and that bent the door toward an interface made for LMDB | elmdb on LMDB proving unshippable for a reason only the kernel removes |
 | Large commits as a kind: a record with no operations, made good by a checkpoint | The record could not be replayed, so everything about it was a rule for living with that: which commits may be acknowledged behind it, where replay stops, what a dead writer's large record means. If every process died before the checkpoint, it and every commit after it were lost | None foreseen. A large transaction is a series of ordinary records, or it is staged |
 | Roots in the data file: two checkpoint metas | A second root beside the journal, kept in step with it by an order of syncs. Five of the first models' eight findings were that order going wrong | None foreseen |
 | Replay that is bit for bit | It made page layout part of the journal's format, every fix to the tree a change of format, and a crash followed by an update unopenable. A content hash checks the same thing and leaves layout free | None foreseen |

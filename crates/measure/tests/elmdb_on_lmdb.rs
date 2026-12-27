@@ -1,10 +1,10 @@
-//! The trace replayed as elmdb v2 would put it lands in LMDB, and asks of LMDB what elmdb asks.
+//! The trace replayed as elmdb put it lands in LMDB, and asks of LMDB what elmdb asks.
 #![cfg(unix)]
 
 use std::fs;
 use std::path::Path;
 
-use hardwood_measure::elmdb_v2::{Act, Counts, Db, ElmdbV2, Plan};
+use hardwood_measure::elmdb_on_lmdb::{Act, Counts, Db, ElmdbOnLmdb, Plan};
 use hardwood_measure::lmdb::Env;
 use hardwood_measure::trace::{Commit, Shape, Trace};
 
@@ -15,8 +15,8 @@ fn fresh(name: &str) -> Env {
     Env::open(&dir).expect("the environment opens")
 }
 
-fn loaded<'env>(env: &'env Env, trace: &mut Trace) -> ElmdbV2<'env> {
-    let mut elmdb = ElmdbV2::open(env, trace.shape().text_indexed).expect("elmdb's databases open");
+fn loaded<'env>(env: &'env Env, trace: &mut Trace) -> ElmdbOnLmdb<'env> {
+    let mut elmdb = ElmdbOnLmdb::open(env, trace.shape().text_indexed).expect("elmdb's databases open");
     for commit in trace.load() {
         elmdb.load(&commit).expect("a commit of the load is put");
     }
@@ -49,7 +49,7 @@ fn of(acts: &[Act], db: Db) -> Counts {
 
 #[test]
 fn the_small_trace_loads_with_its_indexes_and_a_step_adds_the_rows_it_makes() {
-    let env = fresh("elmdb-v2-small");
+    let env = fresh("elmdb-on-lmdb-small");
     let shape = Shape::SMALL;
     let mut trace = Trace::new(shape);
     let mut elmdb = loaded(&env, &mut trace);
@@ -87,7 +87,7 @@ fn the_small_trace_loads_with_its_indexes_and_a_step_adds_the_rows_it_makes() {
 
 #[test]
 fn a_reply_appended_to_rewrites_its_text_and_every_term_of_it_at_each_flush() {
-    let env = fresh("elmdb-v2-appended");
+    let env = fresh("elmdb-on-lmdb-appended");
     let shape = Shape::SMALL;
     let mut trace = Trace::new(shape);
     let mut elmdb = loaded(&env, &mut trace);
@@ -123,7 +123,7 @@ fn a_reply_appended_to_rewrites_its_text_and_every_term_of_it_at_each_flush() {
 
 #[test]
 fn a_reply_as_the_app_writes_it_links_a_segment_a_flush_and_touches_the_indexes_only_at_a_fold() {
-    let env = fresh("elmdb-v2-segments");
+    let env = fresh("elmdb-on-lmdb-segments");
     let shape = Shape::SMALL;
     let mut trace = Trace::new(shape);
     let mut elmdb = loaded(&env, &mut trace);
@@ -158,8 +158,8 @@ fn a_reply_as_the_app_writes_it_links_a_segment_a_flush_and_touches_the_indexes_
 #[test]
 fn an_operation_elmdb_has_no_call_for_is_refused() {
     use hardwood_measure::trace::{Op, Part, Tree, Value};
-    let env = fresh("elmdb-v2-refused");
-    let mut elmdb = ElmdbV2::open(&env, false).expect("elmdb's databases open");
+    let env = fresh("elmdb-on-lmdb-refused");
+    let mut elmdb = ElmdbOnLmdb::open(&env, false).expect("elmdb's databases open");
     let lone = |op| Commit { parts: vec![Part::Op(op)] };
     // A text with no row put beside it, an index entry with no row before it, a row never put.
     let text =
