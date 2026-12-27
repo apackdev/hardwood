@@ -1,4 +1,4 @@
-//! What reading costs on LMDB as elmdb v2 uses it: a point read, a count over a range, and emptying an index.
+//! What reading costs on LMDB as elmdb used it: a point read, a count over a range, and emptying an index.
 
 #[cfg(not(unix))]
 mod not_here {
@@ -141,7 +141,7 @@ mod unix {
 
         let record = Record::new(
             "baseline.point-read",
-            "LMDB as elmdb v2 uses it is read for a point read among keys that share long prefixes.",
+            "LMDB as elmdb used it is read for a point read among keys that share long prefixes.",
             &format!(
                 "a point read took {} at the median inside one read transaction, and {} with a read transaction \
                  begun and ended around it.",
@@ -203,7 +203,7 @@ mod unix {
 
         let record = Record::new(
             "baseline.range-count",
-            "LMDB as elmdb v2 uses it is read for a count over a range.",
+            "LMDB as elmdb used it is read for a count over a range.",
             &format!(
                 "a count over {RANGE} keys took {} at the median of {ROUNDS}, which is {} a key.",
                 say(counts.median()),
@@ -249,7 +249,7 @@ mod unix {
 
         let record = Record::new(
             "baseline.drop-index",
-            "LMDB as elmdb v2 uses it is read for dropping a large index.",
+            "LMDB as elmdb used it is read for dropping a large index.",
             &format!("emptying an index of {KEYS} entries took {} at the median of {TIMES}.", say(drops.median())),
             &format!(
                 "`mdb_drop` of a named database with the database kept, and the commit of that transaction, which \

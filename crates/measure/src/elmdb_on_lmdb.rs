@@ -1,16 +1,16 @@
-//! What elmdb v2 asks of LMDB for what a consumer asks of it, call by call.
+//! What elmdb asked of LMDB for what a consumer asks of it, call by call.
 //!
-//! A baseline replays a trace on "LMDB as elmdb v2 uses it", and elmdb is not built here. So this lowers each
+//! A baseline replays a trace on "LMDB as elmdb used it", and elmdb is not built here. So this lowers each
 //! thing a consumer does (make a row, change one, link two, unlink them, destroy one, read one, write a text that
 //! carries indexes) to the gets, puts, deletes and cursor walks elmdb's engine makes for it, with keys and values
 //! of elmdb's sizes, in elmdb's order, under the child transactions elmdb opens. It was read from elmdb at
 //! `3d2793da` (`crates/elmdb-engine/src/commit.rs` and `row.rs`, `crates/elmdb-projections/src/text.rs` and
 //! `trigram.rs`), and each method says what it follows.
 //!
-//! It is done in two parts, so that only elmdb's side is timed. [`ElmdbV2::plan`] turns a commit of the trace into
+//! It is done in two parts, so that only elmdb's side is timed. [`ElmdbOnLmdb::plan`] turns a commit of the trace into
 //! a [`Plan`]: every call LMDB will get, with its key and its value or what its value is made from. That is where
 //! the trace's values are filled and its texts cut into terms, and a reading does it before its clock starts.
-//! [`ElmdbV2::run`] makes the calls, and compresses and decompresses where elmdb does.
+//! [`ElmdbOnLmdb::run`] makes the calls, and compresses and decompresses where elmdb does.
 //!
 //! What it is not: elmdb. Values have elmdb's sizes and compression and not its encodings, nothing is decoded, no
 //! hook runs, no text is tokenized under the clock, and the processor time of the engine above these calls is left
@@ -224,8 +224,8 @@ enum Call<'a> {
     Destroy(&'a [u8]),
 }
 
-/// elmdb v2's databases in one environment, and what it would know between commits.
-pub struct ElmdbV2<'env> {
+/// elmdb's LMDB databases in one environment, and what it would know between commits.
+pub struct ElmdbOnLmdb<'env> {
     env: &'env Env,
     databases: Vec<(Db, Database)>,
     /// Whether a message's text carries a text index and a trigram index.
@@ -363,15 +363,15 @@ fn put_or_delete(db: Db, key: Vec<u8>, bytes: Option<usize>) -> Act {
     }
 }
 
-impl<'env> ElmdbV2<'env> {
+impl<'env> ElmdbOnLmdb<'env> {
     /// Open elmdb's databases in `env`, making them if they are not there. `indexed` is whether a message's text
     /// carries a text index and a trigram index.
-    pub fn open(env: &'env Env, indexed: bool) -> io::Result<ElmdbV2<'env>> {
+    pub fn open(env: &'env Env, indexed: bool) -> io::Result<ElmdbOnLmdb<'env>> {
         let mut databases = Vec::with_capacity(DATABASES.len());
         for (db, name, integers) in DATABASES {
             databases.push((db, if integers { env.database_of_integers(name)? } else { env.database(name)? }));
         }
-        Ok(ElmdbV2 {
+        Ok(ElmdbOnLmdb {
             env,
             databases,
             indexed,
@@ -506,7 +506,7 @@ impl<'env> ElmdbV2<'env> {
                 Part::Op(op) => ops.push(op),
                 Part::Unit(inside) => {
                     self.calls(acts, &std::mem::take(&mut ops), nested)?;
-                    // A unit is a savepoint, which in elmdb v2 is a child transaction.
+                    // A unit is a savepoint, which in elmdb on LMDB is a child transaction.
                     if nested {
                         acts.push(Act::Child);
                     }
@@ -731,7 +731,7 @@ impl<'env> ElmdbV2<'env> {
         self.touched.push(entity);
         let was = had.unwrap_or(Value::new(0, 0));
         if let Some(text) = text {
-            // A large field is written whole, which is the only way elmdb v2 writes one (row.rs:617-639): the
+            // A large field is written whole, which is the only way elmdb on LMDB writes one (row.rs:617-639): the
             // one that was there is read and decompressed, and the new one put as one byte, its length, and all
             // of it at zstd level 1.
             let field = Self::field_key(entity);

@@ -1,6 +1,6 @@
 # baseline.range-count
 
-LMDB as elmdb v2 uses it is read for a count over a range.
+LMDB as elmdb used it is read for a count over a range.
 
 **Reading: a count over 100000 keys took 1.02 ms at the median of 200, which is 10 ns a key.**
 

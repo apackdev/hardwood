@@ -38,8 +38,8 @@ is what to know before changing it. Nothing of the kernel is built: stage 0 of `
   `docs/claims.md`, which is generated. A mark counts only in a file a target of its crate compiles, as the target
   or a module of one: in any other it holds nothing and fails `cargo xtask claims`.
 - **The kernel is built alone.** Nothing of elmdb runs on it before the last gate of `docs/plan.md`, and nothing
-  here is shaped to fit elmdb v2: no adapter to its `KvStore`, no second backend, no interim format. elmdb meets
-  the kernel once, as v3, after v2 has landed on LMDB.
+  here is shaped to fit the storage interface elmdb had for LMDB: no adapter to its `KvStore`, no second backend, no
+  interim format. elmdb meets the kernel once.
 - **A primitive has a use.** What the door offers is there because a need in `docs/elmdb.md` is served by it, and
   that need is an exemplar: a small program on the door written the way its consumer would write it. If the
   exemplar is awkward, the door is wrong.

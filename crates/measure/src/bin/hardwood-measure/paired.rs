@@ -169,7 +169,7 @@ mod unix {
 
     use hardwood::Db;
     use hardwood_measure::door;
-    use hardwood_measure::elmdb_v2::{ElmdbV2, Plan};
+    use hardwood_measure::elmdb_on_lmdb::{ElmdbOnLmdb, Plan};
     use hardwood_measure::lmdb::Env;
     use hardwood_measure::paired::Pair;
     use hardwood_measure::trace::{Shape, Trace};
@@ -190,7 +190,7 @@ mod unix {
     /// a message is run when its reply begins, and not timed.
     struct Things<'env> {
         trace: Trace,
-        elmdb: ElmdbV2<'env>,
+        elmdb: ElmdbOnLmdb<'env>,
         /// What is left of the reply being written as the app writes one, and of the one appended to.
         flushes: [VecDeque<Plan>; 2],
     }
@@ -254,7 +254,7 @@ mod unix {
         let db = Db::open(&door_dir).map_err(failed)?;
         let mut things = Things {
             trace: Trace::new(shape),
-            elmdb: ElmdbV2::open(&env, shape.text_indexed).map_err(failed)?,
+            elmdb: ElmdbOnLmdb::open(&env, shape.text_indexed).map_err(failed)?,
             flushes: [VecDeque::new(), VecDeque::new()],
         };
         for commit in things.trace.load() {

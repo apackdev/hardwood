@@ -1,4 +1,4 @@
-//! A small durable commit on LMDB as elmdb v2 makes one, alone and from four processes at once.
+//! A small durable commit on LMDB as elmdb made one, alone and from four processes at once.
 
 /// The first argument of a process this reading starts to commit beside it.
 pub const WORKER: &str = "durable-commit-worker";
@@ -42,7 +42,7 @@ mod unix {
 
     const CLAIM: &str = "baseline.durable-commit";
     const SAYS: &str =
-        "LMDB as elmdb v2 uses it is read for a small durable commit, alone and from four processes at once.";
+        "LMDB as elmdb used it is read for a small durable commit, alone and from four processes at once.";
     /// The commit of elmdb whose way of opening LMDB and of making a commit durable this follows.
     const ELMDB: &str = "dbee3136";
     /// Keys in the tree before anything is timed, so that a commit copies a path of an ordinary depth.
@@ -52,7 +52,7 @@ mod unix {
     /// Rounds at the head of a run that are not kept.
     pub const SETTLING: usize = 20;
     pub const PROCESSES: usize = 4;
-    /// The slot elmdb v2 writes beside the data to seal a durable commit.
+    /// The slot elmdb on LMDB writes beside the data to seal a durable commit.
     const SLOT: usize = 4096;
 
     /// The 20-byte key of row `number` of writer `writer`: a prefix every key shares, as elmdb's keys do.
@@ -63,7 +63,7 @@ mod unix {
         key
     }
 
-    /// What elmdb v2's durability gate does after a commit to make it durable: under a lock that holds other
+    /// What elmdb's durability gate on LMDB does after a commit to make it durable: under a lock that holds other
     /// processes out, flush LMDB, write the next of two alternating slots beside the data, and sync that file.
     pub struct Seal {
         lock: File,

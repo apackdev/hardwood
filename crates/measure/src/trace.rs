@@ -15,7 +15,7 @@
 //! it would do to prose.
 //!
 //! An index on a text is not here as operations. It is the engine's work, and each engine does it its own way:
-//! elmdb v2 rewrites a text's entries when the text changes, and an engine on the kernel adds a few small keys for
+//! elmdb on LMDB rewrites a text's entries when the text changes, and an engine on the kernel adds a few small keys for
 //! what was appended. The trace says which text is indexed ([`Shape::text_indexed`]) and gives both the same way
 //! of cutting a text up ([`terms`], [`trigrams`]).
 
@@ -156,7 +156,7 @@ pub fn trigrams(text: &[u8]) -> BTreeSet<[u8; 3]> {
     inside.map(|run| [run[0], run[1], run[2]]).collect()
 }
 
-/// The different trigrams of a text as elmdb v2's trigram index cuts it: each run of three bytes of the text, spaces
+/// The different trigrams of a text as elmdb's trigram index on LMDB cuts it: each run of three bytes of the text, spaces
 /// and punctuation with the rest, once. A reading of that index uses this one; the two are not the same index.
 pub fn trigrams_across(text: &[u8]) -> BTreeSet<[u8; 3]> {
     text.windows(3).map(|run| [run[0], run[1], run[2]]).collect()

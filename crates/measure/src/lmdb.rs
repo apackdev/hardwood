@@ -1,8 +1,8 @@
-//! LMDB, opened and written the way elmdb v2 does it, for the baselines.
+//! LMDB, opened and written the way elmdb did it, for the baselines.
 //!
-//! elmdb v2 (`crates/elmdb-lmdb/src/env.rs` there) opens LMDB with `MDB_NOTLS`, `MDB_NOSYNC` and `MDB_NORDAHEAD`,
+//! elmdb on LMDB (`crates/elmdb-lmdb/src/env.rs` there) opens LMDB with `MDB_NOTLS`, `MDB_NOSYNC` and `MDB_NORDAHEAD`,
 //! a map of 16 GiB, 512 named databases and 512 readers, and on macOS builds it with POSIX semaphores. With
-//! `MDB_NOSYNC` a commit syncs nothing; v2 makes one durable afterwards by calling `mdb_env_sync` with force
+//! `MDB_NOSYNC` a commit syncs nothing; elmdb makes one durable afterwards by calling `mdb_env_sync` with force
 //! (`crates/elmdb-storage/src/durability.rs`). This is that, and nothing of elmdb above it.
 
 use std::ffi::{CStr, CString};
@@ -12,11 +12,11 @@ use std::{io, ptr};
 
 use lmdb_master_sys as ffi;
 
-/// The map elmdb v2 asks for on a 64-bit system.
+/// The map elmdb on LMDB asks for on a 64-bit system.
 pub const MAP_SIZE: usize = 16 << 30;
-/// The named databases and the readers elmdb v2 allows.
+/// The named databases and the readers elmdb on LMDB allows.
 pub const MAX_DBS: u32 = 512;
-/// The readers elmdb v2 allows.
+/// The readers elmdb on LMDB allows.
 pub const MAX_READERS: u32 = 512;
 
 /// An LMDB environment with one named database open in it.
@@ -202,7 +202,7 @@ impl Env {
         Ok(Reading { txn, env: self })
     }
 
-    /// Flush the environment to disk, as elmdb v2 does to make a commit durable: `mdb_env_sync` with force, which
+    /// Flush the environment to disk, as elmdb on LMDB does to make a commit durable: `mdb_env_sync` with force, which
     /// on macOS is `F_FULLFSYNC` of the data file.
     pub fn sync(&self) -> io::Result<()> {
         // SAFETY: the environment is open.
@@ -463,7 +463,7 @@ impl Writing<'_> {
         self.open.len() - 1
     }
 
-    /// Begin a child of the innermost transaction: what elmdb v2 does for a savepoint.
+    /// Begin a child of the innermost transaction: what elmdb on LMDB does for a savepoint.
     pub fn child(&mut self) -> io::Result<()> {
         let mut txn = ptr::null_mut();
         // SAFETY: the environment is open and the parent is this transaction's live innermost one.

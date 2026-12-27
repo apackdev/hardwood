@@ -1,4 +1,4 @@
-//! A reply streamed into a message, on LMDB as elmdb v2 puts it: as the app writes one today and as a caller would
+//! A reply streamed into a message, on LMDB as elmdb on LMDB put it: as the app writes one today and as a caller would
 //! with no workaround.
 
 #[cfg(not(unix))]
@@ -20,7 +20,7 @@ mod unix {
     use std::{fs, io};
 
     use hardwood_measure::conditions::{Conditions, volume};
-    use hardwood_measure::elmdb_v2::{Counts, Db, ELMDB, ElmdbV2, Plan};
+    use hardwood_measure::elmdb_on_lmdb::{Counts, Db, ELMDB, ElmdbOnLmdb, Plan};
     use hardwood_measure::lmdb::Env;
     use hardwood_measure::record::Record;
     use hardwood_measure::timing::{Timing, say};
@@ -50,7 +50,7 @@ mod unix {
     fn of_indexes(plan: &Plan) -> Counts {
         let mut plan = plan.clone();
         plan.acts.retain(|act| {
-            use hardwood_measure::elmdb_v2::Act;
+            use hardwood_measure::elmdb_on_lmdb::Act;
             matches!(
                 act,
                 Act::Get(Db::TextIndex | Db::TrigramIndex, _)
@@ -69,7 +69,7 @@ mod unix {
         fs::create_dir_all(&dir).map_err(failed)?;
         let shape = Shape::APACK;
         let env = Env::open(&dir).map_err(failed)?;
-        let mut elmdb = ElmdbV2::open(&env, shape.text_indexed).map_err(failed)?;
+        let mut elmdb = ElmdbOnLmdb::open(&env, shape.text_indexed).map_err(failed)?;
         let mut seal = Seal::open(&dir).map_err(failed)?;
 
         // The file as it stands before a reply is written, flushed once.
@@ -162,13 +162,13 @@ mod unix {
         };
         let record = Record::new(
             "baseline.streamed-reply",
-            "LMDB as elmdb v2 uses it is read for a streamed reply of 240 flushes ending at 19 KiB, as the app writes \
+            "LMDB as elmdb used it is read for a streamed reply of 240 flushes ending at 19 KiB, as the app writes \
              one today and as a caller would write one with no workaround.",
             &format!(
                 "at least: a reply of {flushes} flushes took {} as the app writes one and {} appended to, at the \
                  median of {REPLIES} with nothing synced; sealed as a strict commit at every flush, {} and {}. It is \
                  a floor, since the rows of the text's two indexes are put and no text is tokenized under the \
-                 clock: elmdb v2's own figure is 1.3 to 1.8 ms for each write of an indexed text.",
+                 clock: elmdb's own figure on LMDB is 1.3 to 1.8 ms for each write of an indexed text.",
                 say(app.replies.median()),
                 say(plain.replies.median()),
                 say(app_sealed.replies.median()),
@@ -181,7 +181,7 @@ mod unix {
                  reads the message, makes a segment row, links it to the message and reads the message's segments; \
                  when there are {} of them, and when the reply ends, it also reads the text, sets it whole, and \
                  unlinks and destroys each segment: a fold. Appended to, a flush sets the text whole with what \
-                 arrived at its end, since elmdb v2 has no append. A text over 4,096 bytes is kept apart from its \
+                 arrived at its end, since elmdb on LMDB has no append. A text over 4,096 bytes is kept apart from its \
                  row, compressed, and setting it reads and decompresses what was there. Setting it also keeps its \
                  two indexes: the text index removes every term the text had and inserts every term it has, and the \
                  trigram index adds what the text had not held. A flush is made by the trace, and what it asks of \
@@ -190,7 +190,7 @@ mod unix {
             ),
             command,
             conditions,
-            "This is what elmdb v2 asks of LMDB for a reply, with elmdb's sizes and none of elmdb's own work above \
+            "This is what elmdb asked of LMDB for a reply, with elmdb's sizes and none of elmdb's own work above \
              it. What is timed is LMDB's calls and the compressing and decompressing of rows and texts. What is \
              not: cutting a text into terms and trigrams, encoding an index's values, the cursor walks that \
              recompute a term's bounds, hooks, and the engine above the calls. What is assumed: the sizes of the \
@@ -199,8 +199,8 @@ mod unix {
              trigram's bitmap, 16 bytes and 2 a document; that each write the app makes is a batch of its own with \
              the two child transactions elmdb opens for one; and the trace: a text of made-up words with the \
              vocabulary of prose, which zstd takes to 2.4 times smaller where prose goes further, and flushes of \
-             80 bytes or so. The app does not run on elmdb v2 today: it pins v1, and the way it writes a reply was \
-             made to get around what setting a text whole cost there.",
+             80 bytes or so. The app did not run on that elmdb: it pinned the first engine, and the way it writes a \
+             reply was made to get around what setting a text whole cost there.",
         )
         .with("What was timed", "As the app writes one, asked of LMDB", &format!("Counted: {}", asked(&app)))
         .with("As the app writes one, asked of LMDB", "As the app writes one, nothing synced", &timed(&app))

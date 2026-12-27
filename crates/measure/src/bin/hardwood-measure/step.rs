@@ -1,4 +1,4 @@
-//! An apack-state step of three nested units and ten handlers, on LMDB as elmdb v2 puts it.
+//! An apack-state step of three nested units and ten handlers, on LMDB as elmdb on LMDB put it.
 
 #[cfg(not(unix))]
 pub fn read(
@@ -19,7 +19,7 @@ mod unix {
     use std::{fs, io};
 
     use hardwood_measure::conditions::{Conditions, volume};
-    use hardwood_measure::elmdb_v2::{Counts, ELMDB, ElmdbV2};
+    use hardwood_measure::elmdb_on_lmdb::{Counts, ELMDB, ElmdbOnLmdb};
     use hardwood_measure::lmdb::Env;
     use hardwood_measure::record::Record;
     use hardwood_measure::timing::{Timing, say};
@@ -38,7 +38,7 @@ mod unix {
         fs::create_dir_all(&dir).map_err(failed)?;
         let shape = Shape::APACK;
         let env = Env::open(&dir).map_err(failed)?;
-        let mut elmdb = ElmdbV2::open(&env, shape.text_indexed).map_err(failed)?;
+        let mut elmdb = ElmdbOnLmdb::open(&env, shape.text_indexed).map_err(failed)?;
         let mut seal = Seal::open(&dir).map_err(failed)?;
 
         // The file as it stands before a step is taken, flushed once.
@@ -80,7 +80,7 @@ mod unix {
         let handlers = shape.step_handlers;
         let record = Record::new(
             "baseline.step",
-            "LMDB as elmdb v2 uses it is read for an apack-state step with three nested units and ten handlers.",
+            "LMDB as elmdb used it is read for an apack-state step with three nested units and ten handlers.",
             &format!(
                 "a step of {handlers} handlers took {} at the median of {ROUNDS} with nothing synced, and {} sealed \
                  as a strict commit.",
@@ -91,7 +91,7 @@ mod unix {
                 "One step, from beginning its write transaction to its commit, and for the sealed row to the return \
                  of the sync that seals it. A step is {handlers} handlers, each making one repository command that \
                  makes a row or changes one. Each level is an LMDB child transaction, as a savepoint is in elmdb \
-                 v2: one for the handler, one for the command, one the engine wraps the command's batch in, and \
+                 on LMDB: one for the handler, one for the command, one the engine wraps the command's batch in, and \
                  one it begins and commits to flush its indexes, so {} children in all under the step's own \
                  transaction. A row made is a get and a put of the sequence, the external id put if absent, the \
                  row and its place in the list of its type; a row changed is read twice and put again; an index \
@@ -103,7 +103,7 @@ mod unix {
             ),
             command,
             conditions,
-            "This is what elmdb v2 asks of LMDB for a step, with elmdb's sizes and none of elmdb's own work above \
+            "This is what elmdb asked of LMDB for a step, with elmdb's sizes and none of elmdb's own work above \
              it, so it is a floor. Three things are assumed. The index on status is one value index over the rows of every \
              type; whether the app's schema compiles to exactly that was not determined. The fourth child transaction, the one for \
              flushing indexes, is included though it was not confirmed that elmdb opens it when no index has \

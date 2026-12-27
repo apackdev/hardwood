@@ -147,7 +147,7 @@ under load, as processor time on the thread, at `kernel/space-log` with `kernel/
 **Gates.** All six stages have passed. Stages 2 to 4 passed at `c78a152d` (49910918436, 2026-12-16).
 At `daedc233`, [Stage 5 passed on all three systems](https://github.com/apackdev/hardwood/actions/runs/50686554421).
 The [whole run started by hand](https://github.com/apackdev/hardwood/actions/runs/50690157950) at that commit
-passed all 94 jobs. [The plan](plan.md#where-it-stands) links to elmdb v3's acceptance of the API and format.
+passed all 94 jobs. [The plan](plan.md#where-it-stands) links to elmdb's acceptance of the API and format.
 
 **The mutants.** Across 80 shards the whole run caught 5,880, missed 143 and timed out on 28. Another 691
 could not compile. The misses and timeouts matched all 145 names in [the list](../mutants/let-stand.txt),
@@ -2763,7 +2763,7 @@ of a reply appended to; parts in 100 of each, a function with all under it):
   the store wrote is W26's second part, the owner's to decide (plan.md). How many of these reads are of pages
   the commit before wrote is counted above, at the full shape.
 - **`release_young` is 8.0 parts of a step after the runs piece**, `Space::give` 7.6 under it.
-- **The trace's own work is in the step**: 2.6 parts are `elmdb_v2::packed`, the harness compressing a value
+- **The trace's own work is in the step**: 2.6 parts are `elmdb_on_lmdb::packed`, the harness compressing a value
   inside what is timed, on both stores' sides alike.
 
 **W29. A leaf says in its header whether every value of it is here (2026-12-13, by the kernel's writer; format 8).**
@@ -2926,7 +2926,7 @@ fence (`fence.to_vec()`), is asked once for every child of every branch written,
 branches of some hundred children each.
 
 **What this flush is not (corrected the day it was written).** It is the trace's flush by hand and leaves out
-what the measuring program adds to it: the program runs every commit through `ElmdbV2::plan`, for the door as for
+what the measuring program adds to it: the program runs every commit through `ElmdbOnLmdb::plan`, for the door as for
 LMDB, so a text put carries the writes of its text index and its trigram index. The flush above has none. It
 writes 10 pages where the program's mean over a reply is about 120 a flush ([The floor](#the-floor)), so nearly
 all of that row's pages are the fold's, one flush in 32 and a few thousand pages each, as the text put whole's
@@ -4308,7 +4308,7 @@ its time in milliseconds and the others in finer steps: round up, never down to 
 
 ### D2. An open that writes nothing
 
-Writer: the kernel's and the door's. Asked for by elmdb in #263; it blocks elmdb's v3 from merging, and no speed
+Writer: the kernel's and the door's. Asked for by elmdb in #263; it blocks elmdb's move onto the kernel from merging, and no speed
 piece waits on it.
 
 **What is wrong.** design.md (Platform, "Read-only media") says a database opened without its lock file reads
@@ -4394,7 +4394,7 @@ append one.
 ### D3. The durable path, counted and timed
 
 Writer: the kernel's for the count, the measurer for the reading. From apack-state's gate (2026-12-10): apack
-lets a step's answers out only once its commit is durable, and elmdb's v3 makes it so by `Db::wait_durable` when
+lets a step's answers out only once its commit is durable, and elmdb on the kernel makes it so by `Db::wait_durable` when
 an answer is held. So after a write on an idle system every answer waits one sync, and what a user feels of
 hardwood is this path and not the step's 0.3 ms.
 
@@ -4511,7 +4511,7 @@ landing. A new request gets a row here in the pull request that answers it.
 
 ### E1. What is left of #204
 
-Writer: the kernel's and the door's. The issue's last comment asks two things, and plan.md ("What v3's write
+Writer: the kernel's and the door's. The issue's last comment asks two things, and plan.md ("What elmdb's write
 path asks besides") says both are built. Neither is closed until what elmdb said is held by name.
 
 1. **What an open restored.** `Db::restored` and `Hold::restored`, with `crates/kernel/tests/restored.rs`. Each
@@ -4861,10 +4861,10 @@ Each is small, and each is somebody's to close when they are next in that file.
 
 ## Not this repository's
 
-What elmdb's v3 does above the door is elmdb's plan, and two things found there cost more than anything above: a
+What elmdb does above the door is elmdb's plan, and two things found there cost more than anything above: a
 call to the store crosses to an owner thread and back for each get (5 to 10 µs each), and each read of the engine
 is a snapshot of its own (a thread opened is 150 to 450 of them). Neither is fixed here. What they ask of the
-door is in #204 and plan.md's "What v3 asks of the door": a snapshot that many reads share is there already, and
+door is in #204 and plan.md's "What elmdb asks of the door": a snapshot that many reads share is there already, and
 R1 and R4 are what make one cheap. What it has asked for here is [What elmdb asks](#what-elmdb-asks).
 
 ## Landed

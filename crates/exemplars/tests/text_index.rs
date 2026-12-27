@@ -1,4 +1,4 @@
-//! A text index as elmdb v3 keeps one (`docs/design.md`, Materialized): a write puts small keys of term and entity in
+//! A text index as elmdb keeps one (`docs/design.md`, Materialized): a write puts small keys of term and entity in
 //! the index's delta tree, a fold moves them into a segment planted whole, and a query merges the segments with the
 //! delta, the delta winning and a newer segment over an older. The fold is a maintenance commit, and it takes out of
 //! the delta only what is as it folded it, so an entity written between its read and its install keeps its newer
